@@ -1,0 +1,19 @@
+{
+  "name": "@minxel/web",
+  "version": "0.0.0",
+  "description": "Development / demo app for minxel in the browser",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "@minxel/core": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.4.5"
+  }
+}

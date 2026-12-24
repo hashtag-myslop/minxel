@@ -1,0 +1,51 @@
+# Continuous integration: runs on every push to main and every pull request.
+# Two jobs run in parallel. A PR should only merge when both pass.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# If a branch is pushed again while CI is still running, cancel the stale run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Installs the toolchain named in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      # Caches compiled dependencies between runs, which saves minutes.
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  web:
+    name: Web (wasm, lint, typecheck, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Prebuilt wasm-bindgen CLI. Must match the crate version in Cargo.toml.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      # pnpm/action-setup reads the version from package.json "packageManager".
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:wasm
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @minxel/web build

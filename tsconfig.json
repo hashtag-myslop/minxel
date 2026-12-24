@@ -1,0 +1,29 @@
+{
+  // One TypeScript config for the whole repo. `pnpm typecheck` checks every
+  // package at once. Bundling is Vite's job, so tsc never emits files.
+  "compilerOptions": {
+    // Language level: modern browsers and Node 24 support ES2023 natively.
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    // "bundler" resolution matches how Vite and Vitest find imports, including
+    // `exports` fields that point straight at .ts source files.
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+
+    // Strictness: catch mistakes at compile time rather than while painting.
+    "strict": true,
+    // Array and record lookups may be undefined (arr[i] is `T | undefined`).
+    // Annoying at first, but it prevents a whole class of out-of-bounds bugs.
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    // Type-only imports must say `import type`, so the bundler can drop them.
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["packages/*/src", "apps/*/src", "*.ts"]
+}

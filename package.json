@@ -1,0 +1,28 @@
+{
+  "name": "minxel-monorepo",
+  "private": true,
+  "description": "minxel: a palette-based painting engine. Repo root; see README.md.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build:wasm": "cargo build -p minxel-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/core/wasm target/wasm32-unknown-unknown/release/minxel_wasm.wasm",
+    "dev": "pnpm build:wasm && pnpm --filter @minxel/web dev",
+    "build": "pnpm build:wasm && pnpm --filter @minxel/web build",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "fix": "biome check --write .",
+    "test": "vitest run",
+    "test:rust": "cargo test --workspace",
+    "check": "pnpm build:wasm && pnpm lint && pnpm typecheck && pnpm test && pnpm test:rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

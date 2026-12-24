@@ -1,0 +1,11 @@
+{
+  "name": "@minxel/core",
+  "version": "0.0.0",
+  "description": "minxel's engine (Rust, compiled to WebAssembly) with a typed TypeScript API",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

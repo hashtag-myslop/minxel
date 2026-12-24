@@ -1,0 +1,11 @@
+[package]
+name = "minxel-core"
+description = "minxel's engine: palette, indexed layers, per-layer history, brush engine, file format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Intentionally no dependencies yet. Anything added here ships to every
+# platform minxel runs on, so each one should earn its place.
+[dependencies]

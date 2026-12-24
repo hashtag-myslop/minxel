@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+  Viewport settings: disable pinch-zoom and double-tap zoom so the browser's own
+  gesture handling doesn't fight with drawing. viewport-fit=cover lets the canvas
+  extend under rounded corners / notches on phones.
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>minxel pen test</title>
+<!--
+  ============================================================================
+  minxel PEN TEST: a throwaway spike, not part of the real codebase.
+
+  Purpose: find out whether web tech (browser / webview) gives acceptable pen
+  feel on real devices before we commit to a toolchain.
+
+  It deliberately mimics the planned architecture:
+    1. Pixels live on the CPU as a Uint8Array of palette indices (1 byte/pixel).
+    2. Brush stamps are rasterized on the CPU with hard edges (no anti-aliasing).
+    3. Only the changed rectangle is uploaded to a WebGL2 integer texture.
+    4. A fragment shader turns indices into colors via a 256×1 palette texture.
+  So the latency measured here is roughly what the real app would have.
+
+  No build step and no dependencies: one file, open it in any browser.
+  Options are URL parameters (the HUD links set them for you):
+    ?px=2         size of one canvas pixel, in device pixels (1–16)
+    &coalesced=0  ignore getCoalescedEvents() (use only one sample per event)
+    &desync=1     request a low-latency "desynchronized" canvas (Chromium only)
+  ============================================================================
+-->
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;           /* no scrollbars, no rubber-band scrolling */
+    background: #222;
+    font: 12px/1.35 ui-monospace, Menlo, monospace;
+    /* stop iOS from selecting text / showing the magnifier on long-press */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  #paint {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    /* touch-action: none tells the browser "don't scroll/zoom on touches here,
+       give every pointer event to the page". Essential for drawing. */
+    touch-action: none;
+    /* The canvas may be lower resolution than the screen (see ?px=). This makes
+       the browser upscale it with nearest-neighbor instead of blurring it. */
+    image-rendering: pixelated;
+    cursor: crosshair;
+  }
+
+  #hud {
+    position: fixed;
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    max-width: min(420px, calc(100vw - 16px));
+    padding: 8px;
+    background: rgba(20, 20, 28, 0.82);
+    color: #ddd;
+    border-radius: 6px;
+    touch-action: manipulation;  /* buttons respond to taps without zoom delay */
+  }
+  #hud.collapsed #details { display: none; }
+  #hud pre { margin: 6px 0; white-space: pre-wrap; }
+  #hud button, #hud a {
+    font: inherit;
+    color: #eee;
+    background: #3a3a4a;
+    border: 1px solid #555;
+    border-radius: 4px;
+    padding: 4px 8px;
+    margin: 2px 2px 2px 0;
+    text-decoration: none;
+    display: inline-block;
+  }
+  #hud a.on { background: #5b6ee1; border-color: #8a9af0; }
+  .row { margin: 4px 0; }
+  .swatch {
+    width: 26px; height: 26px; padding: 0 !important;
+    vertical-align: middle;
+  }
+  .swatch.active { outline: 2px solid #fff; outline-offset: 1px; }
+</style>
+</head>
+<body>
+<canvas id="paint"></canvas>
+
+<div id="hud">
+  <div class="row">
+    <button id="toggle">hide</button>
+    <button id="clear">clear</button>
+    <button id="cycle" title="Rotate the palette: recolors the whole image instantly">cycle palette</button>
+    <button id="smaller">−</button><button id="bigger">+</button>
+  </div>
+  <div id="details">
+    <div class="row" id="swatches"></div>
+    <div class="row" id="options"></div>
+    <pre id="stats">draw something…</pre>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 1. Options from the URL
+// ---------------------------------------------------------------------------
+
+const params = new URLSearchParams(location.search);
+
+/** Parse an integer URL param, clamped to [min, max], with a fallback. */
+function intParam(name, min, max, fallback) {
+  const n = parseInt(params.get(name), 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+const PIXEL_SIZE   = intParam("px", 1, 16, 2);        // device pixels per canvas pixel
+const USE_COALESCED = params.get("coalesced") !== "0"; // default on
+const DESYNC       = params.get("desync") === "1";     // default off
+
+// ---------------------------------------------------------------------------
+// 2. Palette
+//
+// Index 0 is the "paper" color here. (In real minxel, index 0 = transparent.)
+// Stored as RGB triples; uploaded to the GPU as a 256×1 RGBA texture.
+// ---------------------------------------------------------------------------
+
+const palette = [
+  [240, 234, 214],  // 0 paper
+  [ 34,  32,  52],  // 1 ink
+  [190,  50,  40],  // 2 red
+  [ 75, 105,  47],  // 3 green
+  [ 91, 110, 225],  // 4 blue
+  [251, 242,  54],  // 5 yellow
+];
+let activeColor = 1;
+
+// ---------------------------------------------------------------------------
+// 3. WebGL2 setup
+// ---------------------------------------------------------------------------
+
+const canvas = document.getElementById("paint");
+
+// antialias:false: we want hard pixels.
+// alpha:false: the canvas is opaque, which lets the browser composite it faster.
+// desynchronized: a hint (Chromium only) to bypass some compositor buffering
+//   for lower latency. Other browsers ignore it.
+const gl = canvas.getContext("webgl2", {
+  antialias: false,
+  alpha: false,
+  desynchronized: DESYNC,
+  preserveDrawingBuffer: false,  // we redraw the whole frame from textures anyway
+});
+
+if (!gl) {
+  document.getElementById("stats").textContent =
+    "WebGL2 is not available in this browser. That's a finding in itself!";
+  throw new Error("no webgl2");
+}
+
+// Vertex shader: draws one triangle that covers the whole screen. Its corners
+// are derived from gl_VertexID, so no vertex buffer is needed.
+const VERT = `#version 300 es
+void main() {
+  // vertex 0 → (-1,-1), 1 → (3,-1), 2 → (-1,3): one oversized triangle
+  // that covers the [-1,1] clip-space square completely.
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// Fragment shader: for each screen pixel, fetch the palette index from the
+// index texture, then fetch that entry from the palette texture.
+// This is the core trick: change the palette texture and the image recolors.
+const FRAG = `#version 300 es
+precision highp float;
+precision highp usampler2D;   // "u" = unsigned-integer texture
+
+uniform usampler2D u_index;   // R8UI: one byte per pixel = palette index
+uniform sampler2D  u_palette; // 256×1 RGBA8
+
+out vec4 outColor;
+
+void main() {
+  ivec2 size = textureSize(u_index, 0);
+  // gl_FragCoord's origin is bottom-left; our CPU buffer's row 0 is the top.
+  ivec2 p = ivec2(int(gl_FragCoord.x), size.y - 1 - int(gl_FragCoord.y));
+  uint idx = texelFetch(u_index, p, 0).r;
+  outColor = texelFetch(u_palette, ivec2(int(idx), 0), 0);
+}`;
+
+/** Compile one shader stage, throwing with the driver's log on failure. */
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+
+const program = gl.createProgram();
+gl.attachShader(program, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+  throw new Error(gl.getProgramInfoLog(program));
+}
+gl.useProgram(program);
+
+// An empty vertex array object: WebGL2 wants one bound even with no attributes.
+gl.bindVertexArray(gl.createVertexArray());
+
+// Texture unit 0 = index texture, unit 1 = palette texture.
+gl.uniform1i(gl.getUniformLocation(program, "u_index"), 0);
+gl.uniform1i(gl.getUniformLocation(program, "u_palette"), 1);
+
+/** Create a texture with nearest-neighbor sampling (no blending between texels). */
+function makeTexture(unit) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+const indexTex = makeTexture(0);
+const paletteTex = makeTexture(1);
+
+// Rows of our byte data aren't padded to 4 bytes, so tell WebGL to read
+// tightly packed rows. (The default of 4 would garble odd widths.)
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+/** Upload the palette array into the 256×1 palette texture. */
+function uploadPalette() {
+  const data = new Uint8Array(256 * 4);
+  palette.forEach(([r, g, b], i) => data.set([r, g, b, 255], i * 4));
+  gl.activeTexture(gl.TEXTURE1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  needsRedraw = true;
+}
+
+// ---------------------------------------------------------------------------
+// 4. The pixel buffer (CPU side) and dirty-rect tracking
+// ---------------------------------------------------------------------------
+
+let W = 0, H = 0;                 // canvas size in canvas pixels
+let indices = new Uint8Array(0);  // W*H palette indices, row-major, row 0 = top
+let canvasRect = canvas.getBoundingClientRect();
+
+// The smallest rectangle containing every pixel changed since the last upload.
+// Uploading only this region keeps per-frame GPU traffic tiny.
+let dirty = null;  // { x0, y0, x1, y1 } inclusive-exclusive, or null
+let needsRedraw = true;
+
+function markDirty(x0, y0, x1, y1) {
+  if (!dirty) dirty = { x0, y0, x1, y1 };
+  else {
+    dirty.x0 = Math.min(dirty.x0, x0); dirty.y0 = Math.min(dirty.y0, y0);
+    dirty.x1 = Math.max(dirty.x1, x1); dirty.y1 = Math.max(dirty.y1, y1);
+  }
+}
+
+/**
+ * Match the canvas resolution to its on-screen size. Called on load and on
+ * resize/rotation. Copies existing pixels across so rotating the iPad doesn't
+ * erase the drawing.
+ */
+function resize() {
+  canvasRect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const newW = Math.max(1, Math.round(canvasRect.width * dpr / PIXEL_SIZE));
+  const newH = Math.max(1, Math.round(canvasRect.height * dpr / PIXEL_SIZE));
+  if (newW === W && newH === H) return;
+
+  const next = new Uint8Array(newW * newH);  // new pixels start as index 0 (paper)
+  const copyW = Math.min(W, newW);
+  for (let y = 0; y < Math.min(H, newH); y++) {
+    next.set(indices.subarray(y * W, y * W + copyW), y * newW);
+  }
+  W = newW; H = newH; indices = next;
+
+  canvas.width = W;
+  canvas.height = H;
+  gl.viewport(0, 0, W, H);
+
+  // Re-create the whole index texture at the new size.
+  // R8UI + RED_INTEGER = "one unsigned byte per texel, read as an integer".
+  gl.activeTexture(gl.TEXTURE0);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, W, H, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, indices);
+  dirty = null;
+  needsRedraw = true;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Brush: hard-edged circle stamps on the CPU
+// ---------------------------------------------------------------------------
+
+let brushRadius = 6;  // in canvas pixels, at full pressure
+
+/**
+ * Stamp a filled circle of palette index `color` centered at (cx, cy).
+ * A pixel is filled if its center lies inside the circle. That's a simple,
+ * exact rule, so the same input always gives the same pixels.
+ */
+function stamp(cx, cy, r, color) {
+  if (r < 0.75) {
+    // Too small for the circle test to hit any pixel center: fill one pixel.
+    const x = Math.floor(cx), y = Math.floor(cy);
+    if (x >= 0 && y >= 0 && x < W && y < H) {
+      indices[y * W + x] = color;
+      markDirty(x, y, x + 1, y + 1);
+    }
+    return;
+  }
+  const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(W, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(H, Math.ceil(cy + r));
+  if (x0 >= x1 || y0 >= y1) return;  // entirely off-canvas
+  const r2 = r * r;
+  for (let y = y0; y < y1; y++) {
+    const dy = y + 0.5 - cy;
+    for (let x = x0; x < x1; x++) {
+      const dx = x + 0.5 - cx;
+      if (dx * dx + dy * dy <= r2) indices[y * W + x] = color;
+    }
+  }
+  markDirty(x0, y0, x1, y1);
+}
+
+/**
+ * Pen events arrive at most a few hundred times a second, and a fast stroke
+ * moves many pixels between two samples. Fill the gap with evenly spaced
+ * stamps, interpolating pressure linearly along the way.
+ */
+function strokeSegment(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy);
+  const rMax = Math.max(radiusFor(a.p), radiusFor(b.p));
+  const spacing = Math.max(0.5, rMax * 0.25);    // closer stamps for smaller brushes
+  const steps = Math.max(1, Math.ceil(dist / spacing));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    stamp(a.x + dx * t, a.y + dy * t, radiusFor(a.p + (b.p - a.p) * t), activeColor);
+  }
+}
+
+/** Pressure → radius. Keep a minimum size so light pressure still leaves a mark. */
+function radiusFor(pressure) {
+  return brushRadius * (0.1 + 0.9 * pressure);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Pointer input
+// ---------------------------------------------------------------------------
+
+let activePointer = null;  // id of the pointer currently drawing
+let last = null;           // previous sample {x, y, p}
+let penSeen = false;       // once a pen is used, ignore touches (palm rejection)
+
+// Stats (see section 8)
+const stats = {
+  type: "-", pressure: 0, tiltX: 0, tiltY: 0,
+  sampleTimes: [],         // timestamps of recent samples, for the rate in Hz
+  coalescedTotal: 0, moveEvents: 0,
+  pendingOldest: null, pendingNewest: null,  // event times not yet drawn
+  latNewest: [], latOldest: [],              // recent latency measurements
+  frameTimes: [],                            // recent requestAnimationFrame intervals
+};
+
+/** Convert a pointer event into a sample in canvas-pixel coordinates. */
+function sampleFrom(e) {
+  // Mouse and plain touch report no real pressure, so treat them as full pressure.
+  const p = e.pointerType === "pen" ? e.pressure : 1;
+  return {
+    x: (e.clientX - canvasRect.left) * W / canvasRect.width,
+    y: (e.clientY - canvasRect.top) * H / canvasRect.height,
+    p,
+  };
+}
+
+/** Record per-sample stats: type, pressure, rate and latency bookkeeping. */
+function noteSample(e) {
+  stats.type = e.pointerType;
+  stats.pressure = e.pressure;
+  stats.tiltX = e.tiltX; stats.tiltY = e.tiltY;
+  stats.sampleTimes.push(e.timeStamp);
+  if (stats.pendingOldest === null) stats.pendingOldest = e.timeStamp;
+  stats.pendingNewest = e.timeStamp;
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "pen") penSeen = true;
+  if (e.pointerType === "touch" && penSeen) return;  // palm resting on the screen
+  if (activePointer !== null) return;                // already drawing
+  activePointer = e.pointerId;
+  // Pointer capture: keep receiving this pointer's events even if it leaves the canvas.
+  canvas.setPointerCapture(e.pointerId);
+  last = sampleFrom(e);
+  noteSample(e);
+  stamp(last.x, last.y, radiusFor(last.p), activeColor);
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerId !== activePointer) return;
+  // getCoalescedEvents(): browsers deliver at most one pointermove per frame,
+  // but the hardware may have sampled several times in between (the Pencil
+  // samples at 240 Hz). This returns all of them, for smoother curves.
+  let events = [e];
+  if (USE_COALESCED && typeof e.getCoalescedEvents === "function") {
+    const c = e.getCoalescedEvents();
+    if (c.length > 0) events = c;
+  }
+  stats.moveEvents++;
+  stats.coalescedTotal += events.length;
+  for (const ev of events) {
+    const s = sampleFrom(ev);
+    strokeSegment(last, s);
+    last = s;
+    noteSample(ev);
+  }
+});
+
+function endStroke(e) {
+  if (e.pointerId !== activePointer) return;
+  activePointer = null;
+  last = null;
+}
+canvas.addEventListener("pointerup", endStroke);
+canvas.addEventListener("pointercancel", endStroke);
+
+// Extra safety on iOS: block the page from scrolling or bouncing under any touch.
+document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+
+// ---------------------------------------------------------------------------
+// 7. Render loop
+// ---------------------------------------------------------------------------
+
+let lastFrame = performance.now();
+
+function frame(now) {
+  stats.frameTimes.push(now - lastFrame);
+  lastFrame = now;
+
+  // Upload only the changed rectangle. UNPACK_ROW_LENGTH / SKIP_* let WebGL
+  // read a sub-rectangle straight out of the full buffer, with no copying.
+  if (dirty) {
+    const { x0, y0, x1, y1 } = dirty;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, W);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x0);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y0);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0,
+                     gl.RED_INTEGER, gl.UNSIGNED_BYTE, indices);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    dirty = null;
+    needsRedraw = true;
+  }
+
+  if (needsRedraw) {
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    needsRedraw = false;
+
+    // Latency: time from when the pen sample was taken (event.timeStamp)
+    // to now, when we issue the draw. This is only the part JavaScript can see.
+    // The compositor and display add more on top, typically one or two frames.
+    if (stats.pendingOldest !== null) {
+      const t = performance.now();
+      stats.latOldest.push(t - stats.pendingOldest);
+      stats.latNewest.push(t - stats.pendingNewest);
+      stats.pendingOldest = stats.pendingNewest = null;
+    }
+  }
+
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// 8. HUD: controls and stats
+// ---------------------------------------------------------------------------
+
+const hud = document.getElementById("hud");
+const statsEl = document.getElementById("stats");
+
+document.getElementById("toggle").onclick = (e) => {
+  hud.classList.toggle("collapsed");
+  e.target.textContent = hud.classList.contains("collapsed") ? "show" : "hide";
+};
+document.getElementById("clear").onclick = () => {
+  indices.fill(0);
+  markDirty(0, 0, W, H);
+};
+document.getElementById("cycle").onclick = () => {
+  // Rotate colors 1..n among themselves: every ink pixel changes color, but
+  // not one byte of the pixel buffer changes. Only the 256-entry palette does.
+  palette.push(palette.splice(1, 1)[0]);
+  uploadPalette();
+  renderSwatches();
+};
+document.getElementById("smaller").onclick = () => { brushRadius = Math.max(0.5, brushRadius / 1.5); };
+document.getElementById("bigger").onclick  = () => { brushRadius = Math.min(200, brushRadius * 1.5); };
+
+function renderSwatches() {
+  const el = document.getElementById("swatches");
+  el.innerHTML = "";
+  palette.forEach(([r, g, b], i) => {
+    if (i === 0) return;  // paper isn't a drawing color here
+    const btn = document.createElement("button");
+    btn.className = "swatch" + (i === activeColor ? " active" : "");
+    btn.style.background = `rgb(${r},${g},${b})`;
+    btn.onclick = () => { activeColor = i; renderSwatches(); };
+    el.appendChild(btn);
+  });
+  // A paper-colored swatch works as an eraser.
+  const eraser = document.createElement("button");
+  eraser.textContent = "⌫";
+  eraser.className = "swatch" + (activeColor === 0 ? " active" : "");
+  eraser.onclick = () => { activeColor = 0; renderSwatches(); };
+  el.appendChild(eraser);
+}
+
+/** Build option links that reload the page with changed URL params. */
+function renderOptions() {
+  const el = document.getElementById("options");
+  const link = (label, key, value, isOn) => {
+    const p = new URLSearchParams(location.search);
+    p.set(key, value);
+    return `<a href="?${p}" class="${isOn ? "on" : ""}">${label}</a>`;
+  };
+  el.innerHTML =
+    "px: " + [1, 2, 4, 8].map((n) => link(n, "px", n, n === PIXEL_SIZE)).join("") +
+    "<br>" + link("coalesced", "coalesced", USE_COALESCED ? "0" : "1", USE_COALESCED) +
+    link("desync", "desync", DESYNC ? "0" : "1", DESYNC);
+}
+
+/** Average of a recent-values array, trimming it to its last n entries. */
+function avg(arr, n = 60) {
+  if (arr.length > n) arr.splice(0, arr.length - n);
+  return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : NaN;
+}
+
+const has = {
+  coalesced: typeof PointerEvent !== "undefined" && "getCoalescedEvents" in PointerEvent.prototype,
+  predicted: typeof PointerEvent !== "undefined" && "getPredictedEvents" in PointerEvent.prototype,
+  rawupdate: "onpointerrawupdate" in window,
+  webgpu: "gpu" in navigator,
+};
+
+function updateStats() {
+  // Samples per second over the last second of drawing.
+  const now = performance.now();
+  stats.sampleTimes = stats.sampleTimes.filter((t) => now - t < 1000);
+  const attrs = gl.getContextAttributes();
+  const frameMs = avg(stats.frameTimes, 120);
+  const f = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
+
+  statsEl.textContent = [
+    `pointer   ${stats.type}  pressure ${f(stats.pressure, 3)}  tilt ${stats.tiltX},${stats.tiltY}`,
+    `samples   ${stats.sampleTimes.length} Hz   per event ${f(stats.coalescedTotal / stats.moveEvents)}`,
+    `frames    ${f(1000 / frameMs, 0)} fps  (${f(frameMs)} ms)`,
+    `latency   newest ${f(avg(stats.latNewest))} ms   oldest ${f(avg(stats.latOldest))} ms`,
+    `          (sample → draw call only; display adds more)`,
+    `canvas    ${W}×${H}  dpr ${window.devicePixelRatio}  px ${PIXEL_SIZE}`,
+    `support   coalesced ${has.coalesced ? "✓" : "✗"}  predicted ${has.predicted ? "✓" : "✗"}  rawupdate ${has.rawupdate ? "✓" : "✗"}`,
+    `          webgpu ${has.webgpu ? "✓" : "✗"}${window.isSecureContext ? "" : " (needs https: n/a here)"}  desync ${attrs.desynchronized ? "✓" : "✗"}`,
+    `browser   ${navigator.userAgent.replace(/^Mozilla\/5\.0 /, "")}`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// 9. Start
+// ---------------------------------------------------------------------------
+
+window.addEventListener("resize", resize);
+resize();
+uploadPalette();
+renderSwatches();
+renderOptions();
+setInterval(updateStats, 250);  // 4×/s: often enough to read, rare enough not to cost frames
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+[package]
+name = "minxel-wasm"
+description = "WebAssembly bindings exposing minxel-core to JavaScript"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false   # consumed through the @minxel/core npm package, not crates.io
+
+[lib]
+# cdylib = "C-compatible dynamic library": the output format that becomes a
+# standalone .wasm file. rlib = a normal Rust library, so `cargo test` and
+# `cargo clippy` can still build this crate natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+minxel-core = { path = "../minxel-core" }
+wasm-bindgen.workspace = true

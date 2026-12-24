@@ -1,0 +1,31 @@
+# Cargo workspace: one repo, several Rust crates (packages) that build together
+# and share one `target/` folder and one lockfile.
+#
+#   crates/minxel-core  the engine: pure Rust, no knowledge of browsers or JS
+#   crates/minxel-wasm  thin bindings that expose minxel-core to JavaScript
+#
+# Keeping these separate is a deliberate boundary. Future hosts (a native
+# iPad app, a sync server) get their own binding crate next to minxel-wasm,
+# and minxel-core never changes to suit any single host.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+# Settings every crate inherits with `field.workspace = true`.
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/hashtag-myslop/minxel"
+
+[workspace.dependencies]
+# The JS-interop library. Its version must exactly match the `wasm-bindgen`
+# command-line tool used in the build (see package.json "build:wasm" and CI).
+wasm-bindgen = "=0.2.130"
+
+[profile.release]
+# Link-time optimization: optimizes across crate boundaries. A slower build in
+# exchange for a smaller, faster .wasm file.
+lto = true
+# Fewer, larger compilation units mean better optimization. Release builds only.
+codegen-units = 1

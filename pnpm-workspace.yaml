@@ -1,0 +1,6 @@
+# Folders whose subfolders are workspace packages. pnpm links them together, so
+# `"@minxel/core": "workspace:*"` in apps/web resolves to packages/core on disk
+# instead of downloading it from npm.
+packages:
+  - "packages/*"
+  - "apps/*"

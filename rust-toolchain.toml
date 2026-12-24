@@ -1,0 +1,8 @@
+# Pins the Rust toolchain for this repo. `rustup` reads this file automatically,
+# so anyone who builds here (you, CI, a future contributor) gets the same
+# compiler, tools and compile targets without any manual setup.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]          # formatter + linter
+targets = ["wasm32-unknown-unknown"]        # WebAssembly, for the browser build
+profile = "minimal"
