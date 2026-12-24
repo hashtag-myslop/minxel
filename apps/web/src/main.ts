@@ -1,23 +1,35 @@
 /**
- * DEBUG HARNESS for the core engine (see the note in index.html).
+ * DEBUG HARNESS for the engine and renderer (see the note in index.html).
  *
- * Wires plain DOM controls to a MinxelDocument so the history chains can be
- * tested by hand: draw with a 1-pixel pencil, edit the palette, rearrange
- * layers, and watch which chain undo and redo act on.
+ * Wires plain DOM controls to a MinxelDocument and draws it with the GPU
+ * Renderer. Lets a human test drawing, palette and layer edits, history
+ * chains, and canvas navigation (zoom, pan, rotate) on real devices.
  *
- * Pattern: every user action goes through `act()`, which runs it, shows any
- * engine error, and re-renders everything from the document. The document is
- * the single source of truth: this file keeps almost no state of its own, so
- * the screen can't drift out of sync with the engine.
+ * Patterns:
+ * - Every panel action goes through `act()`, which runs it, shows any engine
+ *   error, and re-renders the panels from the document. The document is the
+ *   single source of truth: this file keeps almost no state of its own.
+ * - The canvas is redrawn by the renderer's own loop (`renderer.frame()` every
+ *   animation frame). It pulls changes from the document, so nothing here has
+ *   to tell it what to redraw.
+ *
+ * Pointer input is deliberately simple. A proper input package (@minxel/input)
+ * comes later, and this logic will move there.
  */
 import { loadCore, type MinxelDocument } from "@minxel/core";
+import { type Point, Renderer, type ViewState } from "@minxel/render";
+
+/** A touch gesture counts as a tap if it ends within this time... */
+const TAP_MAX_MS = 350;
+/** ...and no finger strays further than this from where it landed (CSS px). */
+const TAP_MAX_MOVE = 15;
 
 /** Paintbunny's default palette, for continuity with the old project. */
 const START_PALETTE = [
   0xffffff, 0xf5c86e, 0xe67d55, 0xbe3228, 0x64734b, 0x4b4678, 0x3c2837, 0x000000,
 ];
-const WIDTH = 128;
-const HEIGHT = 96;
+const WIDTH = 512;
+const HEIGHT = 384;
 
 /** Look up an element by id. Throws early and clearly if the HTML changes. */
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -31,35 +43,36 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 async function main() {
   const core = await loadCore();
   const doc = core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
-
   const canvas = $<HTMLCanvasElement>("canvas");
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("no 2D canvas");
+  const renderer = new Renderer(canvas, doc);
+  renderer.fitToView(true);
 
   const picker = $<HTMLInputElement>("picker");
 
-  // The only harness-side state: which color the pencil uses (0 = eraser).
+  // The only harness-side document state: which color the pencil uses (0 = eraser).
   let color = 8; // black, the last START_PALETTE entry
 
-  // ----- actions ------------------------------------------------------------
+  // ----- panel actions ------------------------------------------------------
 
-  /** Run an action, report engine errors, then redraw everything. */
+  /** Run an action, report engine errors, then refresh the panels. */
   function act(action: () => void) {
     try {
       action();
-      $("status").textContent = "";
+      $("error").textContent = "";
     } catch (error) {
-      $("status").textContent = error instanceof Error ? error.message : String(error);
+      $("error").textContent = error instanceof Error ? error.message : String(error);
     }
-    render();
+    renderPanels();
   }
 
   const pickerColor = () => Number.parseInt(picker.value.slice(1), 16);
 
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
+  $("toggle-panel").onclick = (e) => {
+    const hidden = $("panel").classList.toggle("hidden");
+    (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";
+  };
 
   $("add-color").onclick = () =>
     act(() => {
@@ -78,88 +91,246 @@ async function main() {
     if (name !== null) act(() => doc.renameLayer(doc.activeLayer, name));
   };
 
-  // Keyboard: Cmd/Ctrl+Z undo, Shift+Cmd/Ctrl+Z or Ctrl+Y redo.
+  // ----- keyboard -----------------------------------------------------------
+
+  let spaceHeld = false; // space + drag pans with the mouse
   document.addEventListener("keydown", (e) => {
-    if (!(e.metaKey || e.ctrlKey)) return;
     const key = e.key.toLowerCase();
-    if (key === "z") {
-      e.preventDefault();
-      act(() => (e.shiftKey ? doc.redo() : doc.undo()));
-    } else if (key === "y") {
-      e.preventDefault();
-      act(() => doc.redo());
+    if (e.metaKey || e.ctrlKey) {
+      if (key === "z") {
+        e.preventDefault();
+        act(() => (e.shiftKey ? doc.redo() : doc.undo()));
+      } else if (key === "y") {
+        e.preventDefault();
+        act(() => doc.redo());
+      }
+      return;
+    }
+    const center = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 };
+    if (key === " ") {
+      spaceHeld = true;
+      canvas.classList.add("panning");
+    } else if (key === "0") {
+      renderer.fitToView();
+    } else if (key === "=" || key === "+") {
+      renderer.viewport.zoomAt(center, 1.25);
+    } else if (key === "-") {
+      renderer.viewport.zoomAt(center, 0.8);
+      renderer.snapToFitIfZoomedOut();
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.key === " ") {
+      spaceHeld = false;
+      canvas.classList.remove("panning");
     }
   });
 
-  // ----- drawing ------------------------------------------------------------
-  // One stroke = one edit = one undo step. Pen samples are joined with
-  // straight 1-pixel lines, computed in the engine.
+  // ----- pointer input --------------------------------------------------------
+  // Pen: always draws. Mouse: draws; middle button or space+drag pans.
+  // Touch: on a device where a pen has been used, fingers only navigate (one
+  //   pans, two pinch-zoom-rotate). Otherwise one finger draws, and a second
+  //   finger turns it into a navigation gesture, cancelling the stroke.
+  //   A quick tap with two fingers undoes; with three fingers, redoes.
 
-  let last: { x: number; y: number } | null = null;
-  let penSeen = false; // once a pen is used, ignore touches (palm rejection)
+  let penSeen = false;
+  /** The pointer currently drawing, and the last pixel it reached. */
+  let stroke: { pointerId: number; last: Point; fromTouch: boolean } | null = null;
+  /** Fingers currently down (canvas-local positions), for navigation gestures. */
+  const touches = new Map<number, Point>();
+  /** Mouse pan in progress. */
+  let mousePan: { pointerId: number; last: Point } | null = null;
+  /**
+   * Where the latest pinch's fingers were centered, or null if the current
+   * touch gesture hasn't pinched. Snap-to-fit lands near there on release.
+   */
+  let pinchCenter: Point | null = null;
+  /**
+   * The current touch gesture, from the first finger down to the last finger
+   * up, tracked to recognize two- and three-finger taps.
+   */
+  let gesture: {
+    startTime: number;
+    /** Most fingers down at once. */
+    maxFingers: number;
+    /** Furthest any finger has moved from where it landed. */
+    maxMove: number;
+    /** Where each finger landed. */
+    landed: Map<number, Point>;
+    /** The view before the gesture: a tap restores it, undoing the tiny nudge
+     * the fingers inevitably gave it. */
+    view: ViewState;
+  } | null = null;
 
-  /** Pointer position → canvas pixel. */
-  const toPixel = (e: PointerEvent) => {
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: Math.floor(((e.clientX - rect.left) / rect.width) * WIDTH),
-      y: Math.floor(((e.clientY - rect.top) / rect.height) * HEIGHT),
-    };
+  /** The document pixel under a pointer (integer coordinates). */
+  const pixelAt = (e: PointerEvent): Point => {
+    const p = renderer.screenToDoc(e.clientX, e.clientY);
+    return { x: Math.floor(p.x), y: Math.floor(p.y) };
   };
 
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "pen") penSeen = true;
-    if ((e.pointerType === "touch" && penSeen) || last) return;
-    canvas.setPointerCapture(e.pointerId);
-    const p = toPixel(e);
+  function startStroke(e: PointerEvent, fromTouch: boolean) {
+    const p = pixelAt(e);
     act(() => {
       doc.beginEdit();
       doc.drawLine(p.x, p.y, p.x, p.y, color);
-      last = p;
-    });
-  });
-
-  canvas.addEventListener("pointermove", (e) => {
-    if (!last || !canvas.hasPointerCapture(e.pointerId)) return;
-    // All samples since the last event, not just the latest (see the pen test spike).
-    const samples = e.getCoalescedEvents?.() ?? [e];
-    for (const sample of samples.length ? samples : [e]) {
-      const p = toPixel(sample);
-      doc.drawLine(last.x, last.y, p.x, p.y, color);
-      last = p;
-    }
-    scheduleRender();
-  });
-
-  const endStroke = (e: PointerEvent) => {
-    if (!last || !canvas.hasPointerCapture(e.pointerId)) return;
-    last = null;
-    act(() => doc.endEdit());
-  };
-  canvas.addEventListener("pointerup", endStroke);
-  canvas.addEventListener("pointercancel", endStroke);
-
-  // ----- rendering ----------------------------------------------------------
-
-  // While drawing, redraw at most once per frame however many events arrive.
-  let renderQueued = false;
-  function scheduleRender() {
-    if (renderQueued) return;
-    renderQueued = true;
-    requestAnimationFrame(() => {
-      renderQueued = false;
-      render();
+      stroke = { pointerId: e.pointerId, last: p, fromTouch };
     });
   }
 
-  function render() {
-    // Canvas: the engine's CPU composite, straight into the 2D canvas.
-    const rgba = doc.compositeRgba();
-    const pixels = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.length);
-    ctx?.putImageData(new ImageData(pixels, WIDTH, HEIGHT), 0, 0);
+  canvas.addEventListener("pointerdown", (e) => {
+    // Pointer capture: keep receiving this pointer's events even if it
+    // wanders outside the canvas (e.g. over a panel).
+    canvas.setPointerCapture(e.pointerId);
+    const at = renderer.clientToView(e.clientX, e.clientY);
 
-    // Skip the rest mid-stroke: panels can't change while drawing.
-    if (doc.isEditing) return;
+    if (e.pointerType === "pen") {
+      penSeen = true;
+      if (!stroke) startStroke(e, false);
+    } else if (e.pointerType === "mouse") {
+      if (e.button === 1 || (e.button === 0 && spaceHeld)) {
+        mousePan = { pointerId: e.pointerId, last: at };
+      } else if (e.button === 0 && !stroke) {
+        startStroke(e, false);
+      }
+    } else {
+      gesture ??= {
+        startTime: performance.now(),
+        maxFingers: 0,
+        maxMove: 0,
+        landed: new Map(),
+        view: renderer.viewport.state,
+      };
+      gesture.landed.set(e.pointerId, at);
+      touches.set(e.pointerId, at);
+      gesture.maxFingers = Math.max(gesture.maxFingers, touches.size);
+      if (!penSeen && touches.size === 1 && !stroke) {
+        startStroke(e, true);
+      } else if (stroke?.fromTouch) {
+        // A second finger arrived: the first one was starting a gesture, not
+        // a stroke. Take the stroke back without leaving history behind.
+        act(() => doc.cancelEdit());
+        stroke = null;
+      }
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (stroke && e.pointerId === stroke.pointerId) {
+      // All samples since the last event, not just the latest (see the pen test spike).
+      const samples = e.getCoalescedEvents?.() ?? [];
+      for (const sample of samples.length > 0 ? samples : [e]) {
+        const p = pixelAt(sample);
+        doc.drawLine(stroke.last.x, stroke.last.y, p.x, p.y, color);
+        stroke.last = p;
+      }
+      return;
+    }
+
+    const at = renderer.clientToView(e.clientX, e.clientY);
+    if (mousePan && e.pointerId === mousePan.pointerId) {
+      renderer.viewport.panBy(at.x - mousePan.last.x, at.y - mousePan.last.y);
+      mousePan.last = at;
+      return;
+    }
+
+    const landed = gesture?.landed.get(e.pointerId);
+    if (gesture && landed) {
+      gesture.maxMove = Math.max(gesture.maxMove, Math.hypot(at.x - landed.x, at.y - landed.y));
+    }
+
+    const previous = touches.get(e.pointerId);
+    if (!previous || stroke) return;
+    // Navigate with the first two fingers down. pinch() needs both fingers'
+    // old and new positions. Only this finger moved in this event.
+    const [first, second] = [...touches.keys()];
+    if (second === undefined) {
+      renderer.viewport.panBy(at.x - previous.x, at.y - previous.y);
+    } else if (e.pointerId === first || e.pointerId === second) {
+      const a0 = touches.get(first ?? -1) ?? at;
+      const b0 = touches.get(second) ?? at;
+      const a1 = e.pointerId === first ? at : a0;
+      const b1 = e.pointerId === second ? at : b0;
+      renderer.viewport.pinch(a0, b0, a1, b1);
+      pinchCenter = { x: (a1.x + b1.x) / 2, y: (a1.y + b1.y) / 2 };
+    }
+    touches.set(e.pointerId, at);
+  });
+
+  const pointerEnd = (e: PointerEvent) => {
+    const wasTouch = touches.delete(e.pointerId);
+    if (wasTouch && touches.size === 0) touchGestureEnded();
+    if (mousePan?.pointerId === e.pointerId) mousePan = null;
+    if (stroke?.pointerId === e.pointerId) {
+      stroke = null;
+      // pointercancel means the browser took the pointer away mid-stroke
+      // (e.g. a system gesture): abandon the stroke rather than keep half of it.
+      act(() => (e.type === "pointercancel" ? doc.cancelEdit() : doc.endEdit()));
+    }
+  };
+  /** The last finger lifted: was it a tap, or the end of a pinch? */
+  function touchGestureEnded() {
+    const g = gesture;
+    const focus = pinchCenter;
+    gesture = null;
+    pinchCenter = null;
+    const isTap =
+      g !== null &&
+      g.maxFingers >= 2 &&
+      g.maxMove < TAP_MAX_MOVE &&
+      performance.now() - g.startTime < TAP_MAX_MS;
+    if (isTap) {
+      renderer.viewport.setState(g.view);
+      if (g.maxFingers === 2) act(() => doc.undo());
+      else if (g.maxFingers === 3) act(() => doc.redo());
+    } else if (focus) {
+      // If the pinch zoomed out past "fit", snap to fit near where it ended.
+      renderer.snapToFitIfZoomedOut(focus);
+    }
+  }
+
+  canvas.addEventListener("pointerup", pointerEnd);
+  canvas.addEventListener("pointercancel", pointerEnd);
+
+  // Wheel: pan; with Ctrl/⌘ (also what a trackpad pinch sends), zoom at the cursor.
+  // Wheel events have no "gesture ended" event, so snap-to-fit runs once the
+  // zooming has paused briefly.
+  let wheelZoomTimer: ReturnType<typeof setTimeout> | undefined;
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault(); // don't scroll or zoom the page itself
+      // deltaMode 1 means "lines" (Firefox with a mouse wheel); convert to pixels.
+      const unit = e.deltaMode === 1 ? 16 : 1;
+      if (e.ctrlKey || e.metaKey) {
+        const at = renderer.clientToView(e.clientX, e.clientY);
+        renderer.viewport.zoomAt(at, Math.exp(-e.deltaY * unit * 0.01));
+        clearTimeout(wheelZoomTimer);
+        wheelZoomTimer = setTimeout(() => renderer.snapToFitIfZoomedOut(at), 200);
+      } else {
+        renderer.viewport.panBy(-e.deltaX * unit, -e.deltaY * unit);
+      }
+    },
+    { passive: false }, // required for preventDefault() to work on wheel events
+  );
+
+  // ----- frame loop -----------------------------------------------------------
+
+  let shownViewVersion = -1;
+  function tick() {
+    renderer.frame();
+    const v = renderer.viewport;
+    if (v.version !== shownViewVersion) {
+      shownViewVersion = v.version;
+      const degrees = Math.round((v.rotation * 180) / Math.PI);
+      $("view").textContent = `${Math.round(v.scale * 100)}%  ${degrees}°`;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ----- panels ---------------------------------------------------------------
+
+  function renderPanels() {
+    if (doc.isEditing) return; // panels can't change mid-stroke
 
     // Toolbar: which chain undo/redo act on, and how deep it is.
     const chain = doc.activeChain;
@@ -184,7 +355,7 @@ async function main() {
         b.onclick = () => {
           color = index;
           picker.value = hex(rgb);
-          render();
+          renderPanels();
         };
         return b;
       }),
@@ -194,7 +365,7 @@ async function main() {
     eraser.title = "eraser (index 0)";
     eraser.onclick = () => {
       color = 0;
-      render();
+      renderPanels();
     };
     swatches.append(eraser);
 
@@ -221,7 +392,8 @@ async function main() {
   }
 
   picker.value = hex(START_PALETTE[START_PALETTE.length - 1] ?? 0);
-  render();
+  renderPanels();
+  tick();
 }
 
 /** Move the active layer one step up (+1) or down (-1) the stack. */

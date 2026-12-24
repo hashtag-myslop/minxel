@@ -1,0 +1,30 @@
+/**
+ * @minxel/render: draws minxel documents with WebGL2.
+ *
+ * - `Renderer`: keeps a GPU copy of a document in sync and draws it.
+ * - `Viewport`: zoom, pan and rotation, plus screen ↔ document conversion.
+ *
+ * Usage:
+ *
+ * ```ts
+ * const renderer = new Renderer(canvas, doc);
+ * renderer.fitToView();
+ * const loop = () => { renderer.frame(); requestAnimationFrame(loop); };
+ * loop();
+ * ```
+ */
+export { Renderer, type RendererOptions, type RenderSource } from "./renderer";
+export {
+  type FitOptions,
+  fitState,
+  interpolateView,
+  MAX_SCALE,
+  MIN_SCALE,
+  nearestQuarterTurn,
+  type Point,
+  type Size,
+  Viewport,
+  type ViewState,
+  WHOLE_ZOOM_TOLERANCE,
+  wholeZoomBelow,
+} from "./viewport";

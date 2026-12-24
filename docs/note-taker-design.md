@@ -25,6 +25,11 @@ Status legend: **Decided** · **Proposed** · **Open**
   and reports changes. See `docs/architecture.md` §5.
 - A note references drawings by ID. The `thumbnail.png` inside each `.minxel`
   file lets a note render a preview without starting the editor.
+- **Longevity (owner requirement):** if the notes app stops being maintained,
+  notes and their drawings must stay readable by other programs. Store or
+  export each drawing as a flattened **indexed PNG** alongside the `.minxel`
+  working file, so the plain-files view of a notebook is useful without any
+  minxel code.
 
 ## Sync and minxel's data model
 

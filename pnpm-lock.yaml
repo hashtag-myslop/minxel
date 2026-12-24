@@ -203,12 +203,21 @@ importers:
       '@minxel/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@minxel/render':
+        specifier: workspace:*
+        version: link:../../packages/render
     devDependencies:
       vite:
         specifier: ^8.4.5
         version: 8.4.5(@types/node@26.6.12)
 
   packages/core: {}
+
+  packages/render:
+    dependencies:
+      '@minxel/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

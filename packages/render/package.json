@@ -1,0 +1,14 @@
+{
+  "name": "@minxel/render",
+  "version": "0.0.0",
+  "description": "WebGL2 renderer and viewport for minxel documents",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@minxel/core": "workspace:*"
+  }
+}

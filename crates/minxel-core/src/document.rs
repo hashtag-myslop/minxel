@@ -113,6 +113,10 @@ pub struct Document {
     active_chain: Chain,
     /// Next id to hand out. Ids are never reused within a document.
     next_layer_id: u32,
+    /// Bumped whenever any palette color changes. See "Change tracking".
+    palette_version: u32,
+    /// Bumped whenever the layer list or a layer's properties change.
+    layers_version: u32,
 }
 
 impl Document {
@@ -149,6 +153,8 @@ impl Document {
             active_layer: first,
             active_chain: Chain::Layer(first),
             next_layer_id: 2,
+            palette_version: 0,
+            layers_version: 0,
         })
     }
 
@@ -235,12 +241,19 @@ impl Document {
             }
             Chain::Palette => {
                 let (h, p) = (&mut self.palette_history, &mut self.palette);
-                if undo { h.undo(p) } else { h.redo(p) }
+                let changed = if undo { h.undo(p) } else { h.redo(p) };
+                if changed {
+                    self.palette_changed();
+                }
+                changed
             }
             Chain::Layers => {
                 let hint = self.active_index();
                 let (h, l) = (&mut self.layers_history, &mut self.layers);
                 let changed = if undo { h.undo(l) } else { h.redo(l) };
+                if changed {
+                    self.layers_changed();
+                }
                 self.repair_active_layer(hint);
                 changed
             }
@@ -262,7 +275,10 @@ impl Document {
     /// Show or hide a layer. View state only, not recorded in history.
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), Error> {
         let i = self.index_of(id)?;
-        self.layers[i].set_visible(visible);
+        if self.layers[i].visible() != visible {
+            self.layers[i].set_visible(visible);
+            self.layers_changed();
+        }
         Ok(())
     }
 
@@ -291,6 +307,11 @@ impl Document {
     /// Returns whether any pixel changed.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
         self.active_mut().end_edit()
+    }
+
+    /// Abandon the edit: restore every pixel it changed and record nothing.
+    pub fn cancel_edit(&mut self) -> Result<(), Error> {
+        self.active_mut().cancel_edit()
     }
 
     // ----- palette (palette chain) -----------------------------------------
@@ -338,6 +359,7 @@ impl Document {
         if self.palette.slot(index) != Some(&slot) {
             self.palette_history
                 .perform(SlotChange { index, slot }, &mut self.palette);
+            self.palette_changed();
         }
         self.active_chain = Chain::Palette;
     }
@@ -407,6 +429,7 @@ impl Document {
 
     fn perform_layer_op(&mut self, op: LayerOp) {
         self.layers_history.perform(op, &mut self.layers);
+        self.layers_changed();
         self.active_chain = Chain::Layers;
     }
 
@@ -423,7 +446,68 @@ impl Document {
         }
     }
 
+    // ----- change tracking -------------------------------------------------
+    //
+    // How a renderer (or anything else mirroring the document) finds out what
+    // to redraw, without comparing whole layers:
+    //
+    // - `palette_version` and `layers_version` are counters bumped on every
+    //   change. A consumer remembers the last value it saw. If the counter
+    //   differs, re-read the palette or the layer list. (`wrapping_add` lets
+    //   the counter roll over instead of overflowing; only "is it different?"
+    //   matters.)
+    // - `take_dirty_tiles` hands over the tiles whose pixels changed since the
+    //   last call and clears the list. Because taking clears it, the document
+    //   supports one such consumer at a time.
+
+    pub fn palette_version(&self) -> u32 {
+        self.palette_version
+    }
+
+    pub fn layers_version(&self) -> u32 {
+        self.layers_version
+    }
+
+    /// `(layer, tile index)` for every tile whose pixels changed since the
+    /// last call, across all current layers.
+    ///
+    /// A layer that has just appeared (added, or restored by undo) should be
+    /// read in full by the consumer: `layers_version` changes when that
+    /// happens. Its dirty tiles may then be reported again, which is harmless.
+    pub fn take_dirty_tiles(&mut self) -> Vec<(LayerId, usize)> {
+        let mut out = Vec::new();
+        for layer in &mut self.layers {
+            let id = layer.id();
+            out.extend(layer.take_dirty_tiles().into_iter().map(|t| (id, t)));
+        }
+        out
+    }
+
+    fn palette_changed(&mut self) {
+        self.palette_version = self.palette_version.wrapping_add(1);
+    }
+
+    fn layers_changed(&mut self) {
+        self.layers_version = self.layers_version.wrapping_add(1);
+    }
+
     // ----- output ----------------------------------------------------------
+
+    /// The palette as a lookup table: 256 entries of RGBA, 4 bytes each.
+    /// Entry 0 (transparent) and entries for missing slots are all zeros.
+    ///
+    /// The GPU renderer uploads this as a 256×1 texture. The CPU compositor
+    /// below uses the same table, so the two can't disagree about colors.
+    pub fn palette_rgba(&self) -> [u8; 1024] {
+        let mut table = [0u8; 1024];
+        for i in 1..=255u8 {
+            if let Some(c) = self.palette.color(i) {
+                let o = i as usize * 4;
+                table[o..o + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
+            }
+        }
+        table
+    }
 
     /// Flatten all visible layers into straight RGBA bytes (4 per pixel, rows
     /// top to bottom). Transparent where no layer has a pixel.
@@ -434,14 +518,7 @@ impl Document {
         let (w, h) = (self.width as usize, self.height as usize);
         let mut out = vec![0u8; w * h * 4];
 
-        // Look-up table from palette index to RGBA, built once. Index 0 stays
-        // [0, 0, 0, 0] (transparent).
-        let mut lut = [[0u8; 4]; 256];
-        for (i, entry) in lut.iter_mut().enumerate().skip(1) {
-            if let Some(c) = self.palette.color(i as u8) {
-                *entry = [c.r, c.g, c.b, 255];
-            }
-        }
+        let lut = self.palette_rgba();
 
         let tile = TILE_SIZE as usize;
         for layer in self.layers.iter().filter(|l| l.visible()) {
@@ -458,7 +535,8 @@ impl Document {
                         let index = pixels[ty * tile + tx];
                         if index != TRANSPARENT {
                             let o = ((y0 + ty) * w + x0 + tx) * 4;
-                            out[o..o + 4].copy_from_slice(&lut[index as usize]);
+                            let l = index as usize * 4;
+                            out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
                         }
                     }
                 }
@@ -730,6 +808,57 @@ mod tests {
         assert_eq!(&d.composite_rgba()[0..4], &[34, 32, 52, 255]);
         // An untouched pixel stays transparent.
         assert_eq!(&d.composite_rgba()[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn strokes_undo_and_cancel_report_dirty_tiles() {
+        let mut d = doc(); // 100×80 → 2×2 tiles
+        let id = d.active_layer();
+        d.begin_edit().unwrap();
+        d.draw_line((0, 0), (99, 0), 1).unwrap(); // tiles 0 and 1
+        d.end_edit().unwrap();
+        assert_eq!(d.take_dirty_tiles(), vec![(id, 0), (id, 1)]);
+        assert!(d.take_dirty_tiles().is_empty());
+
+        d.undo().unwrap();
+        assert_eq!(d.take_dirty_tiles(), vec![(id, 0), (id, 1)]);
+
+        d.begin_edit().unwrap();
+        d.set_pixel(70, 70, 1).unwrap(); // tile 3
+        d.cancel_edit().unwrap();
+        assert_eq!(d.take_dirty_tiles(), vec![(id, 3)]);
+        assert_eq!(pixel(&d, id, 70, 70), 0);
+    }
+
+    #[test]
+    fn versions_change_with_palette_and_layer_list() {
+        let mut d = doc();
+        let (p, l) = (d.palette_version(), d.layers_version());
+        dot(&mut d, 0, 0, 1); // pixels only
+        assert_eq!((d.palette_version(), d.layers_version()), (p, l));
+
+        d.set_color(1, RED).unwrap();
+        assert_ne!(d.palette_version(), p);
+        let p = d.palette_version();
+        d.undo().unwrap();
+        assert_ne!(d.palette_version(), p);
+
+        let id = d.add_layer().unwrap();
+        assert_ne!(d.layers_version(), l);
+        let l = d.layers_version();
+        d.set_layer_visible(id, true).unwrap(); // already visible: no change
+        assert_eq!(d.layers_version(), l);
+        d.set_layer_visible(id, false).unwrap();
+        assert_ne!(d.layers_version(), l);
+    }
+
+    #[test]
+    fn palette_rgba_matches_palette() {
+        let d = doc();
+        let t = d.palette_rgba();
+        assert_eq!(&t[0..4], &[0, 0, 0, 0]); // transparent
+        assert_eq!(&t[4..8], &[34, 32, 52, 255]); // INK at index 1
+        assert_eq!(&t[12..16], &[0, 0, 0, 0]); // index 3 doesn't exist
     }
 
     #[test]
