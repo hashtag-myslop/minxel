@@ -1,0 +1,56 @@
+//! Everything that can go wrong when calling the engine.
+//!
+//! Rust has no exceptions. Functions that can fail return `Result<T, Error>`,
+//! and the caller must handle the error case. The `?` operator is shorthand for
+//! "if this is an error, return it from the current function".
+
+use std::fmt;
+
+use crate::layer::LayerId;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Canvas width or height is zero or above `document::MAX_DIMENSION`.
+    InvalidSize {
+        width: u32,
+        height: u32,
+    },
+    /// The palette already has 255 colors.
+    PaletteFull,
+    /// The palette index isn't usable here (doesn't exist, is unlisted, or is
+    /// the reserved transparent index where a color was required).
+    NoSuchColor(u8),
+    NoSuchLayer(LayerId),
+    /// A document must always have at least one layer.
+    LastLayer,
+    /// A layer position past the end of the layer list.
+    InvalidPosition(usize),
+    /// A coordinate so far off-canvas it's almost certainly a bug, rejected to
+    /// avoid drawing a near-endless line.
+    CoordinateOutOfRange,
+    /// A stroke is in progress, and this operation has to wait until it ends.
+    EditInProgress,
+    /// Pixels can only be changed between `begin_edit` and `end_edit`.
+    NoEditInProgress,
+}
+
+// `Display` is the human-readable message, shown when the error reaches JS.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidSize { width, height } => {
+                write!(f, "invalid canvas size {width}×{height}")
+            }
+            Error::PaletteFull => write!(f, "the palette is full (255 colors)"),
+            Error::NoSuchColor(i) => write!(f, "no usable palette color at index {i}"),
+            Error::NoSuchLayer(id) => write!(f, "no layer with id {}", id.0),
+            Error::LastLayer => write!(f, "can't delete the last layer"),
+            Error::InvalidPosition(p) => write!(f, "invalid layer position {p}"),
+            Error::CoordinateOutOfRange => write!(f, "coordinate out of range"),
+            Error::EditInProgress => write!(f, "an edit is in progress"),
+            Error::NoEditInProgress => write!(f, "no edit in progress (call begin_edit first)"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

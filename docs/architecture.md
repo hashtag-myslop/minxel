@@ -30,19 +30,49 @@ Future-proofing, not core:
 
 ## 2. Layers and history
 
-**Decided: per-layer history.** Undo and redo affect only the active layer.
+### History chains (Decided 2026-12-24)
 
-**Proposed: a history entry has two halves.**
+A document has several independent history **chains**:
+
+| Chain         | Records                                          | Count         |
+| ------------- | ------------------------------------------------ | ------------- |
+| layer chain   | pixel edits to that layer                        | one per layer |
+| palette chain | adding, recoloring and removing palette colors   | one           |
+| layers chain  | structural operations: add, delete, move, rename | one           |
+
+- **Undo and redo act on the active chain.** Performing an action makes its
+  chain active: selecting or drawing on a layer activates that layer's chain,
+  editing the palette activates the palette chain, and a layer operation
+  activates the layers chain.
+- **A new action discards that chain's redo entries**, as in most apps. Other
+  chains are untouched. Branching history may come later.
+- **Chains never invalidate each other.** That's what makes them safe to undo
+  independently, and it drives two rules:
+  - _Palette slots are never destroyed._ Removing a color, or undoing its
+    addition, only **unlists** it: it disappears from the palette UI but keeps
+    its color, so pixels and history entries that use it still render
+    correctly. Unlisted slots can be reclaimed once nothing references them
+    (a later feature).
+  - _Deleting a layer keeps the whole layer_, pixels and history chain included,
+    inside the layers-chain entry. Undoing the delete brings it back exactly as
+    it was, history and all.
+- **Not recorded in any chain:** view state such as layer visibility, the
+  selected layer and the selected color.
+
+**Proposed: a layer-chain entry has two halves.**
 
 ```
 HistoryEntry {
-  tiles:  TileDiff[]     // before/after index bytes of each 64×64 tile the action touched
-  stroke: StrokeRecord?  // raw input that produced the change (absent for e.g. fill-from-import)
+  tiles:  TileSnapshot[]  // the previous contents of each 64×64 tile the action touched
+  stroke: StrokeRecord?   // raw input that produced the change (absent for e.g. imports)
 }
 ```
 
-- `tiles` makes undo and redo fast. Undo copies the "before" bytes back, and its
-  cost depends on stroke size, not history length.
+- `tiles` makes undo and redo fast. Each entry stores **one** copy of each
+  touched tile. Undo _swaps_ it with the layer's current tile, so afterwards the
+  entry holds the "after" state, ready for redo. Redo swaps back. Its cost depends
+  on stroke size, not history length, and it needs half the memory of storing
+  before and after copies.
 - `stroke` enables playback (timelapse) and history-based editing (see below).
 
 **StrokeRecord stores raw input samples, not stamps.** The old app saved every
@@ -80,12 +110,16 @@ still works. This is the tool for shrinking large working files.
 
 **Open:**
 
-- Are palette edits undoable? The palette is shared by the whole document, so it
-  doesn't fit per-layer history. Options: a separate palette history, or none.
-- Are layer operations (add, delete, reorder, rename) undoable? They're also
-  document-level.
-- Is redo history kept after a new stroke (branching history), or discarded as
-  in most apps?
+- History memory limits: should old entries be dropped, or flattened
+  automatically, past some size?
+- Culling retained data. Deleted layers (stored whole in the layers chain,
+  possibly with large histories) and unlisted palette slots are kept forever
+  today. We need a process to reclaim them, e.g. when history is flattened,
+  past a memory budget, or on explicit user action. Unlisted slots can only be
+  reclaimed once no pixel or history entry anywhere still references them.
+- Layer IDs are currently counters local to a document. Syncing across devices
+  (see the note-taker brief) will need globally unique IDs. Decide when sync
+  design starts.
 
 ## 3. Tech stack
 

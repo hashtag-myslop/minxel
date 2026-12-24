@@ -1,20 +1,69 @@
-// Vitest test: runs in Node, so it exercises the real compiled .wasm without a
-// browser. This proves the whole chain (Rust → wasm-bindgen → TypeScript) works.
+// Vitest tests: run in Node against the real compiled .wasm, no browser needed.
+// The Rust tests already cover the engine's logic in depth. These check that
+// the JS side is wired correctly: values convert properly, errors become
+// exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { loadCore } from "./index";
+import { beforeAll, describe, expect, it } from "vitest";
+import { loadCore, type MinxelCore } from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
 const wasmBytes = readFileSync(new URL("../wasm/minxel_wasm_bg.wasm", import.meta.url));
 
+const INK = 0x222034;
+const RED = 0xbe3228;
+
+let core: MinxelCore;
+beforeAll(async () => {
+  core = await loadCore(wasmBytes);
+});
+
 describe("loadCore", () => {
-  it("loads the engine and reports its version", async () => {
-    const core = await loadCore(wasmBytes);
+  it("reports the engine version", () => {
     expect(core.version).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it("returns the same instance when called again", async () => {
-    expect(await loadCore(wasmBytes)).toBe(await loadCore(wasmBytes));
+    expect(await loadCore(wasmBytes)).toBe(core);
+  });
+});
+
+describe("MinxelDocument", () => {
+  const newDoc = () => core.createDocument({ width: 16, height: 8, colors: [INK, RED] });
+
+  it("starts with one layer and the given palette", () => {
+    const doc = newDoc();
+    expect(doc.width).toBe(16);
+    expect(doc.layers()).toEqual([{ id: 1, name: "Layer 1", visible: true }]);
+    expect(doc.palette()).toEqual([
+      { index: 1, color: INK },
+      { index: 2, color: RED },
+    ]);
+    doc.dispose();
+  });
+
+  it("draws, composites, and undoes on the right chain", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.drawLine(0, 0, 3, 0, 1);
+    expect(doc.endEdit()).toBe(true);
+    expect(doc.activeChain).toEqual({ kind: "layer", layerId: 1 });
+
+    // Recolor: the stroke changes color without touching pixel data.
+    doc.setColor(1, RED);
+    expect(doc.activeChain).toEqual({ kind: "palette" });
+    expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0xbe, 0x32, 0x28, 255]);
+
+    doc.undo(); // palette chain: back to ink
+    expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0x22, 0x20, 0x34, 255]);
+    expect(doc.historyDepth).toEqual({ undo: 0, redo: 1 });
+    doc.dispose();
+  });
+
+  it("throws engine errors as exceptions", () => {
+    const doc = newDoc();
+    expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");
+    expect(() => core.createDocument({ width: 0, height: 1 })).toThrow("invalid canvas size");
+    doc.dispose();
   });
 });

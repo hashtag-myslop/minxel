@@ -1,0 +1,185 @@
+//! Tiled pixel storage for one layer.
+//!
+//! A layer's pixels are palette indices (`u8`), stored in 64×64 **tiles**
+//! instead of one big array. Tiling gives us two things:
+//!
+//! 1. **Cheap history.** An undo entry only needs copies of the tiles a stroke
+//!    touched (4 KB each), not the whole layer.
+//! 2. **Free empty space.** A tile that's entirely transparent (all index 0) is
+//!    stored as `None` and costs no memory. Most layers are mostly empty.
+//!
+//! Tiles are numbered row by row: tile `i` covers columns
+//! `(i % tiles_x) * 64 ..` and rows `(i / tiles_x) * 64 ..`. Tiles along the
+//! right and bottom edges can extend past the canvas. Those extra pixels exist
+//! in memory but are never written or read.
+
+/// Width and height of one tile, in pixels.
+pub const TILE_SIZE: u32 = 64;
+/// Pixels per tile.
+pub const TILE_AREA: usize = (TILE_SIZE * TILE_SIZE) as usize;
+
+/// One tile's pixels: palette indices, row-major (row 0 first).
+pub type Tile = [u8; TILE_AREA];
+
+/// A tile that may not exist. `None` means "entirely transparent".
+///
+/// `Box` puts the 4 KB array on the heap, so moving a `TileSlot` around
+/// (into history, back out again) just moves a pointer.
+pub type TileSlot = Option<Box<Tile>>;
+
+/// The pixels of one layer.
+#[derive(Clone, Debug)]
+pub struct Raster {
+    width: u32,
+    height: u32,
+    /// Number of tile columns (canvas width / 64, rounded up).
+    tiles_x: u32,
+    tiles: Vec<TileSlot>,
+}
+
+impl Raster {
+    /// A fully transparent raster. Allocates no tiles.
+    pub fn new(width: u32, height: u32) -> Self {
+        let tiles_x = width.div_ceil(TILE_SIZE);
+        let tiles_y = height.div_ceil(TILE_SIZE);
+        Self {
+            width,
+            height,
+            tiles_x,
+            tiles: vec![None; (tiles_x * tiles_y) as usize],
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Number of tile columns.
+    pub fn tiles_x(&self) -> u32 {
+        self.tiles_x
+    }
+
+    /// Total number of tiles.
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// The palette index at (x, y). Out-of-bounds and empty areas read as 0.
+    pub fn get(&self, x: u32, y: u32) -> u8 {
+        match self.locate(x, y) {
+            Some((tile, offset)) => self.tiles[tile].as_ref().map_or(0, |t| t[offset]),
+            None => 0,
+        }
+    }
+
+    /// Read access to one tile's pixels, or `None` if it's empty or doesn't exist.
+    ///
+    /// `as_deref` turns `&Option<Box<Tile>>` into `Option<&Tile>`, hiding the
+    /// `Box` from callers, who don't need to know how tiles are stored.
+    pub fn tile(&self, index: usize) -> Option<&Tile> {
+        self.tiles.get(index)?.as_deref()
+    }
+
+    /// Which tile holds (x, y), and where inside that tile. `None` if (x, y) is
+    /// outside the canvas.
+    pub(crate) fn locate(&self, x: u32, y: u32) -> Option<(usize, usize)> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let tile = (y / TILE_SIZE * self.tiles_x + x / TILE_SIZE) as usize;
+        let offset = ((y % TILE_SIZE) * TILE_SIZE + x % TILE_SIZE) as usize;
+        Some((tile, offset))
+    }
+
+    /// The tile slot itself, for taking history snapshots.
+    pub(crate) fn tile_slot(&self, index: usize) -> &TileSlot {
+        &self.tiles[index]
+    }
+
+    /// Write one pixel. Caller must have checked bounds with [`Self::locate`].
+    ///
+    /// `pub(crate)` means "visible inside this crate only". Outside code can't
+    /// write pixels directly. It has to go through a layer edit, so every change
+    /// lands in history.
+    pub(crate) fn set(&mut self, tile: usize, offset: usize, value: u8) {
+        match &mut self.tiles[tile] {
+            Some(t) => t[offset] = value,
+            // Writing transparency into an empty tile changes nothing, so
+            // don't allocate a tile just to store zeros.
+            None if value == 0 => {}
+            empty @ None => {
+                let mut t = Box::new([0; TILE_AREA]);
+                t[offset] = value;
+                *empty = Some(t);
+            }
+        }
+    }
+
+    /// Exchange a tile with `other`. Undo and redo are built on this.
+    pub(crate) fn swap_tile(&mut self, index: usize, other: &mut TileSlot) {
+        std::mem::swap(&mut self.tiles[index], other);
+    }
+
+    /// If a tile has become fully transparent, free it.
+    pub(crate) fn compact_tile(&mut self, index: usize) {
+        if self.tiles[index]
+            .as_ref()
+            .is_some_and(|t| t.iter().all(|&v| v == 0))
+        {
+            self.tiles[index] = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_raster_is_transparent_and_allocates_nothing() {
+        let r = Raster::new(100, 70);
+        // 100 / 64 → 2 columns, 70 / 64 → 2 rows
+        assert_eq!(r.tile_count(), 4);
+        assert!((0..4).all(|i| r.tile(i).is_none()));
+        assert_eq!(r.get(50, 50), 0);
+    }
+
+    #[test]
+    fn set_and_get_round_trip_across_tiles() {
+        let mut r = Raster::new(100, 70);
+        for (x, y, v) in [(0, 0, 1), (63, 0, 2), (64, 0, 3), (99, 69, 4)] {
+            let (tile, offset) = r.locate(x, y).unwrap();
+            r.set(tile, offset, v);
+            assert_eq!(r.get(x, y), v);
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_is_rejected_and_reads_as_transparent() {
+        let r = Raster::new(100, 70);
+        assert!(r.locate(100, 0).is_none());
+        assert!(r.locate(0, 70).is_none());
+        assert_eq!(r.get(500, 500), 0);
+    }
+
+    #[test]
+    fn writing_transparency_to_empty_tile_does_not_allocate() {
+        let mut r = Raster::new(64, 64);
+        r.set(0, 0, 0);
+        assert!(r.tile(0).is_none());
+    }
+
+    #[test]
+    fn compact_frees_transparent_tiles() {
+        let mut r = Raster::new(64, 64);
+        r.set(0, 5, 3);
+        r.set(0, 5, 0);
+        assert!(r.tile(0).is_some());
+        r.compact_tile(0);
+        assert!(r.tile(0).is_none());
+    }
+}

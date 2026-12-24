@@ -51,15 +51,15 @@ a phone) can open it at the Mac's LAN address.
 
 ## Scripts
 
-| Command                        | What it does                                                  |
-| ------------------------------ | ------------------------------------------------------------- |
-| `pnpm dev`                     | build the WASM engine, start the Vite dev server              |
-| `pnpm build`                   | production build of the web app                               |
-| `pnpm build:wasm`              | compile `minxel-wasm` to WebAssembly and generate JS bindings |
-| `pnpm test` / `pnpm test:rust` | TypeScript tests (Vitest) / Rust tests                        |
-| `pnpm lint` / `pnpm fix`       | check / auto-fix formatting and lint (Biome)                  |
-| `pnpm typecheck`               | type-check all TypeScript                                     |
-| `pnpm check`                   | everything CI runs, in one go                                 |
+| Command                        | What it does                                                            |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `pnpm dev`                     | build the WASM engine, start the Vite dev server                        |
+| `pnpm build`                   | production build of the web app                                         |
+| `pnpm build:wasm`              | compile `minxel-wasm` to WebAssembly and generate JS bindings           |
+| `pnpm test` / `pnpm test:rust` | TypeScript tests (Vitest) / Rust tests                                  |
+| `pnpm lint` / `pnpm fix`       | check / auto-fix formatting and lint (Biome; fix also runs `cargo fmt`) |
+| `pnpm typecheck`               | type-check all TypeScript                                               |
+| `pnpm check`                   | everything CI runs, in one go                                           |
 
 ## License
 

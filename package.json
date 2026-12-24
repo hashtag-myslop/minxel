@@ -14,7 +14,7 @@
     "build": "pnpm build:wasm && pnpm --filter @minxel/web build",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
-    "fix": "biome check --write .",
+    "fix": "biome check --write . && cargo fmt --all",
     "test": "vitest run",
     "test:rust": "cargo test --workspace",
     "check": "pnpm build:wasm && pnpm lint && pnpm typecheck && pnpm test && pnpm test:rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings"

@@ -4,9 +4,9 @@
 //! enclosing item, here the whole crate. `///` comments document the item that
 //! follows them. Both appear in `cargo doc` output.)
 //!
-//! This crate will own everything that must behave **identically on every
-//! device**: the palette, indexed-color layers, per-layer history, the brush
-//! engine and the `.minxel` file format. See `docs/architecture.md` for why.
+//! This crate owns everything that must behave **identically on every device**:
+//! the palette, indexed-color layers, history, and (later) the brush engine and
+//! the `.minxel` file format. See `docs/architecture.md` for why.
 //!
 //! Ground rules for code in this crate:
 //! - **No platform APIs.** No DOM, no filesystem, no network, no clock. Hosts
@@ -16,9 +16,31 @@
 //!   machine. In practice: avoid floating-point functions whose results vary
 //!   by platform (e.g. `f32::sin`) in anything that decides pixels.
 //!
-//! Right now this is a placeholder that proves the build pipeline works end to
-//! end (Rust, then WASM, then TypeScript, then the browser). Real modules arrive
-//! in phase 1.
+//! ## Map of the crate
+//!
+//! - [`document`]: the entry point. A [`Document`] holds the palette, the layers
+//!   and the history chains, and decides which chain undo acts on.
+//! - [`layer`]: one layer's pixels, its history chain, and pixel edits.
+//! - [`palette`]: colors by index, with slots that are never destroyed.
+//! - [`raster`]: tiled pixel storage (64×64 tiles, empty tiles cost nothing).
+//! - [`history`]: generic undo/redo stacks shared by every chain.
+//! - [`error`]: everything that can go wrong.
+
+// Each `mod` line includes the file of the same name (e.g. src/raster.rs).
+// `pub` makes the module visible to users of this crate.
+pub mod document;
+pub mod error;
+pub mod history;
+pub mod layer;
+pub mod palette;
+pub mod raster;
+
+// Re-exports: the types most callers need, importable straight from the crate
+// root (`minxel_core::Document` rather than `minxel_core::document::Document`).
+pub use document::{Chain, Document};
+pub use error::Error;
+pub use layer::LayerId;
+pub use palette::Rgb;
 
 /// The version of this crate, taken from Cargo.toml at compile time.
 ///
@@ -27,8 +49,6 @@
 /// the binary, with no runtime lookup.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Unit tests live next to the code they test, in a `tests` module that is only
-// compiled for `cargo test` (that's what `#[cfg(test)]` means).
 #[cfg(test)]
 mod tests {
     use super::*;

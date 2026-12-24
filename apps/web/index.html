@@ -2,19 +2,107 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>minxel</title>
+  <!--
+    DEBUG HARNESS for the core engine. Its job is to let a human exercise the
+    document model (palette, layers, history chains) by hand. It is not the real
+    UI: that arrives as @minxel/ui in a later phase and replaces this page.
+  -->
   <style>
-    body { margin: 0; font: 14px/1.4 ui-monospace, Menlo, monospace; background: #222; color: #ddd; }
-    main { padding: 1rem; }
+    body {
+      margin: 0;
+      font: 13px/1.4 ui-monospace, Menlo, monospace;
+      background: #222;
+      color: #ddd;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    main {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 12px;
+    }
+    #stage { flex: 1 1 480px; }
+    aside { flex: 0 1 260px; display: flex; flex-direction: column; gap: 12px; }
+    section { background: #2c2c38; border-radius: 6px; padding: 8px; }
+    h2 { margin: 0 0 6px; font-size: 12px; color: #999; font-weight: normal; text-transform: uppercase; }
+
+    #canvas {
+      width: 100%;
+      /* Upscale with hard pixels instead of blurring. */
+      image-rendering: pixelated;
+      touch-action: none;
+      cursor: crosshair;
+      /* Checkerboard behind the canvas shows where pixels are transparent. */
+      background: repeating-conic-gradient(#ccc 0 25%, #eee 0 50%) 0 0 / 16px 16px;
+    }
+
+    button, input[type="color"] {
+      font: inherit;
+      color: #eee;
+      background: #3a3a4a;
+      border: 1px solid #555;
+      border-radius: 4px;
+      padding: 4px 8px;
+      touch-action: manipulation;
+    }
+    button:disabled { opacity: 0.4; }
+    input[type="color"] { padding: 0; width: 40px; height: 28px; vertical-align: middle; }
+
+    #toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+    #chain { color: #9ab0ff; }
+    #status { color: #f88; min-height: 1.4em; }
+
+    .swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+    .swatch { width: 30px; height: 30px; padding: 0; }
+    .swatch.active { outline: 2px solid #fff; outline-offset: 1px; }
+    .swatch.eraser { background: repeating-conic-gradient(#888 0 25%, #bbb 0 50%) 0 0 / 10px 10px; }
+
+    .layers { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+    .layer { display: flex; gap: 6px; align-items: center; }
+    .layer button { flex: 1; text-align: left; }
+    .layer.active button { background: #5b6ee1; border-color: #8a9af0; }
+    .row { display: flex; gap: 4px; flex-wrap: wrap; }
   </style>
 </head>
 <body>
   <main>
-    <h1>minxel.</h1>
-    <p id="status">loading engine…</p>
+    <div id="stage">
+      <div id="toolbar">
+        <button id="undo">undo</button>
+        <button id="redo">redo</button>
+        <span>chain: <span id="chain">–</span></span>
+      </div>
+      <canvas id="canvas"></canvas>
+      <p id="status"></p>
+    </div>
+    <aside>
+      <section>
+        <h2>Palette</h2>
+        <div class="swatches" id="palette"></div>
+        <div class="row">
+          <input type="color" id="picker" title="Pick a color, then add it or apply it">
+          <button id="add-color">add</button>
+          <button id="set-color">recolor</button>
+          <button id="remove-color">remove</button>
+        </div>
+      </section>
+      <section>
+        <h2>Layers (top first)</h2>
+        <div class="layers" id="layers"></div>
+        <div class="row">
+          <button id="add-layer">add</button>
+          <button id="delete-layer">delete</button>
+          <button id="layer-up">up</button>
+          <button id="layer-down">down</button>
+          <button id="rename-layer">rename</button>
+        </div>
+      </section>
+    </aside>
   </main>
-  <!-- Vite serves and bundles this TypeScript entry point directly. -->
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
