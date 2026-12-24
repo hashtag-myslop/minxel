@@ -58,6 +58,13 @@ A document has several independent history **chains**:
     it was, history and all.
 - **Not recorded in any chain:** view state such as layer visibility, the
   selected layer and the selected color.
+- **When the active layer is removed** (deleted, or its add undone), the
+  layer that was below it becomes active, or the new bottom layer if it was at
+  the bottom. That reverses "add above the active layer" exactly.
+- **Removed colors can still be painted with (Decided, permissive).** The engine
+  accepts any existing slot for pixel edits, because replaying old strokes and
+  an eyedropper need colors that have since left the palette. Hiding removed
+  colors from pickers is the UI's job. Revisit if it causes problems.
 
 **Proposed: a layer-chain entry has two halves.**
 
@@ -117,9 +124,29 @@ still works. This is the tool for shrinking large working files.
   today. We need a process to reclaim them, e.g. when history is flattened,
   past a memory budget, or on explicit user action. Unlisted slots can only be
   reclaimed once no pixel or history entry anywhere still references them.
+  This is also a user-visible limit, not only a memory concern: every color
+  added (even if later undone or removed) uses one of the 255 slots for good,
+  so heavy palette experimentation can exhaust them with few colors listed.
 - Layer IDs are currently counters local to a document. Syncing across devices
   (see the note-taker brief) will need globally unique IDs. Decide when sync
   design starts.
+
+### Notes for upcoming phases
+
+From the review of the core model (2026-12-24):
+
+- **Brush engine:** `Layer::set_pixel` looks up the edit's tile snapshot map on
+  every pixel. Fine for 1-pixel lines, but brush stamps write thousands of
+  pixels per stamp, mostly in one tile. Cache the last-touched tile (or keep a
+  per-tile "touched this edit" flag), still emitting a sorted entry at
+  `end_edit` for determinism.
+- **Renderer:** mutations currently report only "something changed". The GPU
+  renderer needs to know _which_ tiles of which layers changed (after strokes,
+  undo, redo and layer operations) and when the palette changed, so it can
+  upload only those. Add dirty-tile tracking that the renderer drains.
+- **Compositing:** `composite_rgba` builds the whole image at once. Export and
+  thumbnails at large sizes should composite by region instead (see
+  `MAX_DIMENSION`).
 
 ## 3. Tech stack
 

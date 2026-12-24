@@ -15,8 +15,12 @@ pub enum Error {
         width: u32,
         height: u32,
     },
-    /// The palette already has 255 colors.
-    PaletteFull,
+    /// All 255 palette slots are in use. Removed colors keep their slots, so
+    /// this can happen with fewer than 255 colors listed. `listed` says how
+    /// many are.
+    PaletteFull {
+        listed: usize,
+    },
     /// The palette index isn't usable here (doesn't exist, is unlisted, or is
     /// the reserved transparent index where a color was required).
     NoSuchColor(u8),
@@ -41,7 +45,11 @@ impl fmt::Display for Error {
             Error::InvalidSize { width, height } => {
                 write!(f, "invalid canvas size {width}×{height}")
             }
-            Error::PaletteFull => write!(f, "the palette is full (255 colors)"),
+            Error::PaletteFull { listed: 255 } => write!(f, "the palette is full (255 colors)"),
+            Error::PaletteFull { listed } => write!(
+                f,
+                "no free palette slots: {listed} colors listed, the rest held by removed colors"
+            ),
             Error::NoSuchColor(i) => write!(f, "no usable palette color at index {i}"),
             Error::NoSuchLayer(id) => write!(f, "no layer with id {}", id.0),
             Error::LastLayer => write!(f, "can't delete the last layer"),

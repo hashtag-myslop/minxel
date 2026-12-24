@@ -12,11 +12,15 @@
 //! Design rules:
 //! - **Thin.** This layer translates types and nothing more. Logic belongs in
 //!   minxel-core, where every host shares it.
-//! - **Plain types at the boundary.** Numbers, strings and typed arrays cross
-//!   cheaply. Richer shapes (e.g. "a layer" as an object) are assembled on the
-//!   TypeScript side, in packages/core, which is easier to evolve.
-//! - **Coarse-grained.** Each JS↔WASM call has a small cost, so prefer one call
-//!   that does a lot (e.g. `drawLine`) over many tiny ones.
+//! - **Checked at the boundary.** JS has one number type, and wasm-bindgen
+//!   silently wraps it to fit narrower Rust types: 257 becomes palette index 1,
+//!   and NaN becomes 0. So numeric parameters arrive as `f64` (a JS number,
+//!   unchanged) and go through [`int`], which rejects anything that isn't an
+//!   exact integer in range. A bad value then throws in JS instead of quietly
+//!   editing the wrong color or layer.
+//! - **Plain types, few calls.** Numbers, strings and typed arrays cross
+//!   cheaply. Listings come back in one call as packed arrays, and the
+//!   TypeScript wrapper (packages/core) assembles them into objects.
 
 use minxel_core::{Chain, Document, Error, LayerId, Rgb};
 use wasm_bindgen::prelude::*;
@@ -36,6 +40,36 @@ fn js(err: Error) -> JsError {
     JsError::new(&err.to_string())
 }
 
+/// Convert a JS number to the integer type `T`, or fail with a message naming
+/// `what` the number was supposed to be.
+///
+/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids)
+/// and i32 (coordinates). `TryFrom<i64>` is the standard "convert, but fail if
+/// it doesn't fit" trait, which each of those types implements.
+fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
+    // `fract()` is the part after the decimal point. NaN and ±Infinity also
+    // have a NaN fraction, so this one comparison rejects all non-integers.
+    if value.fract() != 0.0 {
+        return Err(JsError::new(&format!("invalid {what}: {value}")));
+    }
+    // Finite and whole, so `as i64` is exact (huge values saturate, and the
+    // range check below rejects them).
+    T::try_from(value as i64).map_err(|_| JsError::new(&format!("invalid {what}: {value}")))
+}
+
+/// A color as a `0xRRGGBB` number.
+fn rgb(value: f64) -> Result<Rgb, JsError> {
+    let hex: u32 = int(value, "color")?;
+    if hex > 0xFF_FFFF {
+        return Err(JsError::new(&format!("invalid color: {value}")));
+    }
+    Ok(Rgb::from_hex(hex))
+}
+
+fn layer_id(value: f64) -> Result<LayerId, JsError> {
+    int(value, "layer id").map(LayerId)
+}
+
 /// A minxel document, as seen from JavaScript. Wraps `minxel_core::Document`.
 ///
 /// Layer ids cross the boundary as plain numbers, and colors as `0xRRGGBB`
@@ -48,11 +82,17 @@ pub struct WasmDocument {
 #[wasm_bindgen]
 impl WasmDocument {
     /// `new WasmDocument(width, height, colors)` in JS. `colors` is a
-    /// `Uint32Array` of `0xRRGGBB` values for the starting palette.
+    /// `Float64Array` of `0xRRGGBB` values for the starting palette.
     #[wasm_bindgen(constructor)]
-    pub fn new(width: u32, height: u32, colors: &[u32]) -> Result<WasmDocument, JsError> {
-        let colors: Vec<Rgb> = colors.iter().map(|&c| Rgb::from_hex(c)).collect();
-        let inner = Document::new(width, height, &colors).map_err(js)?;
+    pub fn new(width: f64, height: f64, colors: &[f64]) -> Result<WasmDocument, JsError> {
+        // `collect` can gather an iterator of Results into one Result: the
+        // first error stops it, otherwise you get the whole Vec.
+        let colors = colors
+            .iter()
+            .map(|&c| rgb(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inner =
+            Document::new(int(width, "width")?, int(height, "height")?, &colors).map_err(js)?;
         Ok(Self { inner })
     }
 
@@ -68,57 +108,62 @@ impl WasmDocument {
 
     // ----- palette ---------------------------------------------------------
 
-    /// Number of palette slots including the reserved index 0.
-    #[wasm_bindgen(js_name = paletteLength)]
-    pub fn palette_length(&self) -> u32 {
-        self.inner.palette().len() as u32
-    }
-
-    /// `0xRRGGBB` at `index`, or `undefined` for 0 or a missing slot.
-    #[wasm_bindgen(js_name = paletteColor)]
-    pub fn palette_color(&self, index: u8) -> Option<u32> {
-        self.inner.palette().color(index).map(Rgb::to_hex)
-    }
-
-    /// Whether the slot at `index` is shown in the palette.
-    #[wasm_bindgen(js_name = paletteListed)]
-    pub fn palette_listed(&self, index: u8) -> bool {
-        self.inner.palette().slot(index).is_some_and(|s| s.listed)
+    /// The listed colors as packed pairs: `[index, 0xRRGGBB, index, 0xRRGGBB, …]`.
+    /// Which colors count as listed is decided by core, not by JS.
+    #[wasm_bindgen(js_name = listedColors)]
+    pub fn listed_colors(&self) -> Vec<u32> {
+        self.inner
+            .palette()
+            .listed()
+            .flat_map(|(index, color)| [index as u32, color.to_hex()])
+            .collect()
     }
 
     #[wasm_bindgen(js_name = addColor)]
-    pub fn add_color(&mut self, color: u32) -> Result<u8, JsError> {
-        self.inner.add_color(Rgb::from_hex(color)).map_err(js)
+    pub fn add_color(&mut self, color: f64) -> Result<u8, JsError> {
+        self.inner.add_color(rgb(color)?).map_err(js)
     }
 
     #[wasm_bindgen(js_name = setColor)]
-    pub fn set_color(&mut self, index: u8, color: u32) -> Result<(), JsError> {
+    pub fn set_color(&mut self, index: f64, color: f64) -> Result<(), JsError> {
         self.inner
-            .set_color(index, Rgb::from_hex(color))
+            .set_color(int(index, "palette index")?, rgb(color)?)
             .map_err(js)
     }
 
     #[wasm_bindgen(js_name = removeColor)]
-    pub fn remove_color(&mut self, index: u8) -> Result<(), JsError> {
-        self.inner.remove_color(index).map_err(js)
+    pub fn remove_color(&mut self, index: f64) -> Result<(), JsError> {
+        self.inner
+            .remove_color(int(index, "palette index")?)
+            .map_err(js)
     }
 
     // ----- layers ----------------------------------------------------------
+    // Listings come as parallel arrays, bottom layer first: entry i of each
+    // describes the same layer.
 
-    /// Layer ids, bottom first.
     #[wasm_bindgen(js_name = layerIds)]
     pub fn layer_ids(&self) -> Vec<u32> {
         self.inner.layers().iter().map(|l| l.id().0).collect()
     }
 
-    #[wasm_bindgen(js_name = layerName)]
-    pub fn layer_name(&self, id: u32) -> Option<String> {
-        self.inner.layer(LayerId(id)).map(|l| l.name().to_string())
+    #[wasm_bindgen(js_name = layerNames)]
+    pub fn layer_names(&self) -> Vec<String> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.name().to_string())
+            .collect()
     }
 
-    #[wasm_bindgen(js_name = layerVisible)]
-    pub fn layer_visible(&self, id: u32) -> Option<bool> {
-        self.inner.layer(LayerId(id)).map(|l| l.visible())
+    /// 1 = visible, 0 = hidden.
+    #[wasm_bindgen(js_name = layerVisibility)]
+    pub fn layer_visibility(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.visible() as u8)
+            .collect()
     }
 
     #[wasm_bindgen(js_name = activeLayer)]
@@ -127,14 +172,14 @@ impl WasmDocument {
     }
 
     #[wasm_bindgen(js_name = selectLayer)]
-    pub fn select_layer(&mut self, id: u32) -> Result<(), JsError> {
-        self.inner.select_layer(LayerId(id)).map_err(js)
+    pub fn select_layer(&mut self, id: f64) -> Result<(), JsError> {
+        self.inner.select_layer(layer_id(id)?).map_err(js)
     }
 
     #[wasm_bindgen(js_name = setLayerVisible)]
-    pub fn set_layer_visible(&mut self, id: u32, visible: bool) -> Result<(), JsError> {
+    pub fn set_layer_visible(&mut self, id: f64, visible: bool) -> Result<(), JsError> {
         self.inner
-            .set_layer_visible(LayerId(id), visible)
+            .set_layer_visible(layer_id(id)?, visible)
             .map_err(js)
     }
 
@@ -144,18 +189,20 @@ impl WasmDocument {
     }
 
     #[wasm_bindgen(js_name = deleteLayer)]
-    pub fn delete_layer(&mut self, id: u32) -> Result<(), JsError> {
-        self.inner.delete_layer(LayerId(id)).map_err(js)
+    pub fn delete_layer(&mut self, id: f64) -> Result<(), JsError> {
+        self.inner.delete_layer(layer_id(id)?).map_err(js)
     }
 
     #[wasm_bindgen(js_name = moveLayer)]
-    pub fn move_layer(&mut self, id: u32, to: u32) -> Result<(), JsError> {
-        self.inner.move_layer(LayerId(id), to as usize).map_err(js)
+    pub fn move_layer(&mut self, id: f64, to: f64) -> Result<(), JsError> {
+        self.inner
+            .move_layer(layer_id(id)?, int(to, "layer position")?)
+            .map_err(js)
     }
 
     #[wasm_bindgen(js_name = renameLayer)]
-    pub fn rename_layer(&mut self, id: u32, name: String) -> Result<(), JsError> {
-        self.inner.rename_layer(LayerId(id), name).map_err(js)
+    pub fn rename_layer(&mut self, id: f64, name: String) -> Result<(), JsError> {
+        self.inner.rename_layer(layer_id(id)?, name).map_err(js)
     }
 
     // ----- pixel edits -----------------------------------------------------
@@ -166,20 +213,30 @@ impl WasmDocument {
     }
 
     #[wasm_bindgen(js_name = setPixel)]
-    pub fn set_pixel(&mut self, x: i32, y: i32, color: u8) -> Result<(), JsError> {
-        self.inner.set_pixel(x, y, color).map_err(js)
+    pub fn set_pixel(&mut self, x: f64, y: f64, color: f64) -> Result<(), JsError> {
+        self.inner
+            .set_pixel(
+                int(x, "coordinate")?,
+                int(y, "coordinate")?,
+                int(color, "palette index")?,
+            )
+            .map_err(js)
     }
 
     #[wasm_bindgen(js_name = drawLine)]
     pub fn draw_line(
         &mut self,
-        x0: i32,
-        y0: i32,
-        x1: i32,
-        y1: i32,
-        color: u8,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        color: f64,
     ) -> Result<(), JsError> {
-        self.inner.draw_line((x0, y0), (x1, y1), color).map_err(js)
+        let from = (int(x0, "coordinate")?, int(y0, "coordinate")?);
+        let to = (int(x1, "coordinate")?, int(y1, "coordinate")?);
+        self.inner
+            .draw_line(from, to, int(color, "palette index")?)
+            .map_err(js)
     }
 
     /// Returns whether any pixel changed.

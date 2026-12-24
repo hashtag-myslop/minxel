@@ -18,8 +18,15 @@
 //!   at a real color
 //! - a deleted layer is kept whole (pixels and history) inside the layers
 //!   chain's entry
-//! - layer-chain undo uses list *positions*, which is safe because only the
+//! - layers-chain undo uses list *positions*, which is safe because only the
 //!   layers chain changes the list, and it's strictly last-in, first-out
+//!
+//! ## Removed colors
+//!
+//! Pixel edits may use any existing palette slot, including removed (unlisted)
+//! ones. That's deliberate: replaying recorded strokes, and a future eyedropper,
+//! need to be able to paint with colors that have since left the palette.
+//! Keeping removed colors out of the color picker is the UI's job.
 
 use crate::error::Error;
 use crate::history::{History, Revert};
@@ -28,7 +35,13 @@ use crate::palette::{Palette, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::TILE_SIZE;
 
 /// Largest allowed canvas width or height, in pixels.
-pub const MAX_DIMENSION: u32 = 16384;
+///
+/// The limit is about memory, not math. At 8192×8192 a fully painted layer
+/// takes 64 MiB, and a full RGBA composite takes 256 MiB (plus a copy on the JS
+/// side). At 16384 those numbers quadruple, which risks crashing memory-limited
+/// devices such as an iPad. Compositing by region, which comes with the
+/// renderer, could allow raising it later.
+pub const MAX_DIMENSION: u32 = 8192;
 
 /// Which history chain undo and redo currently act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +130,9 @@ impl Document {
                     color,
                     listed: true,
                 })
-                .ok_or(Error::PaletteFull)?;
+                .ok_or(Error::PaletteFull {
+                    listed: colors.len(),
+                })?;
         }
         let first = LayerId(1);
         Ok(Self {
@@ -281,13 +296,17 @@ impl Document {
         self.ensure_idle()?;
         // Create the slot unlisted, then list it through history. Undoing the
         // add then unlists it again, and the slot itself is never destroyed.
+        // (So slots can run out even with few colors listed, until reclaiming
+        // removed slots exists. See "Culling" in docs/architecture.md.)
         let index = self
             .palette
             .push(Slot {
                 color,
                 listed: false,
             })
-            .ok_or(Error::PaletteFull)?;
+            .ok_or_else(|| Error::PaletteFull {
+                listed: self.palette.listed().count(),
+            })?;
         self.change_slot(index, color, true);
         Ok(index)
     }
@@ -388,10 +407,14 @@ impl Document {
     }
 
     /// After the layer list changes, make sure the active layer still exists.
-    /// If it was removed, fall back to whatever is now at its old position.
+    /// If it was removed, fall back to the layer that was below it, or the new
+    /// bottom layer if it was at the bottom. That exactly reverses `add_layer`,
+    /// which inserts above the active layer: undoing an add returns you to the
+    /// layer you added from.
     fn repair_active_layer(&mut self, old_index: usize) {
         if self.layer(self.active_layer).is_none() {
-            let index = old_index.min(self.layers.len() - 1);
+            // `saturating_sub` stops at 0 instead of underflowing.
+            let index = old_index.saturating_sub(1).min(self.layers.len() - 1);
             self.active_layer = self.layers[index].id();
         }
     }
@@ -570,7 +593,7 @@ mod tests {
 
         d.delete_layer(b).unwrap();
         assert!(d.layer(b).is_none());
-        assert_eq!(d.active_layer(), a); // fell back to the layer below
+        assert_eq!(d.active_layer(), a); // the layer that was below b
 
         d.undo().unwrap(); // layers chain: restore b
         assert_eq!(pixel(&d, b, 4, 4), 2);
@@ -607,13 +630,51 @@ mod tests {
     }
 
     #[test]
-    fn undoing_add_layer_moves_selection_off_the_removed_layer() {
+    fn undoing_add_layer_returns_to_the_layer_it_was_added_from() {
         let mut d = doc();
         let a = d.active_layer();
-        d.add_layer().unwrap();
+        let c = d.add_layer().unwrap(); // [a, c]
+        d.select_layer(a).unwrap();
+        let b = d.add_layer().unwrap(); // [a, b, c]: b went above a, below c
+        assert_eq!(d.active_layer(), b);
         d.undo().unwrap();
-        assert_eq!(d.layers().len(), 1);
+        assert_eq!(d.active_layer(), a); // not c, the layer above
+        assert!(d.layer(c).is_some());
+    }
+
+    #[test]
+    fn deleting_the_active_layer_selects_the_one_below() {
+        let mut d = doc();
+        let a = d.active_layer();
+        let b = d.add_layer().unwrap();
+        d.add_layer().unwrap(); // [a, b, c]
+        d.select_layer(b).unwrap();
+        d.delete_layer(b).unwrap(); // the active layer, in the middle
         assert_eq!(d.active_layer(), a);
+        // Deleting the active bottom layer falls back to the new bottom.
+        let bottom = d.layers()[1].id();
+        d.delete_layer(a).unwrap();
+        assert_eq!(d.active_layer(), bottom);
+    }
+
+    #[test]
+    fn palette_full_reports_how_many_colors_are_listed() {
+        let mut d = Document::new(8, 8, &[]).unwrap();
+        // Add and undo 255 times: every slot is used, none listed.
+        for _ in 0..255 {
+            d.add_color(RED).unwrap();
+            d.undo().unwrap();
+        }
+        assert_eq!(d.add_color(RED), Err(Error::PaletteFull { listed: 0 }));
+    }
+
+    #[test]
+    fn removed_colors_can_still_be_painted() {
+        // Deliberately permissive. See "Removed colors" in the module docs.
+        let mut d = doc();
+        d.remove_color(2).unwrap();
+        d.begin_edit().unwrap();
+        assert!(d.set_pixel(0, 0, 2).is_ok());
     }
 
     #[test]

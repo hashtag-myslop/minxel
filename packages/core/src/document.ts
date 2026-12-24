@@ -43,6 +43,12 @@ export interface HistoryDepth {
   readonly redo: number;
 }
 
+/*
+ * Numbers passed to these methods must be exact integers in range (palette
+ * indices 0–255, colors 0x000000–0xFFFFFF, existing layer ids). Anything else,
+ * including NaN or 1.5, throws. The binding layer checks, so a bad value can't
+ * silently wrap around to a different color or layer.
+ */
 export class MinxelDocument {
   // `#` makes the field truly private (enforced at runtime, not just by TS).
   #wasm: WasmDocument;
@@ -64,13 +70,11 @@ export class MinxelDocument {
 
   /** Colors shown in the palette, in index order. Removed colors are left out. */
   palette(): PaletteColor[] {
+    // One call into the engine: packed pairs [index, color, index, color, …].
+    const packed = this.#wasm.listedColors();
     const colors: PaletteColor[] = [];
-    // Index 0 is reserved for transparency, so start at 1.
-    for (let index = 1; index < this.#wasm.paletteLength(); index++) {
-      const color = this.#wasm.paletteColor(index);
-      if (color !== undefined && this.#wasm.paletteListed(index)) {
-        colors.push({ index, color });
-      }
+    for (let i = 0; i + 1 < packed.length; i += 2) {
+      colors.push({ index: packed[i] ?? 0, color: packed[i + 1] ?? 0 });
     }
     return colors;
   }
@@ -86,8 +90,10 @@ export class MinxelDocument {
   }
 
   /**
-   * Remove a color from the palette. Pixels already painted with it keep
-   * their color; it just can't be picked any more.
+   * Remove a color from the palette (the list a color picker should offer).
+   * Pixels already painted with it keep their color, and the engine still
+   * accepts the index for drawing, which replaying old strokes and an
+   * eyedropper rely on. Keeping removed colors out of pickers is the UI's job.
    */
   removeColor(index: number): void {
     this.#wasm.removeColor(index);
@@ -97,10 +103,14 @@ export class MinxelDocument {
 
   /** All layers, bottom first. */
   layers(): LayerInfo[] {
-    return Array.from(this.#wasm.layerIds(), (id) => ({
+    // Three calls returning parallel arrays: entry i of each is the same layer.
+    const ids = this.#wasm.layerIds();
+    const names = this.#wasm.layerNames();
+    const visibility = this.#wasm.layerVisibility();
+    return Array.from(ids, (id, i) => ({
       id,
-      name: this.#wasm.layerName(id) ?? "",
-      visible: this.#wasm.layerVisible(id) ?? false,
+      name: names[i] ?? "",
+      visible: visibility[i] === 1,
     }));
   }
 

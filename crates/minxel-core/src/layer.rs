@@ -20,8 +20,9 @@ use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::raster::{Raster, TileSlot};
 
-/// Coordinates further than this from the origin are rejected. Larger values
-/// can only be bugs, and would make `draw_line` loop for a very long time.
+/// `draw_line` rejects any endpoint with an x or y beyond ±this value. Such
+/// values can only be bugs, and would make the line loop for a very long time.
+/// (`set_pixel` needs no limit: an off-canvas pixel is simply ignored.)
 pub const MAX_COORDINATE: i32 = 1 << 20;
 
 /// A layer's identity. Stays the same when the layer is moved, renamed, or
@@ -143,7 +144,15 @@ impl Layer {
         if self.pending.is_none() {
             return Err(Error::NoEditInProgress);
         }
-        if [x0, y0, x1, y1].iter().any(|c| c.abs() > MAX_COORDINATE) {
+        // `unsigned_abs`, not `abs`: `i32::MIN.abs()` doesn't fit in an i32. It
+        // panics in debug builds and wraps to a negative number in release
+        // builds, which would slip past this check. `unsigned_abs` returns a
+        // u32, which always fits. Checking here also guarantees that the
+        // subtractions below can't overflow.
+        if [x0, y0, x1, y1]
+            .iter()
+            .any(|c| c.unsigned_abs() > MAX_COORDINATE as u32)
+        {
             return Err(Error::CoordinateOutOfRange);
         }
         let dx = (x1 - x0).abs();
@@ -261,10 +270,21 @@ mod tests {
     fn absurd_coordinates_are_rejected() {
         let mut l = layer();
         l.begin_edit().unwrap();
-        assert_eq!(
-            l.draw_line((0, 0), (i32::MAX, 0), 1),
-            Err(Error::CoordinateOutOfRange)
-        );
+        // i32::MIN is the tricky one: its absolute value doesn't fit in an i32.
+        for (from, to) in [
+            ((0, 0), (i32::MAX, 0)),
+            ((i32::MIN, 0), (0, 0)),
+            ((0, i32::MIN), (0, 0)),
+            ((0, 0), (0, MAX_COORDINATE + 1)),
+        ] {
+            assert_eq!(
+                l.draw_line(from, to, 1),
+                Err(Error::CoordinateOutOfRange),
+                "{from:?} → {to:?}"
+            );
+        }
+        // The limit itself is allowed.
+        assert!(l.draw_line((0, 0), (-MAX_COORDINATE, 0), 1).is_ok());
     }
 
     #[test]

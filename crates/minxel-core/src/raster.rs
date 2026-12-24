@@ -39,7 +39,7 @@ pub struct Raster {
 
 impl Raster {
     /// A fully transparent raster. Allocates no tiles.
-    pub fn new(width: u32, height: u32) -> Self {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         let tiles_x = width.div_ceil(TILE_SIZE);
         let tiles_y = height.div_ceil(TILE_SIZE);
         Self {

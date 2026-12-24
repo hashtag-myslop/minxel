@@ -60,6 +60,24 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("rejects numbers that would otherwise wrap around", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    // 257 would wrap to palette index 1, 256 to 0 (erase), NaN to 0.
+    expect(() => doc.setPixel(0, 0, 257)).toThrow("invalid palette index: 257");
+    expect(() => doc.setPixel(0, 0, 256)).toThrow("invalid palette index");
+    expect(() => doc.setPixel(0, 0, 1.5)).toThrow("invalid palette index");
+    expect(() => doc.drawLine(Number.NaN, 0, 3, 0, 1)).toThrow("invalid coordinate");
+    doc.endEdit();
+    // 2**32 + 1 would wrap to layer id 1.
+    expect(() => doc.deleteLayer(2 ** 32 + 1)).toThrow("invalid layer id");
+    expect(() => doc.addColor(0x1000000)).toThrow("invalid color");
+    expect(() => core.createDocument({ width: 4, height: 4, colors: [Number.NaN] })).toThrow(
+      "invalid color",
+    );
+    doc.dispose();
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

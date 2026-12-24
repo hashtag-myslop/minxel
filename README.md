@@ -7,9 +7,11 @@ is per layer: undo and redo only affect the layer you're working on.
 minxel is built to be embedded in other apps (web, desktop, tablet, phone) and
 developed independently of them.
 
-> **Status:** early. The toolchain and project scaffold are in place, and the
-> engine itself is next. See [docs/architecture.md](docs/architecture.md) for
-> design decisions and the roadmap.
+> **Status:** early. The core document model (palette, layers, per-layer,
+> palette and layers history chains) is in place, exercised by a debug page.
+> The GPU renderer and brush engine are next. See
+> [docs/architecture.md](docs/architecture.md) for design decisions and the
+> roadmap.
 
 ## Layout
 

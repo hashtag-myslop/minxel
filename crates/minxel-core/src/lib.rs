@@ -23,14 +23,15 @@
 //! - [`layer`]: one layer's pixels, its history chain, and pixel edits.
 //! - [`palette`]: colors by index, with slots that are never destroyed.
 //! - [`raster`]: tiled pixel storage (64×64 tiles, empty tiles cost nothing).
-//! - [`history`]: generic undo/redo stacks shared by every chain.
+//! - `history` (internal): generic undo/redo stacks shared by every chain.
 //! - [`error`]: everything that can go wrong.
 
 // Each `mod` line includes the file of the same name (e.g. src/raster.rs).
 // `pub` makes the module visible to users of this crate.
 pub mod document;
 pub mod error;
-pub mod history;
+// Internal mechanics, not part of the public API (hence `pub(crate)`).
+pub(crate) mod history;
 pub mod layer;
 pub mod palette;
 pub mod raster;

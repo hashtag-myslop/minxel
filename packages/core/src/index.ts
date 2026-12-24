@@ -50,7 +50,7 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
   loading ??= init(source === undefined ? undefined : { module_or_path: source }).then(() => ({
     version: coreVersion(),
     createDocument: ({ width, height, colors = [] }) =>
-      new MinxelDocument(new WasmDocument(width, height, Uint32Array.from(colors))),
+      new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors))),
   }));
   return loading;
 }

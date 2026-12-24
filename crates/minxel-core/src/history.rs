@@ -89,14 +89,6 @@ impl<E> History<E> {
         true
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
     /// (number of undo entries, number of redo entries)
     pub fn lens(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())
@@ -144,9 +136,8 @@ mod tests {
         let mut h = History::default();
         h.perform(WasValue(1), &mut state);
         h.undo(&mut state);
-        assert!(h.can_redo());
+        assert_eq!(h.lens(), (0, 1));
         h.perform(WasValue(5), &mut state);
-        assert!(!h.can_redo());
         assert_eq!(h.lens(), (1, 0));
     }
 }
