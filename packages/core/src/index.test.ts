@@ -66,7 +66,10 @@ describe("MinxelDocument", () => {
     // 257 would wrap to palette index 1, 256 to 0 (erase), NaN to 0.
     expect(() => doc.setPixel(0, 0, 257)).toThrow("invalid palette index: 257");
     expect(() => doc.setPixel(0, 0, 256)).toThrow("invalid palette index");
-    expect(() => doc.setPixel(0, 0, 1.5)).toThrow("invalid palette index");
+    expect(() => doc.setPixel(0, 0, 1.5)).toThrow("invalid palette index: 1.5");
+    expect(() => doc.setPixel(0, 0, Number.POSITIVE_INFINITY)).toThrow(
+      "invalid palette index: Infinity",
+    );
     expect(() => doc.drawLine(Number.NaN, 0, 3, 0, 1)).toThrow("invalid coordinate");
     doc.endEdit();
     // 2**32 + 1 would wrap to layer id 1.

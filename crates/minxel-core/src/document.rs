@@ -31,7 +31,7 @@
 use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId};
-use crate::palette::{Palette, Rgb, Slot, SlotChange, TRANSPARENT};
+use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::TILE_SIZE;
 
 /// Largest allowed canvas width or height, in pixels.
@@ -123,6 +123,12 @@ impl Document {
         if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
             return Err(Error::InvalidSize { width, height });
         }
+        // Index 0 is reserved, so at most MAX_SLOTS - 1 = 255 colors fit.
+        if colors.len() >= MAX_SLOTS {
+            return Err(Error::PaletteFull {
+                listed: MAX_SLOTS - 1,
+            });
+        }
         let mut palette = Palette::default();
         for &color in colors {
             palette
@@ -130,9 +136,7 @@ impl Document {
                     color,
                     listed: true,
                 })
-                .ok_or(Error::PaletteFull {
-                    listed: colors.len(),
-                })?;
+                .expect("room for every color was checked above");
         }
         let first = LayerId(1);
         Ok(Self {
@@ -655,6 +659,14 @@ mod tests {
         let bottom = d.layers()[1].id();
         d.delete_layer(a).unwrap();
         assert_eq!(d.active_layer(), bottom);
+    }
+
+    #[test]
+    fn starting_palette_holds_at_most_255_colors() {
+        assert!(Document::new(8, 8, &[RED; 255]).is_ok());
+        let err = Document::new(8, 8, &[RED; 256]).unwrap_err();
+        assert_eq!(err, Error::PaletteFull { listed: 255 });
+        assert_eq!(err.to_string(), "the palette is full (255 colors)");
     }
 
     #[test]

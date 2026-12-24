@@ -43,11 +43,24 @@ export interface HistoryDepth {
   readonly redo: number;
 }
 
-/*
- * Numbers passed to these methods must be exact integers in range (palette
- * indices 0–255, colors 0x000000–0xFFFFFF, existing layer ids). Anything else,
- * including NaN or 1.5, throws. The binding layer checks, so a bad value can't
- * silently wrap around to a different color or layer.
+/**
+ * A minxel document: palette, layers and their history chains.
+ *
+ * Numbers passed to its methods must be exact integers in range:
+ * - palette indices 0–255 (0 = transparent), colors 0x000000–0xFFFFFF
+ * - layer ids that exist, layer positions from 0 (bottom) to count − 1
+ * - pixel coordinates: any integer for `setPixel` (off-canvas is ignored);
+ *   `drawLine` endpoints within ±1,048,576 (2^20) on each axis
+ *
+ * A number outside its range, a fraction, NaN or ±Infinity throws. The binding
+ * layer checks, so a bad number can't silently wrap around to a different color
+ * or layer. TypeScript's types keep out non-numbers; untyped JS callers should
+ * know that JS converts values like `null`, `true` or `"1"` to numbers (0, 1, 1)
+ * before the check.
+ *
+ * When the active layer is removed (deleted, or its add undone), the layer
+ * that was below it becomes active, or the new bottom layer if it was at the
+ * bottom.
  */
 export class MinxelDocument {
   // `#` makes the field truly private (enforced at runtime, not just by TS).
@@ -134,7 +147,10 @@ export class MinxelDocument {
     return this.#wasm.addLayer();
   }
 
-  /** Delete a layer. Undo (on the "layers" chain) restores it, history and all. */
+  /**
+   * Delete a layer. If it was active, the layer below it becomes active. Undo
+   * (on the "layers" chain) restores it, history and all.
+   */
   deleteLayer(id: number): void {
     this.#wasm.deleteLayer(id);
   }
@@ -197,7 +213,11 @@ export class MinxelDocument {
     return { undo, redo };
   }
 
-  /** Undo on the active chain. Returns whether anything was undone. */
+  /**
+   * Undo on the active chain. Returns whether anything was undone. Undoing a
+   * layer add follows the same selection rule as deleting: if the removed
+   * layer was active, the layer below it becomes active.
+   */
   undo(): boolean {
     return this.#wasm.undo();
   }

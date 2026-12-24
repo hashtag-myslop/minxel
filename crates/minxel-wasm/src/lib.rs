@@ -15,9 +15,12 @@
 //! - **Checked at the boundary.** JS has one number type, and wasm-bindgen
 //!   silently wraps it to fit narrower Rust types: 257 becomes palette index 1,
 //!   and NaN becomes 0. So numeric parameters arrive as `f64` (a JS number,
-//!   unchanged) and go through [`int`], which rejects anything that isn't an
-//!   exact integer in range. A bad value then throws in JS instead of quietly
-//!   editing the wrong color or layer.
+//!   with nothing cut off) and go through `int`, which rejects any number that
+//!   isn't an exact integer in range. A bad number then throws in JS instead of
+//!   quietly editing the wrong color or layer. One caveat: JS converts
+//!   non-number arguments to numbers before they get here (`null`, `false` and
+//!   `""` become 0, `true` and `"1"` become 1). TypeScript's types keep those
+//!   out; untyped JS callers have to watch for them.
 //! - **Plain types, few calls.** Numbers, strings and typed arrays cross
 //!   cheaply. Listings come back in one call as packed arrays, and the
 //!   TypeScript wrapper (packages/core) assembles them into objects.
@@ -43,25 +46,41 @@ fn js(err: Error) -> JsError {
 /// Convert a JS number to the integer type `T`, or fail with a message naming
 /// `what` the number was supposed to be.
 ///
-/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids)
-/// and i32 (coordinates). `TryFrom<i64>` is the standard "convert, but fail if
+/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
+/// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
 /// it doesn't fit" trait, which each of those types implements.
 fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
     // `fract()` is the part after the decimal point. NaN and ±Infinity also
     // have a NaN fraction, so this one comparison rejects all non-integers.
     if value.fract() != 0.0 {
-        return Err(JsError::new(&format!("invalid {what}: {value}")));
+        return Err(invalid(what, value));
     }
     // Finite and whole, so `as i64` is exact (huge values saturate, and the
     // range check below rejects them).
-    T::try_from(value as i64).map_err(|_| JsError::new(&format!("invalid {what}: {value}")))
+    T::try_from(value as i64).map_err(|_| invalid(what, value))
+}
+
+/// The error for a rejected number, written the way JS would print it.
+fn invalid(what: &str, value: f64) -> JsError {
+    // Rust's own formatting prints infinity as "inf" and 1e300 as a
+    // 301-digit integer, so spell values out the JS way instead.
+    let shown = if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        (if value > 0.0 { "Infinity" } else { "-Infinity" }).to_string()
+    } else if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64) // whole numbers without a trailing ".0"
+    } else {
+        format!("{value:?}") // e.g. 1.5, 1e300
+    };
+    JsError::new(&format!("invalid {what}: {shown}"))
 }
 
 /// A color as a `0xRRGGBB` number.
 fn rgb(value: f64) -> Result<Rgb, JsError> {
     let hex: u32 = int(value, "color")?;
     if hex > 0xFF_FFFF {
-        return Err(JsError::new(&format!("invalid color: {value}")));
+        return Err(invalid("color", value));
     }
     Ok(Rgb::from_hex(hex))
 }
