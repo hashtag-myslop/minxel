@@ -164,6 +164,9 @@ async function main() {
     /** Whether the browser cancelled any of its touches (e.g. iPad palm
      * rejection when the Pencil lands). A cancelled gesture is never a tap. */
     cancelled: boolean;
+    /** Whether this gesture grabbed the canvas mid snap-glide. If so, it may
+     * snap without the usual zoom-out test (see snapToFitIfZoomedOut). */
+    interruptedSnap: boolean;
   } | null = null;
 
   /** The document pixel under a pointer (integer coordinates). */
@@ -204,6 +207,7 @@ async function main() {
         landed: new Map(),
         view: renderer.viewport.state,
         cancelled: false,
+        interruptedSnap: renderer.isAnimating,
       };
       gesture.landed.set(e.pointerId, at);
       touches.set(e.pointerId, at);
@@ -289,9 +293,12 @@ async function main() {
       renderer.viewport.setState(g.view);
       if (g.maxFingers === 2) act(() => doc.undo());
       else if (g.maxFingers === 3) act(() => doc.redo());
-    } else if (focus && g) {
-      // If the pinch decisively zoomed out past "fit", snap to fit near where it ended.
-      renderer.snapToFitIfZoomedOut({ startScale: g.view.scale, focus });
+    } else if (g && (focus || g.interruptedSnap)) {
+      // A pinch that decisively zoomed out past "fit" snaps near where it
+      // ended. A gesture that grabbed the canvas mid-glide (even a one-finger
+      // pan) gets to finish that snap, without the zoom-out test.
+      const startScale = g.interruptedSnap ? undefined : g.view.scale;
+      renderer.snapToFitIfZoomedOut({ startScale, focus: focus ?? undefined });
     }
   }
 
@@ -302,8 +309,11 @@ async function main() {
   // Wheel events have no "gesture ended" event, so snap-to-fit runs once the
   // zooming has paused briefly.
   let wheelZoomTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Zoom when the current burst of wheel-zooming began (null between bursts). */
-  let wheelStartScale: number | null = null;
+  /**
+   * The current burst of wheel-zooming (null between bursts): its starting
+   * zoom, or undefined if it interrupted a snap glide (see touchGestureEnded).
+   */
+  let wheelBurst: { startScale: number | undefined } | null = null;
   canvas.addEventListener(
     "wheel",
     (e) => {
@@ -312,12 +322,14 @@ async function main() {
       const unit = e.deltaMode === 1 ? 16 : 1;
       if (e.ctrlKey || e.metaKey) {
         const at = renderer.clientToView(e.clientX, e.clientY);
-        wheelStartScale ??= renderer.viewport.scale;
+        wheelBurst ??= {
+          startScale: renderer.isAnimating ? undefined : renderer.viewport.scale,
+        };
         renderer.viewport.zoomAt(at, Math.exp(-e.deltaY * unit * 0.01));
         clearTimeout(wheelZoomTimer);
         wheelZoomTimer = setTimeout(() => {
-          const startScale = wheelStartScale ?? undefined;
-          wheelStartScale = null;
+          const startScale = wheelBurst?.startScale;
+          wheelBurst = null;
           renderer.snapToFitIfZoomedOut({ startScale, focus: at });
         }, 200);
       } else {

@@ -24,6 +24,8 @@ export {
   nearestQuarterTurn,
   type Point,
   type Size,
+  SNAP_MIN_ZOOM_OUT,
+  shouldSnapToFit,
   Viewport,
   type ViewState,
   WHOLE_ZOOM_TOLERANCE,

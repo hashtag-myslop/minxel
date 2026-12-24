@@ -270,7 +270,8 @@ impl WasmDocument {
         self.inner.end_edit().map_err(js)
     }
 
-    /// Abandon the edit: restore its pixels and record nothing.
+    /// Abandon the edit: restore its pixels, record nothing, and make the
+    /// chain that was active before `beginEdit` active again.
     #[wasm_bindgen(js_name = cancelEdit)]
     pub fn cancel_edit(&mut self) -> Result<(), JsError> {
         self.inner.cancel_edit().map_err(js)

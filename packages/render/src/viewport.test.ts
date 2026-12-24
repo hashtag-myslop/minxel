@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  fitScale,
   fitState,
   interpolateView,
   MAX_SCALE,
   nearestQuarterTurn,
   type Point,
   type Size,
+  shouldSnapToFit,
   Viewport,
   wholeZoomBelow,
 } from "./viewport";
@@ -113,6 +115,39 @@ describe("Viewport", () => {
     // Zoomed out: 0.52 → 1/2.
     const small = { width: 52, height: 52 };
     expect(fitState(doc, small, { margin: 1, wholeZoom: true }).scale).toBe(0.5);
+  });
+
+  it("fitScale is not clamped to the zoom limits", () => {
+    const tiny = { width: 16, height: 16 };
+    expect(fitScale(tiny, { width: 2000, height: 1200 })).toBe(75); // > MAX_SCALE
+    expect(fitScale(tiny, { width: 2000, height: 1200 }, { margin: 0.5 })).toBe(37.5);
+  });
+
+  describe("shouldSnapToFit", () => {
+    const doc = { width: 100, height: 100 };
+    const view = { width: 400, height: 400 }; // fits edge to edge at 4×
+    it("snaps after a decisive zoom-out that ends below fit", () => {
+      expect(shouldSnapToFit(2, doc, view, { startScale: 8 })).toBe(true);
+    });
+    it("doesn't snap after a small zoom change (a pan or twist)", () => {
+      expect(shouldSnapToFit(3.5, doc, view, { startScale: 3.6 })).toBe(false);
+    });
+    it("doesn't snap while the document is still bigger than the screen", () => {
+      expect(shouldSnapToFit(5, doc, view, { startScale: 50 })).toBe(false);
+    });
+    it("without a start scale, only checks the fit", () => {
+      expect(shouldSnapToFit(3.9, doc, view)).toBe(true);
+    });
+    it("never snaps a document that fits even at maximum zoom", () => {
+      expect(shouldSnapToFit(10, { width: 4, height: 4 }, view, { startScale: 60 })).toBe(false);
+    });
+    it("uses the sideways size at a quarter turn", () => {
+      const wide = { width: 200, height: 100 };
+      const tall = { width: 100, height: 400 };
+      // Sideways, the 200-wide document is 200 tall: fits edge to edge at 2×.
+      expect(shouldSnapToFit(3, wide, tall, { rotation: Math.PI / 2 })).toBe(false);
+      expect(shouldSnapToFit(0.9, wide, tall, { rotation: Math.PI / 2 })).toBe(true);
+    });
   });
 
   it("wholeZoomBelow steps through 1/n and n", () => {

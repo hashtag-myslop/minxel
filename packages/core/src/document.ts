@@ -201,7 +201,10 @@ export class MinxelDocument {
     return this.#wasm.endEdit();
   }
 
-  /** Abandon the edit: every pixel it changed goes back, nothing is recorded. */
+  /**
+   * Abandon the edit: every pixel it changed goes back, nothing is recorded,
+   * and undo/redo go back to the chain that was active before `beginEdit`.
+   */
   cancelEdit(): void {
     this.#wasm.cancelEdit();
   }

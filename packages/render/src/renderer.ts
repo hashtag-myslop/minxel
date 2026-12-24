@@ -31,26 +31,18 @@
  */
 import { TILE_SIZE } from "@minxel/core";
 import {
-  fitScale,
   fitState,
   interpolateView,
-  MAX_SCALE,
   nearestQuarterTurn,
   type Point,
   type Size,
+  shouldSnapToFit,
   Viewport,
   type ViewState,
 } from "./viewport";
 
 /** How long view animations (e.g. snapping to fit) take, in milliseconds. */
 const ANIMATION_MS = 220;
-
-/**
- * A gesture counts as a deliberate zoom-out, and may snap to fit, only if it
- * ends at least this much more zoomed out than it began (0.15 = 15%). Pans
- * and twists wobble the scale a little; decisive pinches clear this easily.
- */
-const SNAP_MIN_ZOOM_OUT = 0.15;
 
 /** A view animation in progress. See `animateTo`. */
 interface ViewAnimation {
@@ -249,6 +241,9 @@ export class Renderer {
    * - `startScale`: the zoom when the gesture began. If given, only a
    *   deliberate zoom-out (by `SNAP_MIN_ZOOM_OUT` or more) snaps, so panning
    *   or twisting while already fitted leaves the view where it was put.
+   *   Omit it for a gesture that interrupted a snap glide (see `isAnimating`):
+   *   the glide's start zoom isn't a meaningful baseline, and the user should
+   *   still end up fitted.
    * - `focus`: where the fitted document should land (e.g. where the pinch
    *   ended). Default: where the document's center is now. It moves only as
    *   far as needed to keep the whole document on screen.
@@ -258,21 +253,28 @@ export class Renderer {
    */
   snapToFitIfZoomedOut(gesture: { startScale?: number; focus?: Point } = {}): boolean {
     const { startScale, focus } = gesture;
-    if (startScale !== undefined && this.viewport.scale > startScale * (1 - SNAP_MIN_ZOOM_OUT)) {
-      return false;
-    }
     const rotation = nearestQuarterTurn(this.viewport.rotation);
-    const edgeToEdge = fitScale(this.#docSize(), this.#viewSize(), 1, rotation);
-    // A tiny document (e.g. a 16×16 sprite on a big screen) fits even at
-    // maximum zoom. Snapping would then trap the view at "fit" forever.
-    if (edgeToEdge > MAX_SCALE) return false;
-    if (this.viewport.scale > edgeToEdge) return false;
+    const snap = shouldSnapToFit(this.viewport.scale, this.#docSize(), this.#viewSize(), {
+      rotation,
+      startScale,
+    });
+    if (!snap) return false;
     const docCenter = this.viewport.toScreen({
       x: this.#source.width / 2,
       y: this.#source.height / 2,
     });
     this.animateTo(this.#fitState(focus ?? docCenter));
     return true;
+  }
+
+  /**
+   * Whether a view animation (such as a snap-to-fit glide) is in progress.
+   * Input code checks this when a gesture starts: grabbing the canvas
+   * cancels the glide, and that gesture should then be allowed to snap
+   * without the usual zoom-out test.
+   */
+  get isAnimating(): boolean {
+    return this.#animation !== null;
   }
 
   /**

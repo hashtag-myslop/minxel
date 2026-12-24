@@ -218,7 +218,7 @@ export function fitState(doc: Size, view: Size, options: FitOptions = {}): ViewS
   const { margin = 0.9, rotation = 0, wholeZoom = false } = options;
   const focus = options.focus ?? { x: view.width / 2, y: view.height / 2 };
   const [w, h] = onScreenSize(doc, rotation);
-  let scale = clamp(fitScale(doc, view, margin, rotation), MIN_SCALE, MAX_SCALE);
+  let scale = clamp(fitScale(doc, view, { margin, rotation }), MIN_SCALE, MAX_SCALE);
   if (wholeZoom) {
     const whole = wholeZoomBelow(scale);
     if (whole >= scale * (1 - WHOLE_ZOOM_TOLERANCE)) scale = whole;
@@ -245,10 +245,47 @@ export function fitState(doc: Size, view: Size, options: FitOptions = {}): ViewS
  * The zoom at which the document fills `margin` of the view, ignoring the
  * MIN_SCALE/MAX_SCALE limits. Callers that need a usable zoom clamp it;
  * callers asking "would it fit even at max zoom?" compare it to MAX_SCALE.
+ *
+ * Note the default margin here is 1 (edge to edge), unlike `fitState`'s 0.9.
  */
-export function fitScale(doc: Size, view: Size, margin = 1, rotation = 0): number {
+export function fitScale(
+  doc: Size,
+  view: Size,
+  options: Pick<FitOptions, "margin" | "rotation"> = {},
+): number {
+  const { margin = 1, rotation = 0 } = options;
   const [w, h] = onScreenSize(doc, rotation);
   return Math.min(view.width / w, view.height / h) * margin;
+}
+
+/**
+ * A gesture counts as a deliberate zoom-out, and may snap to fit, only if it
+ * ends at least this much more zoomed out than it began (0.15 = 15%). Pans
+ * and twists wobble the scale a little; decisive pinches clear this easily.
+ */
+export const SNAP_MIN_ZOOM_OUT = 0.15;
+
+/**
+ * Whether a zoom gesture that just ended at `scale` should snap to fit:
+ * - if `startScale` (the zoom when the gesture began) is given, the gesture
+ *   must have zoomed out by at least `SNAP_MIN_ZOOM_OUT`;
+ * - the whole document must fit on screen at `scale` (edge to edge, at
+ *   quarter turn `rotation`);
+ * - never for documents so small they'd fit even at MAX_SCALE: snapping
+ *   would trap the view at "fit" forever.
+ *
+ * Pure, so the snap rules can be unit-tested without a GPU.
+ */
+export function shouldSnapToFit(
+  scale: number,
+  doc: Size,
+  view: Size,
+  options: { rotation?: number; startScale?: number } = {},
+): boolean {
+  const { rotation = 0, startScale } = options;
+  if (startScale !== undefined && scale > startScale * (1 - SNAP_MIN_ZOOM_OUT)) return false;
+  const edgeToEdge = fitScale(doc, view, { rotation });
+  return edgeToEdge <= MAX_SCALE && scale <= edgeToEdge;
 }
 
 /**
