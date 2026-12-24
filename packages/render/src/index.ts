@@ -16,6 +16,7 @@
 export { Renderer, type RendererOptions, type RenderSource } from "./renderer";
 export {
   type FitOptions,
+  fitScale,
   fitState,
   interpolateView,
   MAX_SCALE,

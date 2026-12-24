@@ -5,6 +5,7 @@ import {
   MAX_SCALE,
   nearestQuarterTurn,
   type Point,
+  type Size,
   Viewport,
   wholeZoomBelow,
 } from "./viewport";
@@ -67,9 +68,13 @@ describe("Viewport", () => {
     expect(v.scale).toBeCloseTo(MAX_SCALE);
   });
 
+  /** What the renderer does: fit at the quarter turn nearest the current rotation. */
+  const fitNearest = (v: Viewport, doc: Size, view: Size) =>
+    v.setState(fitState(doc, view, { margin: 1, rotation: nearestQuarterTurn(v.rotation) }));
+
   it("fit centers the document with no rotation", () => {
-    const v = messyViewport();
-    v.fit({ width: 100, height: 50 }, { width: 400, height: 400 }, { margin: 1 });
+    const v = messyViewport(); // rotated 0.7 rad: nearest quarter turn is 0
+    fitNearest(v, { width: 100, height: 50 }, { width: 400, height: 400 });
     expect(v.rotation).toBe(0);
     expect(v.scale).toBe(4); // limited by width: 400 / 100
     expectNear(v.toScreen({ x: 50, y: 25 }), { x: 200, y: 200 }); // doc center → view center
@@ -78,7 +83,7 @@ describe("Viewport", () => {
   it("fit keeps the nearest quarter turn instead of forcing upright", () => {
     const v = new Viewport();
     v.rotateAt({ x: 0, y: 0 }, -1.45); // about 83° to the left
-    v.fit({ width: 100, height: 50 }, { width: 400, height: 400 }, { margin: 1 });
+    fitNearest(v, { width: 100, height: 50 }, { width: 400, height: 400 });
     expect(v.rotation).toBeCloseTo(-Math.PI / 2);
     // Sideways, the 100-wide document is 100 tall on screen: scale 400/100.
     expect(v.scale).toBe(4);

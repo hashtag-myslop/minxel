@@ -244,6 +244,18 @@ Conclusions:
   pixels alternate between N and N+1 screen pixels at non-integer zoom (e.g.
   144%). Inherent to hard pixels. Snapping to integer zoom levels could be an
   option later.
+- **GPU texture limit:** WebGL2 only guarantees 2048 px textures, and some
+  GPUs stop at 4096, below `MAX_DIMENSION` (8192). The renderer checks
+  `MAX_TEXTURE_SIZE` up front and throws a clear error rather than rendering
+  blank. Tiling large layers across several textures would lift this.
+- **To do, deferred to the UI/embedding phase (review, 2026-12-24):** canvas
+  sizing uses the rounded `clientWidth/Height`. At fractional CSS sizes
+  (common when embedded, or at some page zooms) the backing store doesn't
+  exactly match the displayed box, so the browser resamples it, breaking even
+  pixels at whole zoom, and pointer mapping drifts up to ~0.4 px at the far
+  edge. Fix with a `ResizeObserver` using `devicePixelContentBoxSize`, with a
+  fallback for Safari, which lacks it, and use the fractional rect size for
+  the view matrix.
 - **Future:** full-size textures cost width × height bytes per layer on the GPU
   (64 MiB at 8192²). A sparse tile atlas could cut that for mostly-empty layers
   if memory becomes a problem.
@@ -259,8 +271,8 @@ history/<id>.bin      // optional per-layer history (absent once flattened)
 thumbnail.png         // flattened RGBA preview, for file browsers and note embeds
 ```
 
-Export: flattened PNG and WebP. Later perhaps indexed PNG or GIF, which can keep
-the palette when the image fits in one.
+Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
+readable exports"). Other formats (lossless WebP, GIF) can come later.
 
 ## 5. Embedding contract
 
@@ -312,15 +324,30 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   - fills **90%** of the tighter dimension (80% was tried and felt too roomy;
     the cramped feel had come from forced centering);
   - **rounds down to a whole-number zoom** (100%, 200%, ½…) if one is within
-    15% below, for even pixels.
+    15% below, for even pixels;
+  - happens only after a **deliberate zoom-out**: the gesture must end at
+    least 15% more zoomed out than it began. Pans and twists while already
+    fitted wobble the scale slightly and must not snap (owner: "I pinch
+    pretty authoritatively when I want to snap");
+  - is skipped for documents so small they'd fit even at maximum zoom, which
+    would otherwise trap the view at "fit".
 
-  Implemented in phase 2 as `Renderer.snapToFitIfZoomedOut(focus)`, with
-  `fitState()` and `wholeZoomBelow()` in the viewport module.
+  Implemented in phase 2 as `Renderer.snapToFitIfZoomedOut({ startScale,
+  focus })`, with `fitState()`, `fitScale()` and `wholeZoomBelow()` in the
+  viewport module.
 - **Two-finger tap = undo, three-finger tap = redo (owner).** A tap is a touch
   gesture under 350 ms in which no finger moves more than 15 px. A recognized
   tap restores the view, undoing the nudge the fingers gave it. Implemented in
   the phase-2 harness; it moves to `@minxel/input` with the rest of the gesture
   handling.
+- **Autosave needs a "pixels changed" signal (to do in phase 3; review,
+  2026-12-24).** `paletteVersion`/`layersVersion` don't move on pixel edits,
+  and `takeDirtyTiles()` is drained by the renderer, so autosave can't learn
+  "changed since last save" today. Add e.g. a document-wide edit generation
+  (bumped on every change, pixel or not) as part of the autosave design. The
+  same need arises for a second view of one document (the navigator), which
+  may also call for per-tile generation counters instead of the single
+  consumer dirty-tile drain (§3).
 - **Autosave keeps full history (owner, decided).** Once minxel is complete
   enough for multi-hour sessions, measure how large saved history gets. If
   needed, especially on lightweight devices, add automatic history trimming

@@ -115,8 +115,9 @@ async function main() {
     } else if (key === "=" || key === "+") {
       renderer.viewport.zoomAt(center, 1.25);
     } else if (key === "-") {
+      const startScale = renderer.viewport.scale;
       renderer.viewport.zoomAt(center, 0.8);
-      renderer.snapToFitIfZoomedOut();
+      renderer.snapToFitIfZoomedOut({ startScale });
     }
   });
   document.addEventListener("keyup", (e) => {
@@ -160,6 +161,9 @@ async function main() {
     /** The view before the gesture: a tap restores it, undoing the tiny nudge
      * the fingers inevitably gave it. */
     view: ViewState;
+    /** Whether the browser cancelled any of its touches (e.g. iPad palm
+     * rejection when the Pencil lands). A cancelled gesture is never a tap. */
+    cancelled: boolean;
   } | null = null;
 
   /** The document pixel under a pointer (integer coordinates). */
@@ -199,6 +203,7 @@ async function main() {
         maxMove: 0,
         landed: new Map(),
         view: renderer.viewport.state,
+        cancelled: false,
       };
       gesture.landed.set(e.pointerId, at);
       touches.set(e.pointerId, at);
@@ -258,6 +263,7 @@ async function main() {
 
   const pointerEnd = (e: PointerEvent) => {
     const wasTouch = touches.delete(e.pointerId);
+    if (wasTouch && gesture && e.type === "pointercancel") gesture.cancelled = true;
     if (wasTouch && touches.size === 0) touchGestureEnded();
     if (mousePan?.pointerId === e.pointerId) mousePan = null;
     if (stroke?.pointerId === e.pointerId) {
@@ -275,6 +281,7 @@ async function main() {
     pinchCenter = null;
     const isTap =
       g !== null &&
+      !g.cancelled &&
       g.maxFingers >= 2 &&
       g.maxMove < TAP_MAX_MOVE &&
       performance.now() - g.startTime < TAP_MAX_MS;
@@ -282,9 +289,9 @@ async function main() {
       renderer.viewport.setState(g.view);
       if (g.maxFingers === 2) act(() => doc.undo());
       else if (g.maxFingers === 3) act(() => doc.redo());
-    } else if (focus) {
-      // If the pinch zoomed out past "fit", snap to fit near where it ended.
-      renderer.snapToFitIfZoomedOut(focus);
+    } else if (focus && g) {
+      // If the pinch decisively zoomed out past "fit", snap to fit near where it ended.
+      renderer.snapToFitIfZoomedOut({ startScale: g.view.scale, focus });
     }
   }
 
@@ -295,6 +302,8 @@ async function main() {
   // Wheel events have no "gesture ended" event, so snap-to-fit runs once the
   // zooming has paused briefly.
   let wheelZoomTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Zoom when the current burst of wheel-zooming began (null between bursts). */
+  let wheelStartScale: number | null = null;
   canvas.addEventListener(
     "wheel",
     (e) => {
@@ -303,9 +312,14 @@ async function main() {
       const unit = e.deltaMode === 1 ? 16 : 1;
       if (e.ctrlKey || e.metaKey) {
         const at = renderer.clientToView(e.clientX, e.clientY);
+        wheelStartScale ??= renderer.viewport.scale;
         renderer.viewport.zoomAt(at, Math.exp(-e.deltaY * unit * 0.01));
         clearTimeout(wheelZoomTimer);
-        wheelZoomTimer = setTimeout(() => renderer.snapToFitIfZoomedOut(at), 200);
+        wheelZoomTimer = setTimeout(() => {
+          const startScale = wheelStartScale ?? undefined;
+          wheelStartScale = null;
+          renderer.snapToFitIfZoomedOut({ startScale, focus: at });
+        }, 200);
       } else {
         renderer.viewport.panBy(-e.deltaX * unit, -e.deltaY * unit);
       }

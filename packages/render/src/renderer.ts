@@ -31,8 +31,10 @@
  */
 import { TILE_SIZE } from "@minxel/core";
 import {
+  fitScale,
   fitState,
   interpolateView,
+  MAX_SCALE,
   nearestQuarterTurn,
   type Point,
   type Size,
@@ -42,6 +44,13 @@ import {
 
 /** How long view animations (e.g. snapping to fit) take, in milliseconds. */
 const ANIMATION_MS = 220;
+
+/**
+ * A gesture counts as a deliberate zoom-out, and may snap to fit, only if it
+ * ends at least this much more zoomed out than it began (0.15 = 15%). Pans
+ * and twists wobble the scale a little; decisive pinches clear this easily.
+ */
+const SNAP_MIN_ZOOM_OUT = 0.15;
 
 /** A view animation in progress. See `animateTo`. */
 interface ViewAnimation {
@@ -170,6 +179,8 @@ export class Renderer {
   #dirty = true;
   #contextLost = false;
   #animation: ViewAnimation | null = null;
+  #vertexArray!: WebGLVertexArrayObject;
+  #disposed = false;
 
   constructor(canvas: HTMLCanvasElement, source: RenderSource, options: RendererOptions = {}) {
     const gl = canvas.getContext("webgl2", {
@@ -183,6 +194,17 @@ export class Renderer {
     this.#source = source;
     this.#gl = gl;
     this.#workspace = options.workspace ?? [0.13, 0.13, 0.15];
+
+    // Each layer is one texture the size of the whole document. WebGL2 only
+    // guarantees textures up to 2048 px, and some GPUs stop at 4096, below
+    // minxel's 8192 limit. Without this check an oversized layer would fail
+    // silently and render blank.
+    const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    if (source.width > maxSize || source.height > maxSize) {
+      throw new Error(
+        `document is ${source.width}×${source.height}, but this GPU's textures are limited to ${maxSize}×${maxSize}`,
+      );
+    }
 
     // The browser may take the GPU away (e.g. iPad Safari when the tab is in
     // the background) and give it back later, with every resource gone.
@@ -220,21 +242,31 @@ export class Renderer {
   }
 
   /**
-   * If the view is zoomed out far enough that the whole document would fit on
+   * If a gesture zoomed out far enough that the whole document would fit on
    * screen, glide to the fitted view. Call when a zoom gesture ends: pinching
    * out past "fit" snaps to it (as in Procreate), so no fit button is needed.
    *
-   * The fitted view keeps the nearest quarter turn, lands near `focus` (e.g.
-   * where the pinch ended; default: where the document's center is now) as
-   * long as the whole document stays on screen, and rounds to a whole-number
-   * zoom if one is close. Returns whether it snapped.
+   * - `startScale`: the zoom when the gesture began. If given, only a
+   *   deliberate zoom-out (by `SNAP_MIN_ZOOM_OUT` or more) snaps, so panning
+   *   or twisting while already fitted leaves the view where it was put.
+   * - `focus`: where the fitted document should land (e.g. where the pinch
+   *   ended). Default: where the document's center is now. It moves only as
+   *   far as needed to keep the whole document on screen.
+   *
+   * The fitted view keeps the nearest quarter turn and rounds to a
+   * whole-number zoom if one is close. Returns whether it snapped.
    */
-  snapToFitIfZoomedOut(focus?: Point): boolean {
-    const edgeToEdge = fitState(this.#docSize(), this.#viewSize(), {
-      margin: 1,
-      rotation: nearestQuarterTurn(this.viewport.rotation),
-    });
-    if (this.viewport.scale > edgeToEdge.scale) return false;
+  snapToFitIfZoomedOut(gesture: { startScale?: number; focus?: Point } = {}): boolean {
+    const { startScale, focus } = gesture;
+    if (startScale !== undefined && this.viewport.scale > startScale * (1 - SNAP_MIN_ZOOM_OUT)) {
+      return false;
+    }
+    const rotation = nearestQuarterTurn(this.viewport.rotation);
+    const edgeToEdge = fitScale(this.#docSize(), this.#viewSize(), 1, rotation);
+    // A tiny document (e.g. a 16×16 sprite on a big screen) fits even at
+    // maximum zoom. Snapping would then trap the view at "fit" forever.
+    if (edgeToEdge > MAX_SCALE) return false;
+    if (this.viewport.scale > edgeToEdge) return false;
     const docCenter = this.viewport.toScreen({
       x: this.#source.width / 2,
       y: this.#source.height / 2,
@@ -289,7 +321,9 @@ export class Renderer {
     // Ease out: fast at first, settling gently at the end.
     const eased = 1 - (1 - t) ** 3;
     const center = { x: this.#source.width / 2, y: this.#source.height / 2 };
-    this.viewport.setState(interpolateView(a.from, a.to, eased, center));
+    // On the last step, land exactly on the target rather than on an
+    // interpolated value that floating-point rounding may leave a hair off.
+    this.viewport.setState(t === 1 ? a.to : interpolateView(a.from, a.to, eased, center));
     a.version = this.viewport.version;
     if (t === 1) this.#animation = null;
   }
@@ -300,7 +334,7 @@ export class Renderer {
    * the canvas size. An idle frame costs almost nothing.
    */
   frame(): void {
-    if (this.#contextLost) return;
+    if (this.#contextLost || this.#disposed) return;
     this.#stepAnimation();
     this.#resizeIfNeeded();
     this.#sync();
@@ -313,6 +347,7 @@ export class Renderer {
 
   /** Release GPU resources and listeners. The renderer is unusable afterwards. */
   dispose(): void {
+    this.#disposed = true;
     this.#canvas.removeEventListener("webglcontextlost", this.#onContextLost);
     this.#canvas.removeEventListener("webglcontextrestored", this.#onContextRestored);
     this.#deleteResources();
@@ -481,7 +516,9 @@ export class Renderer {
     // Index bytes are tightly packed: rows aren't padded to 4-byte boundaries.
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     // WebGL2 wants a vertex array object bound, even with no vertex buffers.
-    gl.bindVertexArray(gl.createVertexArray());
+    // (Recreated after a context loss, since every GL object dies with the context.)
+    this.#vertexArray = gl.createVertexArray();
+    gl.bindVertexArray(this.#vertexArray);
 
     // Force a full upload on the next frame.
     this.#paletteVersion = -1;
@@ -497,6 +534,7 @@ export class Renderer {
     gl.deleteTexture(this.#paletteTexture);
     gl.deleteProgram(this.#layerProgram.program);
     gl.deleteProgram(this.#checkerProgram.program);
+    gl.deleteVertexArray(this.#vertexArray);
   }
 
   /** A texture with nearest-neighbor sampling, bound and ready for data. */

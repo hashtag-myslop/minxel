@@ -37,7 +37,6 @@ export type Chain =
   | { readonly kind: "palette" }
   | { readonly kind: "layers" };
 
-/** Undo and redo depth of the active chain. */
 /** Width and height of a tile, in pixels. Tiles are numbered row by row. */
 export const TILE_SIZE = 64;
 
@@ -48,6 +47,7 @@ export interface DirtyTile {
   readonly tile: number;
 }
 
+/** Undo and redo depth of the active chain. */
 export interface HistoryDepth {
   readonly undo: number;
   readonly redo: number;
@@ -250,7 +250,10 @@ export class MinxelDocument {
   // update. Versions say "the palette / the layer list changed"; dirty tiles
   // say which 64×64 blocks of pixels changed.
 
-  /** Changes whenever any palette color changes. Compare with the last value seen. */
+  /**
+   * Changes whenever any palette slot changes (a color, or whether it's
+   * listed). Compare with the last value seen.
+   */
   get paletteVersion(): number {
     return this.#wasm.paletteVersion();
   }
@@ -283,10 +286,11 @@ export class MinxelDocument {
    * A tile's 64×64 palette indices, viewed directly inside the engine's memory
    * (no copy), or `undefined` if the tile is empty (all transparent).
    *
-   * The view is only valid until the next call that changes this document
-   * (or any document): tiles can be replaced or freed, and the engine's memory
-   * can grow, which detaches every existing view. Use it immediately, e.g.
-   * pass it straight to WebGL, and don't keep it.
+   * The view is only valid until the next call into the engine, on any
+   * document, even a read like `layers()`. Changes can replace or free tiles,
+   * and any call that allocates can grow the engine's memory, which detaches
+   * every existing view. Use it immediately (e.g. pass it straight to WebGL)
+   * and don't keep it.
    */
   tileView(layerId: number, tile: number): Uint8Array<ArrayBuffer> | undefined {
     const address = this.#wasm.tilePtr(layerId, tile);

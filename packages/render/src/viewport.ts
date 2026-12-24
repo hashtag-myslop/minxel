@@ -131,14 +131,6 @@ export class Viewport {
   }
 
   /**
-   * Show the whole document in a view of size `view`, turned to the quarter
-   * turn nearest its current rotation. See `fitState` for the options.
-   */
-  fit(doc: Size, view: Size, options: Omit<FitOptions, "rotation"> = {}): void {
-    this.setState(fitState(doc, view, { ...options, rotation: nearestQuarterTurn(this.rotation) }));
-  }
-
-  /**
    * The doc → clip-space matrix WebGL needs, for a view `viewW`×`viewH` CSS
    * pixels in size. Clip space runs from −1 to 1 on both axes with y pointing
    * up, so this is the screen mapping followed by that conversion.
@@ -225,12 +217,8 @@ const FIT_EDGE_PADDING = 8;
 export function fitState(doc: Size, view: Size, options: FitOptions = {}): ViewState {
   const { margin = 0.9, rotation = 0, wholeZoom = false } = options;
   const focus = options.focus ?? { x: view.width / 2, y: view.height / 2 };
-
-  // Turned a quarter (or three quarters), the document's on-screen width and
-  // height swap. `% 2` on a whole number of quarter turns tells which.
-  const sideways = Math.abs(Math.round(rotation / (Math.PI / 2))) % 2 === 1;
-  const [w, h] = sideways ? [doc.height, doc.width] : [doc.width, doc.height];
-  let scale = clamp(Math.min(view.width / w, view.height / h) * margin, MIN_SCALE, MAX_SCALE);
+  const [w, h] = onScreenSize(doc, rotation);
+  let scale = clamp(fitScale(doc, view, margin, rotation), MIN_SCALE, MAX_SCALE);
   if (wholeZoom) {
     const whole = wholeZoomBelow(scale);
     if (whole >= scale * (1 - WHOLE_ZOOM_TOLERANCE)) scale = whole;
@@ -251,6 +239,26 @@ export function fitState(doc: Size, view: Size, options: FitOptions = {}): ViewS
     { x: doc.width / 2, y: doc.height / 2 },
   );
   return { scale, rotation, x: center.x - placed.x, y: center.y - placed.y };
+}
+
+/**
+ * The zoom at which the document fills `margin` of the view, ignoring the
+ * MIN_SCALE/MAX_SCALE limits. Callers that need a usable zoom clamp it;
+ * callers asking "would it fit even at max zoom?" compare it to MAX_SCALE.
+ */
+export function fitScale(doc: Size, view: Size, margin = 1, rotation = 0): number {
+  const [w, h] = onScreenSize(doc, rotation);
+  return Math.min(view.width / w, view.height / h) * margin;
+}
+
+/**
+ * The document's width and height as they appear on screen at a quarter-turn
+ * `rotation`: turned a quarter (or three quarters), they swap. `% 2` on a
+ * whole number of quarter turns tells which.
+ */
+function onScreenSize(doc: Size, rotation: number): [number, number] {
+  const sideways = Math.abs(Math.round(rotation / (Math.PI / 2))) % 2 === 1;
+  return sideways ? [doc.height, doc.width] : [doc.width, doc.height];
 }
 
 /**

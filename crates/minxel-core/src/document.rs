@@ -111,9 +111,13 @@ pub struct Document {
     layers_history: History<LayerOp>,
     active_layer: LayerId,
     active_chain: Chain,
+    /// While an edit is open: the chain that was active before it began, so
+    /// cancelling the edit can put it back (see `cancel_edit`).
+    chain_before_edit: Option<Chain>,
     /// Next id to hand out. Ids are never reused within a document.
     next_layer_id: u32,
-    /// Bumped whenever any palette color changes. See "Change tracking".
+    /// Bumped whenever any palette slot changes (its color, or whether it's
+    /// listed). See "Change tracking".
     palette_version: u32,
     /// Bumped whenever the layer list or a layer's properties change.
     layers_version: u32,
@@ -152,6 +156,7 @@ impl Document {
             layers_history: History::default(),
             active_layer: first,
             active_chain: Chain::Layer(first),
+            chain_before_edit: None,
             next_layer_id: 2,
             palette_version: 0,
             layers_version: 0,
@@ -287,6 +292,7 @@ impl Document {
     /// Start an edit (usually one stroke) on the active layer.
     pub fn begin_edit(&mut self) -> Result<(), Error> {
         self.active_mut().begin_edit()?;
+        self.chain_before_edit = Some(self.active_chain);
         self.active_chain = Chain::Layer(self.active_layer);
         Ok(())
     }
@@ -306,12 +312,23 @@ impl Document {
     /// Finish the edit, recording it in the active layer's history.
     /// Returns whether any pixel changed.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
-        self.active_mut().end_edit()
+        let changed = self.active_mut().end_edit()?;
+        self.chain_before_edit = None;
+        Ok(changed)
     }
 
     /// Abandon the edit: restore every pixel it changed and record nothing.
+    ///
+    /// Also restores the chain that was active before the edit began, so a
+    /// cancelled edit leaves no trace at all. (Otherwise, e.g., a cancelled
+    /// finger stroke followed by undo would undo a stroke instead of the
+    /// palette edit the user had just made.)
     pub fn cancel_edit(&mut self) -> Result<(), Error> {
-        self.active_mut().cancel_edit()
+        self.active_mut().cancel_edit()?;
+        if let Some(chain) = self.chain_before_edit.take() {
+            self.active_chain = chain;
+        }
+        Ok(())
     }
 
     // ----- palette (palette chain) -----------------------------------------
@@ -828,6 +845,21 @@ mod tests {
         d.cancel_edit().unwrap();
         assert_eq!(d.take_dirty_tiles(), vec![(id, 3)]);
         assert_eq!(pixel(&d, id, 70, 70), 0);
+    }
+
+    #[test]
+    fn cancelling_an_edit_restores_the_previous_chain() {
+        let mut d = doc();
+        d.set_color(1, RED).unwrap();
+        assert_eq!(d.active_chain(), Chain::Palette);
+        d.begin_edit().unwrap();
+        assert_eq!(d.active_chain(), Chain::Layer(d.active_layer()));
+        d.set_pixel(1, 1, 1).unwrap();
+        d.cancel_edit().unwrap();
+        assert_eq!(d.active_chain(), Chain::Palette);
+        // So undo now hits the recolor, as the user would expect.
+        d.undo().unwrap();
+        assert_eq!(d.palette().color(1), Some(INK));
     }
 
     #[test]

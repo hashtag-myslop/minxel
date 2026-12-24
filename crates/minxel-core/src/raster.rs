@@ -119,18 +119,21 @@ impl Raster {
     /// write pixels directly. It has to go through a layer edit, so every change
     /// lands in history.
     pub(crate) fn set(&mut self, tile: usize, offset: usize, value: u8) {
-        self.mark_dirty(tile);
         match &mut self.tiles[tile] {
+            // Writing the value that's already there changes nothing: don't
+            // mark the tile dirty, so the renderer doesn't re-upload it.
+            Some(t) if t[offset] == value => return,
             Some(t) => t[offset] = value,
-            // Writing transparency into an empty tile changes nothing, so
-            // don't allocate a tile just to store zeros.
-            None if value == 0 => {}
+            // Writing transparency into an empty tile changes nothing either,
+            // and we don't allocate a tile just to store zeros.
+            None if value == 0 => return,
             empty @ None => {
                 let mut t = Box::new([0; TILE_AREA]);
                 t[offset] = value;
                 *empty = Some(t);
             }
         }
+        self.mark_dirty(tile);
     }
 
     /// Exchange a tile with `other`. Undo and redo are built on this.
@@ -213,6 +216,9 @@ mod tests {
         r.set(1, 1, 5); // same tile again: listed once
         r.set(0, 0, 5);
         assert_eq!(r.take_dirty(), vec![1, 0]);
+        r.set(0, 0, 5); // same value again: not a change
+        r.set(1, 9, 0); // transparency where it's already transparent
+        assert!(r.take_dirty().is_empty());
         assert!(r.take_dirty().is_empty()); // taking empties the list
         r.swap_tile(0, &mut None);
         assert_eq!(r.take_dirty(), vec![0]);

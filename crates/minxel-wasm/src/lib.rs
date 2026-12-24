@@ -356,8 +356,10 @@ impl WasmDocument {
     ///
     /// This lets JS read pixels without copying them: it wraps the bytes in a
     /// `Uint8Array` over the module's memory and hands that straight to WebGL.
-    /// The address is only valid until the next call that changes the document,
-    /// because tiles can be replaced or freed. Read it, use it, discard it.
+    /// The address is only valid until the next call into the engine, on any
+    /// document. Changes can replace or free tiles, and *any* call that
+    /// allocates (even a read like `layerNames`) can grow WebAssembly memory,
+    /// which detaches every existing view of it. Read it, use it, discard it.
     #[wasm_bindgen(js_name = tilePtr)]
     pub fn tile_ptr(&self, layer: f64, tile: f64) -> Result<u32, JsError> {
         let id = layer_id(layer)?;
