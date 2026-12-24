@@ -7,9 +7,11 @@ is per layer: undo and redo only affect the layer you're working on.
 minxel is built to be embedded in other apps (web, desktop, tablet, phone) and
 developed independently of them.
 
-> **Status:** early. The toolchain and project scaffold are in place, and the
-> engine itself is next. See [docs/architecture.md](docs/architecture.md) for
-> design decisions and the roadmap.
+> **Status:** early. The core document model (palette, layers, per-layer,
+> palette and layers history chains) is in place, exercised by a debug page.
+> The GPU renderer and brush engine are next. See
+> [docs/architecture.md](docs/architecture.md) for design decisions and the
+> roadmap.
 
 ## Layout
 
@@ -51,15 +53,15 @@ a phone) can open it at the Mac's LAN address.
 
 ## Scripts
 
-| Command                        | What it does                                                  |
-| ------------------------------ | ------------------------------------------------------------- |
-| `pnpm dev`                     | build the WASM engine, start the Vite dev server              |
-| `pnpm build`                   | production build of the web app                               |
-| `pnpm build:wasm`              | compile `minxel-wasm` to WebAssembly and generate JS bindings |
-| `pnpm test` / `pnpm test:rust` | TypeScript tests (Vitest) / Rust tests                        |
-| `pnpm lint` / `pnpm fix`       | check / auto-fix formatting and lint (Biome)                  |
-| `pnpm typecheck`               | type-check all TypeScript                                     |
-| `pnpm check`                   | everything CI runs, in one go                                 |
+| Command                        | What it does                                                            |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `pnpm dev`                     | build the WASM engine, start the Vite dev server                        |
+| `pnpm build`                   | production build of the web app                                         |
+| `pnpm build:wasm`              | compile `minxel-wasm` to WebAssembly and generate JS bindings           |
+| `pnpm test` / `pnpm test:rust` | TypeScript tests (Vitest) / Rust tests                                  |
+| `pnpm lint` / `pnpm fix`       | check / auto-fix formatting and lint (Biome; fix also runs `cargo fmt`) |
+| `pnpm typecheck`               | type-check all TypeScript                                               |
+| `pnpm check`                   | everything CI runs, in one go                                           |
 
 ## License
 

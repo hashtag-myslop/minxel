@@ -9,20 +9,313 @@
 //!   (Rust `String` ↔ JS `string`, etc.)
 //! - `minxel_wasm.d.ts`, TypeScript types for the exports
 //!
-//! Design rule: keep this layer **thin**. It translates types and nothing more.
-//! Logic belongs in minxel-core, where it's shared with every other host.
-//! The API should also be **coarse-grained**. Each call between JS and WASM
-//! has a small overhead, so we'll prefer "here are 50 pen samples" over 50
-//! separate calls.
+//! Design rules:
+//! - **Thin.** This layer translates types and nothing more. Logic belongs in
+//!   minxel-core, where every host shares it.
+//! - **Checked at the boundary.** JS has one number type, and wasm-bindgen
+//!   silently wraps it to fit narrower Rust types: 257 becomes palette index 1,
+//!   and NaN becomes 0. So numeric parameters arrive as `f64` (a JS number,
+//!   with nothing cut off) and go through `int`, which rejects any number that
+//!   isn't an exact integer in range. A bad number then throws in JS instead of
+//!   quietly editing the wrong color or layer. One caveat: JS converts
+//!   non-number arguments to numbers before they get here (`null`, `false` and
+//!   `""` become 0, `true` and `"1"` become 1). TypeScript's types keep those
+//!   out; untyped JS callers have to watch for them.
+//! - **Plain types, few calls.** Numbers, strings and typed arrays cross
+//!   cheaply. Listings come back in one call as packed arrays, and the
+//!   TypeScript wrapper (packages/core) assembles them into objects.
 
+use minxel_core::{Chain, Document, Error, LayerId, Rgb};
 use wasm_bindgen::prelude::*;
 
-/// Returns minxel-core's version string. Exists to prove the pipeline works:
-/// the web app calls it and shows the result.
+/// Returns minxel-core's version string.
 ///
-/// `js_name` sets the name JS sees, so it follows JS naming conventions
-/// (camelCase) while the Rust function keeps Rust's (snake_case).
+/// `js_name` sets the name JS sees, so it follows JS conventions (camelCase)
+/// while the Rust function follows Rust's (snake_case).
 #[wasm_bindgen(js_name = coreVersion)]
 pub fn core_version() -> String {
     minxel_core::VERSION.to_string()
+}
+
+/// Engine errors become JS `Error` objects carrying the engine's message, so
+/// a failed call throws in JS like any other error.
+fn js(err: Error) -> JsError {
+    JsError::new(&err.to_string())
+}
+
+/// Convert a JS number to the integer type `T`, or fail with a message naming
+/// `what` the number was supposed to be.
+///
+/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
+/// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
+/// it doesn't fit" trait, which each of those types implements.
+fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
+    // `fract()` is the part after the decimal point. NaN and ±Infinity also
+    // have a NaN fraction, so this one comparison rejects all non-integers.
+    if value.fract() != 0.0 {
+        return Err(invalid(what, value));
+    }
+    // Finite and whole, so `as i64` is exact (huge values saturate, and the
+    // range check below rejects them).
+    T::try_from(value as i64).map_err(|_| invalid(what, value))
+}
+
+/// The error for a rejected number, written the way JS would print it.
+fn invalid(what: &str, value: f64) -> JsError {
+    // Rust's own formatting prints infinity as "inf" and 1e300 as a
+    // 301-digit integer, so spell values out the JS way instead.
+    let shown = if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        (if value > 0.0 { "Infinity" } else { "-Infinity" }).to_string()
+    } else if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64) // whole numbers without a trailing ".0"
+    } else {
+        format!("{value:?}") // e.g. 1.5, 1e300
+    };
+    JsError::new(&format!("invalid {what}: {shown}"))
+}
+
+/// A color as a `0xRRGGBB` number.
+fn rgb(value: f64) -> Result<Rgb, JsError> {
+    let hex: u32 = int(value, "color")?;
+    if hex > 0xFF_FFFF {
+        return Err(invalid("color", value));
+    }
+    Ok(Rgb::from_hex(hex))
+}
+
+fn layer_id(value: f64) -> Result<LayerId, JsError> {
+    int(value, "layer id").map(LayerId)
+}
+
+/// A minxel document, as seen from JavaScript. Wraps `minxel_core::Document`.
+///
+/// Layer ids cross the boundary as plain numbers, and colors as `0xRRGGBB`
+/// numbers. Positions count from 0 at the bottom of the layer stack.
+#[wasm_bindgen]
+pub struct WasmDocument {
+    inner: Document,
+}
+
+#[wasm_bindgen]
+impl WasmDocument {
+    /// `new WasmDocument(width, height, colors)` in JS. `colors` is a
+    /// `Float64Array` of `0xRRGGBB` values for the starting palette.
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: f64, height: f64, colors: &[f64]) -> Result<WasmDocument, JsError> {
+        // `collect` can gather an iterator of Results into one Result: the
+        // first error stops it, otherwise you get the whole Vec.
+        let colors = colors
+            .iter()
+            .map(|&c| rgb(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inner =
+            Document::new(int(width, "width")?, int(height, "height")?, &colors).map_err(js)?;
+        Ok(Self { inner })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.inner.width()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.inner.height()
+    }
+
+    // ----- palette ---------------------------------------------------------
+
+    /// The listed colors as packed pairs: `[index, 0xRRGGBB, index, 0xRRGGBB, …]`.
+    /// Which colors count as listed is decided by core, not by JS.
+    #[wasm_bindgen(js_name = listedColors)]
+    pub fn listed_colors(&self) -> Vec<u32> {
+        self.inner
+            .palette()
+            .listed()
+            .flat_map(|(index, color)| [index as u32, color.to_hex()])
+            .collect()
+    }
+
+    #[wasm_bindgen(js_name = addColor)]
+    pub fn add_color(&mut self, color: f64) -> Result<u8, JsError> {
+        self.inner.add_color(rgb(color)?).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = setColor)]
+    pub fn set_color(&mut self, index: f64, color: f64) -> Result<(), JsError> {
+        self.inner
+            .set_color(int(index, "palette index")?, rgb(color)?)
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = removeColor)]
+    pub fn remove_color(&mut self, index: f64) -> Result<(), JsError> {
+        self.inner
+            .remove_color(int(index, "palette index")?)
+            .map_err(js)
+    }
+
+    // ----- layers ----------------------------------------------------------
+    // Listings come as parallel arrays, bottom layer first: entry i of each
+    // describes the same layer.
+
+    #[wasm_bindgen(js_name = layerIds)]
+    pub fn layer_ids(&self) -> Vec<u32> {
+        self.inner.layers().iter().map(|l| l.id().0).collect()
+    }
+
+    #[wasm_bindgen(js_name = layerNames)]
+    pub fn layer_names(&self) -> Vec<String> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.name().to_string())
+            .collect()
+    }
+
+    /// 1 = visible, 0 = hidden.
+    #[wasm_bindgen(js_name = layerVisibility)]
+    pub fn layer_visibility(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.visible() as u8)
+            .collect()
+    }
+
+    #[wasm_bindgen(js_name = activeLayer)]
+    pub fn active_layer(&self) -> u32 {
+        self.inner.active_layer().0
+    }
+
+    #[wasm_bindgen(js_name = selectLayer)]
+    pub fn select_layer(&mut self, id: f64) -> Result<(), JsError> {
+        self.inner.select_layer(layer_id(id)?).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = setLayerVisible)]
+    pub fn set_layer_visible(&mut self, id: f64, visible: bool) -> Result<(), JsError> {
+        self.inner
+            .set_layer_visible(layer_id(id)?, visible)
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = addLayer)]
+    pub fn add_layer(&mut self) -> Result<u32, JsError> {
+        self.inner.add_layer().map(|id| id.0).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = deleteLayer)]
+    pub fn delete_layer(&mut self, id: f64) -> Result<(), JsError> {
+        self.inner.delete_layer(layer_id(id)?).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = moveLayer)]
+    pub fn move_layer(&mut self, id: f64, to: f64) -> Result<(), JsError> {
+        self.inner
+            .move_layer(layer_id(id)?, int(to, "layer position")?)
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = renameLayer)]
+    pub fn rename_layer(&mut self, id: f64, name: String) -> Result<(), JsError> {
+        self.inner.rename_layer(layer_id(id)?, name).map_err(js)
+    }
+
+    // ----- pixel edits -----------------------------------------------------
+
+    #[wasm_bindgen(js_name = beginEdit)]
+    pub fn begin_edit(&mut self) -> Result<(), JsError> {
+        self.inner.begin_edit().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = setPixel)]
+    pub fn set_pixel(&mut self, x: f64, y: f64, color: f64) -> Result<(), JsError> {
+        self.inner
+            .set_pixel(
+                int(x, "coordinate")?,
+                int(y, "coordinate")?,
+                int(color, "palette index")?,
+            )
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = drawLine)]
+    pub fn draw_line(
+        &mut self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        color: f64,
+    ) -> Result<(), JsError> {
+        let from = (int(x0, "coordinate")?, int(y0, "coordinate")?);
+        let to = (int(x1, "coordinate")?, int(y1, "coordinate")?);
+        self.inner
+            .draw_line(from, to, int(color, "palette index")?)
+            .map_err(js)
+    }
+
+    /// Returns whether any pixel changed.
+    #[wasm_bindgen(js_name = endEdit)]
+    pub fn end_edit(&mut self) -> Result<bool, JsError> {
+        self.inner.end_edit().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = isEditing)]
+    pub fn is_editing(&self) -> bool {
+        self.inner.is_editing()
+    }
+
+    // ----- history ---------------------------------------------------------
+
+    /// The active chain's kind: `"layer"`, `"palette"` or `"layers"`. For
+    /// `"layer"`, the layer is the one `activeChainLayer` returns.
+    #[wasm_bindgen(js_name = activeChainKind)]
+    pub fn active_chain_kind(&self) -> String {
+        match self.inner.active_chain() {
+            Chain::Layer(_) => "layer",
+            Chain::Palette => "palette",
+            Chain::Layers => "layers",
+        }
+        .to_string()
+    }
+
+    /// The layer whose chain is active, or `undefined` if it's not a layer chain.
+    #[wasm_bindgen(js_name = activeChainLayer)]
+    pub fn active_chain_layer(&self) -> Option<u32> {
+        match self.inner.active_chain() {
+            Chain::Layer(id) => Some(id.0),
+            _ => None,
+        }
+    }
+
+    /// `[undoCount, redoCount]` for the active chain.
+    #[wasm_bindgen(js_name = activeChainLengths)]
+    pub fn active_chain_lengths(&self) -> Vec<u32> {
+        let (undo, redo) = self
+            .inner
+            .history_lens(self.inner.active_chain())
+            .unwrap_or((0, 0));
+        vec![undo as u32, redo as u32]
+    }
+
+    pub fn undo(&mut self) -> Result<bool, JsError> {
+        self.inner.undo().map_err(js)
+    }
+
+    pub fn redo(&mut self) -> Result<bool, JsError> {
+        self.inner.redo().map_err(js)
+    }
+
+    // ----- output ----------------------------------------------------------
+
+    /// All visible layers flattened to RGBA bytes (a `Uint8Array`, 4 bytes per
+    /// pixel, top row first). Ready for `new ImageData(...)` in a browser.
+    #[wasm_bindgen(js_name = compositeRgba)]
+    pub fn composite_rgba(&self) -> Vec<u8> {
+        self.inner.composite_rgba()
+    }
 }

@@ -30,19 +30,56 @@ Future-proofing, not core:
 
 ## 2. Layers and history
 
-**Decided: per-layer history.** Undo and redo affect only the active layer.
+### History chains (Decided 2026-12-24)
 
-**Proposed: a history entry has two halves.**
+A document has several independent history **chains**:
+
+| Chain         | Records                                          | Count         |
+| ------------- | ------------------------------------------------ | ------------- |
+| layer chain   | pixel edits to that layer                        | one per layer |
+| palette chain | adding, recoloring and removing palette colors   | one           |
+| layers chain  | structural operations: add, delete, move, rename | one           |
+
+- **Undo and redo act on the active chain.** Performing an action makes its
+  chain active: selecting or drawing on a layer activates that layer's chain,
+  editing the palette activates the palette chain, and a layer operation
+  activates the layers chain.
+- **A new action discards that chain's redo entries**, as in most apps. Other
+  chains are untouched. Branching history may come later.
+- **Chains never invalidate each other.** That's what makes them safe to undo
+  independently, and it drives two rules:
+  - _Palette slots are never destroyed._ Removing a color, or undoing its
+    addition, only **unlists** it: it disappears from the palette UI but keeps
+    its color, so pixels and history entries that use it still render
+    correctly. Unlisted slots can be reclaimed once nothing references them
+    (a later feature).
+  - _Deleting a layer keeps the whole layer_, pixels and history chain included,
+    inside the layers-chain entry. Undoing the delete brings it back exactly as
+    it was, history and all.
+- **Not recorded in any chain:** view state such as layer visibility, the
+  selected layer and the selected color.
+- **When the active layer is removed** (deleted, or its add undone), the
+  layer that was below it becomes active, or the new bottom layer if it was at
+  the bottom. That reverses "add above the active layer" exactly.
+- **Removed colors can still be painted with (Decided, permissive).** The engine
+  accepts any existing slot for pixel edits, because replaying old strokes and
+  an eyedropper need colors that have since left the palette. Hiding removed
+  colors from pickers is the UI's job. Revisit if it causes problems.
+
+**Proposed: a layer-chain entry has two halves.**
 
 ```
 HistoryEntry {
-  tiles:  TileDiff[]     // before/after index bytes of each 64×64 tile the action touched
-  stroke: StrokeRecord?  // raw input that produced the change (absent for e.g. fill-from-import)
+  tiles:  TileSnapshot[]  // the previous contents of each 64×64 tile the action touched
+  stroke: StrokeRecord?   // raw input that produced the change (absent for e.g. imports)
 }
 ```
 
-- `tiles` makes undo and redo fast. Undo copies the "before" bytes back, and its
-  cost depends on stroke size, not history length.
+- `tiles` makes undo and redo fast. Each entry stores **one** copy of each
+  touched tile. Undo _swaps_ it with the layer's current tile, so afterwards the
+  entry holds the "after" state, ready for redo. Redo swaps back. Its cost depends
+  on stroke size, not history length, and it needs half the memory of storing
+  before and after copies.
 - `stroke` enables playback (timelapse) and history-based editing (see below).
 
 **StrokeRecord stores raw input samples, not stamps.** The old app saved every
@@ -80,12 +117,36 @@ still works. This is the tool for shrinking large working files.
 
 **Open:**
 
-- Are palette edits undoable? The palette is shared by the whole document, so it
-  doesn't fit per-layer history. Options: a separate palette history, or none.
-- Are layer operations (add, delete, reorder, rename) undoable? They're also
-  document-level.
-- Is redo history kept after a new stroke (branching history), or discarded as
-  in most apps?
+- History memory limits: should old entries be dropped, or flattened
+  automatically, past some size?
+- Culling retained data. Deleted layers (stored whole in the layers chain,
+  possibly with large histories) and unlisted palette slots are kept forever
+  today. We need a process to reclaim them, e.g. when history is flattened,
+  past a memory budget, or on explicit user action. Unlisted slots can only be
+  reclaimed once no pixel or history entry anywhere still references them.
+  This is also a user-visible limit, not only a memory concern: every color
+  added (even if later undone or removed) uses one of the 255 slots for good,
+  so heavy palette experimentation can exhaust them with few colors listed.
+- Layer IDs are currently counters local to a document. Syncing across devices
+  (see the note-taker brief) will need globally unique IDs. Decide when sync
+  design starts.
+
+### Notes for upcoming phases
+
+From the review of the core model (2026-12-24):
+
+- **Brush engine:** `Layer::set_pixel` looks up the edit's tile snapshot map on
+  every pixel. Fine for 1-pixel lines, but brush stamps write thousands of
+  pixels per stamp, mostly in one tile. Cache the last-touched tile (or keep a
+  per-tile "touched this edit" flag), still emitting a sorted entry at
+  `end_edit` for determinism.
+- **Renderer:** mutations currently report only "something changed". The GPU
+  renderer needs to know _which_ tiles of which layers changed (after strokes,
+  undo, redo and layer operations) and when the palette changed, so it can
+  upload only those. Add dirty-tile tracking that the renderer drains.
+- **Compositing:** `composite_rgba` builds the whole image at once. Export and
+  thumbnails at large sizes should composite by region instead (see
+  `MAX_DIMENSION`).
 
 ## 3. Tech stack
 

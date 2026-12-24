@@ -1,0 +1,744 @@
+//! A whole minxel document: palette, layers, and the history chains that tie
+//! them together. This is the engine's main entry point.
+//!
+//! ## History chains
+//!
+//! Every undoable action belongs to exactly one chain (see docs/architecture.md):
+//!
+//! - each **layer** has its own chain, for pixel edits
+//! - the **palette** chain records adding, recoloring and removing colors
+//! - the **layers** chain records adding, deleting, moving and renaming layers
+//!
+//! Whatever you did most recently decides which chain is *active*, and
+//! [`Document::undo`] and [`Document::redo`] act on that chain only.
+//!
+//! The chains can never invalidate each other, which is what makes them safe to
+//! undo independently:
+//! - palette slots are never destroyed, only unlisted, so pixels always point
+//!   at a real color
+//! - a deleted layer is kept whole (pixels and history) inside the layers
+//!   chain's entry
+//! - layers-chain undo uses list *positions*, which is safe because only the
+//!   layers chain changes the list, and it's strictly last-in, first-out
+//!
+//! ## Removed colors
+//!
+//! Pixel edits may use any existing palette slot, including removed (unlisted)
+//! ones. That's deliberate: replaying recorded strokes, and a future eyedropper,
+//! need to be able to paint with colors that have since left the palette.
+//! Keeping removed colors out of the color picker is the UI's job.
+
+use crate::error::Error;
+use crate::history::{History, Revert};
+use crate::layer::{Layer, LayerId};
+use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
+use crate::raster::TILE_SIZE;
+
+/// Largest allowed canvas width or height, in pixels.
+///
+/// The limit is about memory, not math. At 8192×8192 a fully painted layer
+/// takes 64 MiB, and a full RGBA composite takes 256 MiB (plus a copy on the JS
+/// side). At 16384 those numbers quadruple, which risks crashing memory-limited
+/// devices such as an iPad. Compositing by region, which comes with the
+/// renderer, could allow raising it later.
+pub const MAX_DIMENSION: u32 = 8192;
+
+/// Which history chain undo and redo currently act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chain {
+    /// One layer's pixel edits.
+    Layer(LayerId),
+    Palette,
+    /// Structural layer operations.
+    Layers,
+}
+
+/// A layers-chain history entry. Positions are indices into the layer list,
+/// with 0 at the bottom.
+#[derive(Debug)]
+enum LayerOp {
+    /// Insert this layer at `index`. Applying it turns it into `Remove`.
+    Insert { index: usize, layer: Box<Layer> },
+    /// Remove the layer at `index`. Applying it turns it into `Insert`, which
+    /// holds the removed layer, history and all.
+    Remove { index: usize },
+    /// Take the layer at `from` and put it at `to`. Its own inverse, with the
+    /// two positions swapped.
+    Move { from: usize, to: usize },
+    /// Give the layer at `index` this name, keeping the old one for the way back.
+    Rename { index: usize, name: String },
+}
+
+impl Revert<Vec<Layer>> for LayerOp {
+    fn revert(&mut self, layers: &mut Vec<Layer>) {
+        match self {
+            LayerOp::Move { from, to } => {
+                let layer = layers.remove(*from);
+                layers.insert(*to, layer);
+                std::mem::swap(from, to);
+            }
+            LayerOp::Rename { index, name } => {
+                std::mem::swap(&mut layers[*index].name, name);
+            }
+            LayerOp::Remove { index } => {
+                let index = *index;
+                let layer = Box::new(layers.remove(index));
+                *self = LayerOp::Insert { index, layer };
+            }
+            LayerOp::Insert { .. } => {
+                // To move the layer out of `self`, swap a cheap placeholder in
+                // first. Rust won't let us leave `self` half-empty, even briefly.
+                let LayerOp::Insert { index, layer } =
+                    std::mem::replace(self, LayerOp::Remove { index: 0 })
+                else {
+                    unreachable!("we just matched Insert");
+                };
+                layers.insert(index, *layer);
+                *self = LayerOp::Remove { index };
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Document {
+    width: u32,
+    height: u32,
+    palette: Palette,
+    palette_history: History<SlotChange>,
+    /// Bottom layer first.
+    layers: Vec<Layer>,
+    layers_history: History<LayerOp>,
+    active_layer: LayerId,
+    active_chain: Chain,
+    /// Next id to hand out. Ids are never reused within a document.
+    next_layer_id: u32,
+}
+
+impl Document {
+    /// A new document with one empty layer and the given starting colors.
+    /// The starting colors aren't recorded in history, since there's nothing
+    /// before them to undo back to.
+    pub fn new(width: u32, height: u32, colors: &[Rgb]) -> Result<Self, Error> {
+        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            return Err(Error::InvalidSize { width, height });
+        }
+        // Index 0 is reserved, so at most MAX_SLOTS - 1 = 255 colors fit.
+        if colors.len() >= MAX_SLOTS {
+            return Err(Error::PaletteFull {
+                listed: MAX_SLOTS - 1,
+            });
+        }
+        let mut palette = Palette::default();
+        for &color in colors {
+            palette
+                .push(Slot {
+                    color,
+                    listed: true,
+                })
+                .expect("room for every color was checked above");
+        }
+        let first = LayerId(1);
+        Ok(Self {
+            width,
+            height,
+            palette,
+            palette_history: History::default(),
+            layers: vec![Layer::new(first, "Layer 1".into(), width, height)],
+            layers_history: History::default(),
+            active_layer: first,
+            active_chain: Chain::Layer(first),
+            next_layer_id: 2,
+        })
+    }
+
+    // ----- reading ---------------------------------------------------------
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    /// All layers, bottom first.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub fn layer(&self, id: LayerId) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.id() == id)
+    }
+
+    /// The layer that drawing goes to.
+    pub fn active_layer(&self) -> LayerId {
+        self.active_layer
+    }
+
+    /// The chain that undo and redo act on.
+    pub fn active_chain(&self) -> Chain {
+        self.active_chain
+    }
+
+    /// Whether a stroke is in progress.
+    pub fn is_editing(&self) -> bool {
+        self.active().is_editing()
+    }
+
+    /// (undo entries, redo entries) for any chain. `None` if the chain is a
+    /// layer that doesn't exist.
+    pub fn history_lens(&self, chain: Chain) -> Option<(usize, usize)> {
+        match chain {
+            Chain::Layer(id) => Some(self.layer(id)?.history().lens()),
+            Chain::Palette => Some(self.palette_history.lens()),
+            Chain::Layers => Some(self.layers_history.lens()),
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history_lens(self.active_chain)
+            .is_some_and(|(undo, _)| undo > 0)
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history_lens(self.active_chain)
+            .is_some_and(|(_, redo)| redo > 0)
+    }
+
+    // ----- undo / redo -----------------------------------------------------
+
+    /// Undo the latest entry in the active chain. Returns whether anything
+    /// was undone.
+    pub fn undo(&mut self) -> Result<bool, Error> {
+        self.step(true)
+    }
+
+    /// Redo the latest undone entry in the active chain.
+    pub fn redo(&mut self) -> Result<bool, Error> {
+        self.step(false)
+    }
+
+    fn step(&mut self, undo: bool) -> Result<bool, Error> {
+        self.ensure_idle()?;
+        let changed = match self.active_chain {
+            Chain::Layer(id) => {
+                // Look the index up first: `self.layers[...]` borrows `self`
+                // mutably, so we can't also read `self` inside the brackets.
+                let index = self.index_of(id)?;
+                let layer = &mut self.layers[index];
+                if undo { layer.undo() } else { layer.redo() }
+            }
+            Chain::Palette => {
+                let (h, p) = (&mut self.palette_history, &mut self.palette);
+                if undo { h.undo(p) } else { h.redo(p) }
+            }
+            Chain::Layers => {
+                let hint = self.active_index();
+                let (h, l) = (&mut self.layers_history, &mut self.layers);
+                let changed = if undo { h.undo(l) } else { h.redo(l) };
+                self.repair_active_layer(hint);
+                changed
+            }
+        };
+        Ok(changed)
+    }
+
+    // ----- selection -------------------------------------------------------
+
+    /// Make `id` the active layer, and its history the active chain.
+    pub fn select_layer(&mut self, id: LayerId) -> Result<(), Error> {
+        self.ensure_idle()?;
+        self.index_of(id)?;
+        self.active_layer = id;
+        self.active_chain = Chain::Layer(id);
+        Ok(())
+    }
+
+    /// Show or hide a layer. View state only, not recorded in history.
+    pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), Error> {
+        let i = self.index_of(id)?;
+        self.layers[i].set_visible(visible);
+        Ok(())
+    }
+
+    // ----- pixel edits (active layer's chain) ------------------------------
+
+    /// Start an edit (usually one stroke) on the active layer.
+    pub fn begin_edit(&mut self) -> Result<(), Error> {
+        self.active_mut().begin_edit()?;
+        self.active_chain = Chain::Layer(self.active_layer);
+        Ok(())
+    }
+
+    /// Set one pixel to palette index `color` (0 erases).
+    pub fn set_pixel(&mut self, x: i32, y: i32, color: u8) -> Result<(), Error> {
+        self.check_pixel_color(color)?;
+        self.active_mut().set_pixel(x, y, color)
+    }
+
+    /// Draw a one-pixel line, both endpoints included.
+    pub fn draw_line(&mut self, from: (i32, i32), to: (i32, i32), color: u8) -> Result<(), Error> {
+        self.check_pixel_color(color)?;
+        self.active_mut().draw_line(from, to, color)
+    }
+
+    /// Finish the edit, recording it in the active layer's history.
+    /// Returns whether any pixel changed.
+    pub fn end_edit(&mut self) -> Result<bool, Error> {
+        self.active_mut().end_edit()
+    }
+
+    // ----- palette (palette chain) -----------------------------------------
+
+    /// Add a color and return its palette index.
+    pub fn add_color(&mut self, color: Rgb) -> Result<u8, Error> {
+        self.ensure_idle()?;
+        // Create the slot unlisted, then list it through history. Undoing the
+        // add then unlists it again, and the slot itself is never destroyed.
+        // (So slots can run out even with few colors listed, until reclaiming
+        // removed slots exists. See "Culling" in docs/architecture.md.)
+        let index = self
+            .palette
+            .push(Slot {
+                color,
+                listed: false,
+            })
+            .ok_or_else(|| Error::PaletteFull {
+                listed: self.palette.listed().count(),
+            })?;
+        self.change_slot(index, color, true);
+        Ok(index)
+    }
+
+    /// Change a listed color. Every pixel using it changes with it.
+    pub fn set_color(&mut self, index: u8, color: Rgb) -> Result<(), Error> {
+        self.ensure_idle()?;
+        self.listed_slot(index)?;
+        self.change_slot(index, color, true);
+        Ok(())
+    }
+
+    /// Remove a color from the palette. Pixels that use it keep it (see the
+    /// module docs).
+    pub fn remove_color(&mut self, index: u8) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let slot = self.listed_slot(index)?;
+        self.change_slot(index, slot.color, false);
+        Ok(())
+    }
+
+    fn change_slot(&mut self, index: u8, color: Rgb, listed: bool) {
+        let slot = Slot { color, listed };
+        // A no-op change would only clutter history.
+        if self.palette.slot(index) != Some(&slot) {
+            self.palette_history
+                .perform(SlotChange { index, slot }, &mut self.palette);
+        }
+        self.active_chain = Chain::Palette;
+    }
+
+    fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
+        match self.palette.slot(index) {
+            Some(slot) if slot.listed => Ok(*slot),
+            _ => Err(Error::NoSuchColor(index)),
+        }
+    }
+
+    // ----- layer structure (layers chain) ----------------------------------
+
+    /// Add an empty layer just above the active one and make it active.
+    pub fn add_layer(&mut self) -> Result<LayerId, Error> {
+        self.ensure_idle()?;
+        let id = LayerId(self.next_layer_id);
+        self.next_layer_id += 1;
+        let layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
+        let index = self.active_index() + 1;
+        self.perform_layer_op(LayerOp::Insert {
+            index,
+            layer: Box::new(layer),
+        });
+        self.active_layer = id;
+        Ok(id)
+    }
+
+    /// Delete a layer. It can be restored, history and all, by undo.
+    pub fn delete_layer(&mut self, id: LayerId) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        if self.layers.len() == 1 {
+            return Err(Error::LastLayer);
+        }
+        let hint = self.active_index();
+        self.perform_layer_op(LayerOp::Remove { index });
+        self.repair_active_layer(hint);
+        Ok(())
+    }
+
+    /// Move a layer to position `to` (0 = bottom).
+    pub fn move_layer(&mut self, id: LayerId, to: usize) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let from = self.index_of(id)?;
+        if to >= self.layers.len() {
+            return Err(Error::InvalidPosition(to));
+        }
+        if from != to {
+            self.perform_layer_op(LayerOp::Move { from, to });
+        } else {
+            self.active_chain = Chain::Layers;
+        }
+        Ok(())
+    }
+
+    pub fn rename_layer(&mut self, id: LayerId, name: String) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        if self.layers[index].name() != name {
+            self.perform_layer_op(LayerOp::Rename { index, name });
+        } else {
+            self.active_chain = Chain::Layers;
+        }
+        Ok(())
+    }
+
+    fn perform_layer_op(&mut self, op: LayerOp) {
+        self.layers_history.perform(op, &mut self.layers);
+        self.active_chain = Chain::Layers;
+    }
+
+    /// After the layer list changes, make sure the active layer still exists.
+    /// If it was removed, fall back to the layer that was below it, or the new
+    /// bottom layer if it was at the bottom. That exactly reverses `add_layer`,
+    /// which inserts above the active layer: undoing an add returns you to the
+    /// layer you added from.
+    fn repair_active_layer(&mut self, old_index: usize) {
+        if self.layer(self.active_layer).is_none() {
+            // `saturating_sub` stops at 0 instead of underflowing.
+            let index = old_index.saturating_sub(1).min(self.layers.len() - 1);
+            self.active_layer = self.layers[index].id();
+        }
+    }
+
+    // ----- output ----------------------------------------------------------
+
+    /// Flatten all visible layers into straight RGBA bytes (4 per pixel, rows
+    /// top to bottom). Transparent where no layer has a pixel.
+    ///
+    /// CPU compositing, for export, thumbnails and headless use. On-screen
+    /// display will use the GPU, which does the same palette lookup per frame.
+    pub fn composite_rgba(&self) -> Vec<u8> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut out = vec![0u8; w * h * 4];
+
+        // Look-up table from palette index to RGBA, built once. Index 0 stays
+        // [0, 0, 0, 0] (transparent).
+        let mut lut = [[0u8; 4]; 256];
+        for (i, entry) in lut.iter_mut().enumerate().skip(1) {
+            if let Some(c) = self.palette.color(i as u8) {
+                *entry = [c.r, c.g, c.b, 255];
+            }
+        }
+
+        let tile = TILE_SIZE as usize;
+        for layer in self.layers.iter().filter(|l| l.visible()) {
+            let raster = layer.raster();
+            let tiles_x = raster.tiles_x() as usize;
+            for t in 0..raster.tile_count() {
+                let Some(pixels) = raster.tile(t) else {
+                    continue; // empty tile: nothing to draw
+                };
+                let (x0, y0) = ((t % tiles_x) * tile, (t / tiles_x) * tile);
+                // Edge tiles may extend past the canvas: clip them.
+                for ty in 0..tile.min(h - y0) {
+                    for tx in 0..tile.min(w - x0) {
+                        let index = pixels[ty * tile + tx];
+                        if index != TRANSPARENT {
+                            let o = ((y0 + ty) * w + x0 + tx) * 4;
+                            out[o..o + 4].copy_from_slice(&lut[index as usize]);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    // ----- helpers ---------------------------------------------------------
+
+    fn index_of(&self, id: LayerId) -> Result<usize, Error> {
+        self.layers
+            .iter()
+            .position(|l| l.id() == id)
+            .ok_or(Error::NoSuchLayer(id))
+    }
+
+    fn active_index(&self) -> usize {
+        // The active layer always exists: every operation that removes layers
+        // repairs it afterwards.
+        self.index_of(self.active_layer)
+            .expect("active layer exists")
+    }
+
+    fn active(&self) -> &Layer {
+        &self.layers[self.active_index()]
+    }
+
+    fn active_mut(&mut self) -> &mut Layer {
+        let i = self.active_index();
+        &mut self.layers[i]
+    }
+
+    /// Most operations must wait until the current stroke ends.
+    fn ensure_idle(&self) -> Result<(), Error> {
+        if self.is_editing() {
+            Err(Error::EditInProgress)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_pixel_color(&self, color: u8) -> Result<(), Error> {
+        if self.palette.is_valid_index(color) {
+            Ok(())
+        } else {
+            Err(Error::NoSuchColor(color))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INK: Rgb = Rgb::new(34, 32, 52);
+    const RED: Rgb = Rgb::new(190, 50, 40);
+
+    fn doc() -> Document {
+        Document::new(100, 80, &[INK, RED]).unwrap()
+    }
+
+    /// Draw one pixel at (x, y) as its own stroke on the active layer.
+    fn dot(d: &mut Document, x: i32, y: i32, color: u8) {
+        d.begin_edit().unwrap();
+        d.set_pixel(x, y, color).unwrap();
+        d.end_edit().unwrap();
+    }
+
+    fn pixel(d: &Document, id: LayerId, x: u32, y: u32) -> u8 {
+        d.layer(id).unwrap().raster().get(x, y)
+    }
+
+    #[test]
+    fn rejects_bad_sizes() {
+        assert!(Document::new(0, 10, &[]).is_err());
+        assert!(Document::new(10, MAX_DIMENSION + 1, &[]).is_err());
+    }
+
+    #[test]
+    fn each_layer_undoes_independently() {
+        let mut d = doc();
+        let bottom = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        let top = d.add_layer().unwrap();
+        dot(&mut d, 2, 2, 2);
+
+        // Selecting the bottom layer makes its chain active: undo hits only it.
+        d.select_layer(bottom).unwrap();
+        assert!(d.undo().unwrap());
+        assert_eq!(pixel(&d, bottom, 1, 1), 0);
+        assert_eq!(pixel(&d, top, 2, 2), 2);
+    }
+
+    #[test]
+    fn the_latest_action_picks_the_chain() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        assert_eq!(d.active_chain(), Chain::Layer(layer));
+
+        d.set_color(1, RED).unwrap();
+        assert_eq!(d.active_chain(), Chain::Palette);
+        d.undo().unwrap(); // undoes the recolor, not the dot
+        assert_eq!(d.palette().color(1), Some(INK));
+        assert_eq!(pixel(&d, layer, 1, 1), 1);
+
+        d.add_layer().unwrap();
+        assert_eq!(d.active_chain(), Chain::Layers);
+    }
+
+    #[test]
+    fn removing_a_color_keeps_its_pixels_renderable() {
+        let mut d = doc();
+        let added = d.add_color(Rgb::new(1, 2, 3)).unwrap();
+        dot(&mut d, 0, 0, added);
+        // Undo the add, from the palette chain: the color is unlisted...
+        d.add_color(Rgb::new(9, 9, 9)).unwrap(); // make the palette chain active
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert!(!d.palette().slot(added).unwrap().listed);
+        // ...but the pixel still composites in that color.
+        assert_eq!(&d.composite_rgba()[0..4], &[1, 2, 3, 255]);
+        // An unlisted color can't be edited or removed.
+        assert_eq!(d.set_color(added, RED), Err(Error::NoSuchColor(added)));
+        assert_eq!(d.remove_color(added), Err(Error::NoSuchColor(added)));
+    }
+
+    #[test]
+    fn deleted_layer_comes_back_with_its_history() {
+        let mut d = doc();
+        let a = d.active_layer();
+        let b = d.add_layer().unwrap();
+        dot(&mut d, 3, 3, 1);
+        dot(&mut d, 4, 4, 2);
+
+        d.delete_layer(b).unwrap();
+        assert!(d.layer(b).is_none());
+        assert_eq!(d.active_layer(), a); // the layer that was below b
+
+        d.undo().unwrap(); // layers chain: restore b
+        assert_eq!(pixel(&d, b, 4, 4), 2);
+
+        // b's own history survived: undo its strokes one by one.
+        d.select_layer(b).unwrap();
+        d.undo().unwrap();
+        assert_eq!(pixel(&d, b, 4, 4), 0);
+        assert_eq!(pixel(&d, b, 3, 3), 1);
+    }
+
+    #[test]
+    fn cannot_delete_the_last_layer() {
+        let mut d = doc();
+        assert_eq!(d.delete_layer(d.active_layer()), Err(Error::LastLayer));
+    }
+
+    #[test]
+    fn move_and_rename_undo_and_redo() {
+        let mut d = doc();
+        let a = d.active_layer();
+        let b = d.add_layer().unwrap(); // order: a, b
+        d.move_layer(b, 0).unwrap(); // order: b, a
+        d.rename_layer(a, "sky".into()).unwrap();
+        let ids = |d: &Document| d.layers().iter().map(|l| l.id()).collect::<Vec<_>>();
+        assert_eq!(ids(&d), vec![b, a]);
+
+        d.undo().unwrap(); // rename
+        assert_eq!(d.layer(a).unwrap().name(), "Layer 1");
+        d.undo().unwrap(); // move
+        assert_eq!(ids(&d), vec![a, b]);
+        d.redo().unwrap();
+        assert_eq!(ids(&d), vec![b, a]);
+    }
+
+    #[test]
+    fn undoing_add_layer_returns_to_the_layer_it_was_added_from() {
+        let mut d = doc();
+        let a = d.active_layer();
+        let c = d.add_layer().unwrap(); // [a, c]
+        d.select_layer(a).unwrap();
+        let b = d.add_layer().unwrap(); // [a, b, c]: b went above a, below c
+        assert_eq!(d.active_layer(), b);
+        d.undo().unwrap();
+        assert_eq!(d.active_layer(), a); // not c, the layer above
+        assert!(d.layer(c).is_some());
+    }
+
+    #[test]
+    fn deleting_the_active_layer_selects_the_one_below() {
+        let mut d = doc();
+        let a = d.active_layer();
+        let b = d.add_layer().unwrap();
+        d.add_layer().unwrap(); // [a, b, c]
+        d.select_layer(b).unwrap();
+        d.delete_layer(b).unwrap(); // the active layer, in the middle
+        assert_eq!(d.active_layer(), a);
+        // Deleting the active bottom layer falls back to the new bottom.
+        let bottom = d.layers()[1].id();
+        d.delete_layer(a).unwrap();
+        assert_eq!(d.active_layer(), bottom);
+    }
+
+    #[test]
+    fn starting_palette_holds_at_most_255_colors() {
+        assert!(Document::new(8, 8, &[RED; 255]).is_ok());
+        let err = Document::new(8, 8, &[RED; 256]).unwrap_err();
+        assert_eq!(err, Error::PaletteFull { listed: 255 });
+        assert_eq!(err.to_string(), "the palette is full (255 colors)");
+    }
+
+    #[test]
+    fn palette_full_reports_how_many_colors_are_listed() {
+        let mut d = Document::new(8, 8, &[]).unwrap();
+        // Add and undo 255 times: every slot is used, none listed.
+        for _ in 0..255 {
+            d.add_color(RED).unwrap();
+            d.undo().unwrap();
+        }
+        assert_eq!(d.add_color(RED), Err(Error::PaletteFull { listed: 0 }));
+    }
+
+    #[test]
+    fn removed_colors_can_still_be_painted() {
+        // Deliberately permissive. See "Removed colors" in the module docs.
+        let mut d = doc();
+        d.remove_color(2).unwrap();
+        d.begin_edit().unwrap();
+        assert!(d.set_pixel(0, 0, 2).is_ok());
+    }
+
+    #[test]
+    fn new_action_discards_only_its_own_chains_redo() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        d.undo().unwrap(); // layer chain now has a redo entry
+        d.set_color(1, RED).unwrap(); // palette action, different chain
+        assert_eq!(d.history_lens(Chain::Layer(layer)), Some((0, 1)));
+        d.select_layer(layer).unwrap();
+        assert!(d.can_redo());
+    }
+
+    #[test]
+    fn most_operations_wait_for_the_stroke_to_end() {
+        let mut d = doc();
+        d.begin_edit().unwrap();
+        assert_eq!(d.undo(), Err(Error::EditInProgress));
+        assert_eq!(d.add_layer(), Err(Error::EditInProgress));
+        assert_eq!(d.add_color(RED), Err(Error::EditInProgress));
+        d.end_edit().unwrap();
+        assert!(d.add_layer().is_ok());
+    }
+
+    #[test]
+    fn drawing_with_a_missing_color_is_rejected() {
+        let mut d = doc();
+        d.begin_edit().unwrap();
+        assert_eq!(d.set_pixel(0, 0, 9), Err(Error::NoSuchColor(9)));
+    }
+
+    #[test]
+    fn composite_stacks_visible_layers_bottom_to_top() {
+        let mut d = doc();
+        dot(&mut d, 0, 0, 1); // ink on the bottom layer
+        let top = d.add_layer().unwrap();
+        dot(&mut d, 0, 0, 2); // red on top
+        assert_eq!(&d.composite_rgba()[0..4], &[190, 50, 40, 255]);
+        d.set_layer_visible(top, false).unwrap();
+        assert_eq!(&d.composite_rgba()[0..4], &[34, 32, 52, 255]);
+        // An untouched pixel stays transparent.
+        assert_eq!(&d.composite_rgba()[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn composite_handles_partial_edge_tiles() {
+        // 100×80 → edge tiles are only partly on the canvas
+        let mut d = doc();
+        dot(&mut d, 99, 79, 2);
+        let rgba = d.composite_rgba();
+        let o = (79 * 100 + 99) * 4;
+        assert_eq!(&rgba[o..o + 4], &[190, 50, 40, 255]);
+    }
+}

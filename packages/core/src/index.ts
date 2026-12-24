@@ -3,22 +3,35 @@
  *
  * The engine is compiled to WebAssembly by `pnpm build:wasm`, which writes
  * generated files to `packages/core/wasm/`. That folder is git-ignored: it's a
- * build output, like `target/`. This module wraps the generated bindings in a
+ * build output, like `target/`. This package wraps the generated bindings in a
  * small hand-written API, so the rest of the codebase never imports generated
- * code directly. If the bindings change shape, only this file has to adapt.
+ * code directly. If the bindings change shape, only this package has to adapt.
  *
  * Loading is asynchronous because the .wasm file has to be fetched and
  * compiled before any engine function can run.
  */
 
-// `init` is the generated loader. The named imports are the functions marked
+// `init` is the generated loader. The named imports are the items marked
 // `#[wasm_bindgen]` in crates/minxel-wasm/src/lib.rs.
-import init, { coreVersion } from "../wasm/minxel_wasm.js";
+import init, { coreVersion, WasmDocument } from "../wasm/minxel_wasm.js";
+import { MinxelDocument } from "./document";
+
+export type { Chain, HistoryDepth, LayerInfo, PaletteColor } from "./document";
+export { MinxelDocument };
+
+export interface NewDocumentOptions {
+  width: number;
+  height: number;
+  /** Starting palette as `0xRRGGBB` numbers. Not recorded in history. */
+  colors?: readonly number[];
+}
 
 /** The engine API, available once {@link loadCore} has resolved. */
 export interface MinxelCore {
   /** Version of the Rust engine (minxel-core's Cargo.toml version). */
   readonly version: string;
+  /** Create a new document with one empty layer. */
+  createDocument(options: NewDocumentOptions): MinxelDocument;
 }
 
 /**
@@ -36,6 +49,8 @@ let loading: Promise<MinxelCore> | undefined;
 export function loadCore(source?: WasmSource): Promise<MinxelCore> {
   loading ??= init(source === undefined ? undefined : { module_or_path: source }).then(() => ({
     version: coreVersion(),
+    createDocument: ({ width, height, colors = [] }) =>
+      new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors))),
   }));
   return loading;
 }
