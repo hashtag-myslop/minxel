@@ -32,6 +32,12 @@ export interface MinxelCore {
   readonly version: string;
   /** Create a new document with one empty layer. */
   createDocument(options: NewDocumentOptions): MinxelDocument;
+  /**
+   * Open a document from `.minxel` bytes (e.g. from `doc.save()`), history
+   * included. Throws a readable error if the bytes are damaged, not a minxel
+   * file, or from a newer version of minxel.
+   */
+  openDocument(bytes: Uint8Array): MinxelDocument;
 }
 
 /**
@@ -54,6 +60,7 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
       version: coreVersion(),
       createDocument: ({ width, height, colors = [] }) =>
         new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors)), memory),
+      openDocument: (bytes) => new MinxelDocument(WasmDocument.fromBytes(bytes), memory),
     }),
   );
   return loading;

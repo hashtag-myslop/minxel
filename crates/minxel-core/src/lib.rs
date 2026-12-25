@@ -24,12 +24,14 @@
 //! - [`palette`]: colors by index, with slots that are never destroyed.
 //! - [`raster`]: tiled pixel storage (64×64 tiles, empty tiles cost nothing).
 //! - `history` (internal): generic undo/redo stacks shared by every chain.
+//! - [`format`]: the `.minxel` file format (save/load with history).
 //! - [`error`]: everything that can go wrong.
 
 // Each `mod` line includes the file of the same name (e.g. src/raster.rs).
 // `pub` makes the module visible to users of this crate.
 pub mod document;
 pub mod error;
+pub mod format;
 // Internal mechanics, not part of the public API (hence `pub(crate)`).
 pub(crate) mod history;
 pub mod layer;

@@ -265,14 +265,34 @@ Conclusions:
 
 ## 4. File format
 
-**Proposed: `.minxel` = a zip container**, similar in spirit to OpenRaster (`.ora`).
+**Decided (version 1, 2026-12-24): `.minxel` = a zip container**, similar in
+spirit to OpenRaster (`.ora`). **Full specification: `docs/file-format.md`.**
 
 ```
-manifest.json         // format version, canvas size, palette, layer order/names/visibility
-layers/<id>.png       // 8-bit indexed PNG: palette indices + the palette (lossless; any viewer shows real colors)
-history/<id>.bin      // optional per-layer history (absent once flattened)
-thumbnail.png         // flattened RGBA preview, for file browsers and note embeds
+mimetype              // "application/x-minxel", first and uncompressed
+manifest.json         // format version, canvas size, palette, layers, active layer/chain
+layers/<id>.png       // 8-bit indexed PNG: palette indices + the palette (any viewer shows real colors)
+history.bin           // every history chain, binary; deleted layers live inside it
 ```
+
+- **Implemented in the engine** (`minxel-core/src/format/`), so every host
+  reads and writes identical files. `Document::to_bytes` / `from_bytes`.
+- **One format for autosave and real files.** Autosave keeps full history
+  (owner decision). A "flatten history" save option comes with manual save.
+- **Deterministic:** the same document always produces the same bytes (fixed
+  zip timestamps, fixed entry order), which helps diffing and sync.
+- **Loading trusts nothing:** every structure is validated (sizes, palette
+  indices, tile indices, a replay of the layers chain) before a document is
+  built, so loaded documents keep the same invariants as new ones, and bad
+  files are errors, never crashes. Fuzz-style tests flip bytes and truncate
+  files to check this.
+- **Cost:** the zip, PNG and JSON libraries grew the engine's WebAssembly
+  from ~25 KB to ~267 KB gzipped. Building the libraries size-optimized saved
+  nothing measurable.
+- **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
+  browsers) arrives with export in the next PR. Saving happens on the main
+  thread; if autosave of large histories ever causes hitches, it can move to
+  a Web Worker.
 
 Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
 readable exports"). Other formats (lossless WebP, GIF) can come later.
@@ -296,8 +316,8 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
 | ----- | ------------------------------------------------------------------------- | ----------- |
 | 0     | Toolchain and scaffold                                                    | done        |
 | 1     | Core document model: palette, layers, history chains                      | done (#1)   |
-| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | in progress |
-| 3     | File format (`.minxel`) and autosave that survives tab discard            | next        |
+| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | done (#2)   |
+| 3     | File format (`.minxel`) and autosave that survives tab discard            | in progress |
 | 4     | Brush engine: pressure, stamp shapes, deterministic, stroke records       | planned     |
 | 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes | planned     |
 | 6     | Embedding API, packaging, Tauri desktop shell                             | planned     |
@@ -311,7 +331,12 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   WebGL context loss, which the renderer already recovers from. It depends on
   the file format, so it lands in phase 3. (Moved ahead of the brush engine
   on 2026-12-24: losing multi-layer test setups to tab sleep was getting in
-  the way of testing.)
+  the way of testing.) **Implemented in the phase-3 harness:** saves to
+  IndexedDB about 1 s after changes stop, and immediately on
+  `visibilitychange` → hidden (the moment iOS may discard the tab); restores
+  the document, history, view and selected color on load. A session that
+  fails to open is set aside under an `unreadable-<date>` key, never
+  deleted. Storage is host code (`apps/web/src/session-store.ts`), per §5.
 - **Document navigator window (owner).** A small overview of the whole
   document, with zoom in/out buttons that step through **whole-number zoom
   levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are
@@ -343,14 +368,12 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   tap restores the view, undoing the nudge the fingers gave it. Implemented in
   the phase-2 harness; it moves to `@minxel/input` with the rest of the gesture
   handling.
-- **Autosave needs a "pixels changed" signal (to do in phase 3; review,
-  2026-12-24).** `paletteVersion`/`layersVersion` don't move on pixel edits,
-  and `takeDirtyTiles()` is drained by the renderer, so autosave can't learn
-  "changed since last save" today. Add e.g. a document-wide edit generation
-  (bumped on every change, pixel or not) as part of the autosave design. The
-  same need arises for a second view of one document (the navigator), which
-  may also call for per-tile generation counters instead of the single
-  consumer dirty-tile drain (§3).
+- **Autosave needs a "pixels changed" signal (done in phase 3).**
+  `Document::revision()` is bumped on every change worth saving (finished
+  strokes, undo/redo, palette, layers, active layer/chain). Reading it
+  consumes nothing, so any number of watchers can use it. A second _view_ of
+  one document (the navigator) still needs per-tile change tracking beyond
+  the renderer's single-consumer dirty-tile drain (§3).
 - **Autosave keeps full history (owner, decided).** Once minxel is complete
   enough for multi-hour sessions, measure how large saved history gets. If
   needed, especially on lightweight devices, add automatic history trimming

@@ -6,6 +6,15 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# Intentionally no dependencies yet. Anything added here ships to every
-# platform minxel runs on, so each one should earn its place.
+# Anything added here ships to every platform minxel runs on, so each
+# dependency should earn its place. All of these are pure Rust (no C code),
+# so they compile to WebAssembly unchanged.
 [dependencies]
+# Zip container for .minxel files. Default features pull in many compression
+# formats (and encryption); we only need DEFLATE, via the pure-Rust zlib-rs.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# PNG encoding/decoding: layers are stored as indexed-color PNGs.
+png = "0.18"
+# The manifest is JSON. serde derives the (de)serialization code from structs.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -7,11 +7,12 @@ is per layer: undo and redo only affect the layer you're working on.
 minxel is built to be embedded in other apps (web, desktop, tablet, phone) and
 developed independently of them.
 
-> **Status:** early. The core document model (palette, layers, per-layer,
-> palette and layers history chains) and the WebGL2 renderer (zoom, pan,
-> rotate) are in place, exercised by a debug page. The brush engine is next.
-> See [docs/architecture.md](docs/architecture.md) for design decisions and the
-> roadmap.
+> **Status:** early. The core document model (palette, layers, history
+> chains), the WebGL2 renderer (zoom, pan, rotate), and the `.minxel` file
+> format with autosave are in place, exercised by a debug page. The brush
+> engine is next. See [docs/architecture.md](docs/architecture.md) for design
+> decisions and the roadmap, and [docs/file-format.md](docs/file-format.md)
+> for the file format.
 
 ## Layout
 
@@ -25,7 +26,7 @@ packages/
   render/         @minxel/render: WebGL2 renderer and viewport (zoom/pan/rotate).
 apps/
   web/            Browser dev/demo app (Vite).
-docs/             Architecture decisions and design briefs.
+docs/             Architecture decisions, the .minxel file format spec, design briefs.
 spikes/           Throwaway experiments (not part of the build).
 ```
 

@@ -56,7 +56,7 @@ pub enum Chain {
 /// A layers-chain history entry. Positions are indices into the layer list,
 /// with 0 at the bottom.
 #[derive(Debug)]
-enum LayerOp {
+pub(crate) enum LayerOp {
     /// Insert this layer at `index`. Applying it turns it into `Remove`.
     Insert { index: usize, layer: Box<Layer> },
     /// Remove the layer at `index`. Applying it turns it into `Insert`, which
@@ -101,26 +101,30 @@ impl Revert<Vec<Layer>> for LayerOp {
 }
 
 #[derive(Debug)]
+// Fields are `pub(crate)` so the `format` module can save and rebuild
+// documents. Everything outside the crate goes through the methods below.
 pub struct Document {
-    width: u32,
-    height: u32,
-    palette: Palette,
-    palette_history: History<SlotChange>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) palette: Palette,
+    pub(crate) palette_history: History<SlotChange>,
     /// Bottom layer first.
-    layers: Vec<Layer>,
-    layers_history: History<LayerOp>,
-    active_layer: LayerId,
-    active_chain: Chain,
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) layers_history: History<LayerOp>,
+    pub(crate) active_layer: LayerId,
+    pub(crate) active_chain: Chain,
     /// While an edit is open: the chain that was active before it began, so
     /// cancelling the edit can put it back (see `cancel_edit`).
-    chain_before_edit: Option<Chain>,
+    pub(crate) chain_before_edit: Option<Chain>,
     /// Next id to hand out. Ids are never reused within a document.
-    next_layer_id: u32,
+    pub(crate) next_layer_id: u32,
+    /// Bumped on every change worth saving. See "Change tracking".
+    pub(crate) revision: u32,
     /// Bumped whenever any palette slot changes (its color, or whether it's
     /// listed). See "Change tracking".
-    palette_version: u32,
+    pub(crate) palette_version: u32,
     /// Bumped whenever the layer list or a layer's properties change.
-    layers_version: u32,
+    pub(crate) layers_version: u32,
 }
 
 impl Document {
@@ -160,6 +164,7 @@ impl Document {
             next_layer_id: 2,
             palette_version: 0,
             layers_version: 0,
+            revision: 0,
         })
     }
 
@@ -242,7 +247,11 @@ impl Document {
                 // mutably, so we can't also read `self` inside the brackets.
                 let index = self.index_of(id)?;
                 let layer = &mut self.layers[index];
-                if undo { layer.undo() } else { layer.redo() }
+                let changed = if undo { layer.undo() } else { layer.redo() };
+                if changed {
+                    self.touched();
+                }
+                changed
             }
             Chain::Palette => {
                 let (h, p) = (&mut self.palette_history, &mut self.palette);
@@ -274,6 +283,7 @@ impl Document {
         self.index_of(id)?;
         self.active_layer = id;
         self.active_chain = Chain::Layer(id);
+        self.touched(); // the active layer and chain are saved with the document
         Ok(())
     }
 
@@ -320,7 +330,9 @@ impl Document {
     pub fn end_edit(&mut self) -> Result<bool, Error> {
         let changed = self.active_mut().end_edit()?;
         let before = self.chain_before_edit.take();
-        if let (false, Some(chain)) = (changed, before) {
+        if changed {
+            self.touched();
+        } else if let Some(chain) = before {
             self.active_chain = chain;
         }
         Ok(changed)
@@ -388,6 +400,7 @@ impl Document {
             self.palette_changed();
         }
         self.active_chain = Chain::Palette;
+        self.touched();
     }
 
     fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
@@ -438,6 +451,7 @@ impl Document {
             self.perform_layer_op(LayerOp::Move { from, to });
         } else {
             self.active_chain = Chain::Layers;
+            self.touched();
         }
         Ok(())
     }
@@ -449,6 +463,7 @@ impl Document {
             self.perform_layer_op(LayerOp::Rename { index, name });
         } else {
             self.active_chain = Chain::Layers;
+            self.touched();
         }
         Ok(())
     }
@@ -494,6 +509,19 @@ impl Document {
         self.layers_version
     }
 
+    /// Bumped on every change worth saving: pixels (finished edits, undo,
+    /// redo), palette, layers, and the active layer/chain, all of which a
+    /// saved file records. An autosaver remembers the revision it last saved
+    /// and saves again when it differs. Unlike `take_dirty_tiles`, reading it
+    /// consumes nothing, so any number of consumers can watch it.
+    pub fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    fn touched(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// `(layer, tile index)` for every tile whose pixels changed since the
     /// last call, across all current layers.
     ///
@@ -511,10 +539,12 @@ impl Document {
 
     fn palette_changed(&mut self) {
         self.palette_version = self.palette_version.wrapping_add(1);
+        self.touched();
     }
 
     fn layers_changed(&mut self) {
         self.layers_version = self.layers_version.wrapping_add(1);
+        self.touched();
     }
 
     // ----- output ----------------------------------------------------------
@@ -908,6 +938,29 @@ mod tests {
         assert_eq!(d.layers_version(), l);
         d.set_layer_visible(id, false).unwrap();
         assert_ne!(d.layers_version(), l);
+    }
+
+    #[test]
+    fn revision_moves_on_saveable_changes_only() {
+        let mut d = doc();
+        let r0 = d.revision();
+        d.begin_edit().unwrap();
+        d.set_pixel(0, 0, 1).unwrap();
+        assert_eq!(d.revision(), r0); // mid-stroke: nothing to save yet
+        d.end_edit().unwrap();
+        let r1 = d.revision();
+        assert_ne!(r1, r0);
+
+        d.begin_edit().unwrap();
+        d.set_pixel(0, 0, 1).unwrap(); // same color: a no-op stroke
+        d.end_edit().unwrap();
+        assert_eq!(d.revision(), r1);
+
+        d.undo().unwrap();
+        assert_ne!(d.revision(), r1);
+        let r2 = d.revision();
+        d.set_color(2, INK).unwrap();
+        assert_ne!(d.revision(), r2);
     }
 
     #[test]

@@ -121,6 +121,27 @@ impl WasmDocument {
         Ok(Self { inner })
     }
 
+    /// Open a document from `.minxel` bytes (a `Uint8Array`). Throws with a
+    /// readable reason if the file is damaged, not a minxel file, or from a
+    /// newer version.
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8]) -> Result<WasmDocument, JsError> {
+        let inner = Document::from_bytes(bytes).map_err(js)?;
+        Ok(Self { inner })
+    }
+
+    /// Save the whole document, history included, as `.minxel` bytes.
+    /// Throws during a stroke (end or cancel it first).
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Result<Vec<u8>, JsError> {
+        self.inner.to_bytes().map_err(js)
+    }
+
+    /// Bumped on every change worth saving. See `Document::revision`.
+    pub fn revision(&self) -> u32 {
+        self.inner.revision()
+    }
+
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()

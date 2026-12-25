@@ -16,8 +16,19 @@
  * Pointer input is deliberately simple. A proper input package (@minxel/input)
  * comes later, and this logic will move there.
  */
-import { loadCore, type MinxelDocument } from "@minxel/core";
+import { loadCore, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import { type Point, Renderer, type ViewState } from "@minxel/render";
+import {
+  clearSession,
+  loadSession,
+  requestPersistence,
+  type Session,
+  saveSession,
+  setAsideSession,
+} from "./session-store";
+
+/** Autosave this long after the document stops changing. */
+const AUTOSAVE_DELAY_MS = 1000;
 
 /** A touch gesture counts as a tap if it ends within this time... */
 const TAP_MAX_MS = 350;
@@ -42,15 +53,18 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 
 async function main() {
   const core = await loadCore();
-  const doc = core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+  requestPersistence();
+  const { doc, restored, problem } = await openSession(core);
   const canvas = $<HTMLCanvasElement>("canvas");
   const renderer = new Renderer(canvas, doc);
-  renderer.fitToView(true);
+  if (restored) renderer.viewport.setState(restored.view);
+  else renderer.fitToView(true);
+  if (problem) $("error").textContent = problem;
 
   const picker = $<HTMLInputElement>("picker");
 
   // The only harness-side document state: which color the pencil uses (0 = eraser).
-  let color = 8; // black, the last START_PALETTE entry
+  let color = restored?.color ?? 8; // default: black, the last START_PALETTE entry
 
   // ----- panel actions ------------------------------------------------------
 
@@ -69,6 +83,12 @@ async function main() {
 
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
+  $("new-doc").onclick = async () => {
+    if (!confirm("Start a new document? The current one will be discarded.")) return;
+    discarding = true; // no autosave may resurrect it on the way out
+    await clearSession();
+    location.reload();
+  };
   $("toggle-panel").onclick = (e) => {
     const hidden = $("panel").classList.toggle("hidden");
     (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";
@@ -344,6 +364,13 @@ async function main() {
   let shownViewVersion = -1;
   function tick() {
     renderer.frame();
+    // Autosave: restart the countdown whenever the document changes, so the
+    // save happens once things have been quiet for a moment.
+    if (doc.revision !== seenRevision) {
+      seenRevision = doc.revision;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveNow, AUTOSAVE_DELAY_MS);
+    }
     const v = renderer.viewport;
     if (v.version !== shownViewVersion) {
       shownViewVersion = v.version;
@@ -417,9 +444,84 @@ async function main() {
     );
   }
 
-  picker.value = hex(START_PALETTE[START_PALETTE.length - 1] ?? 0);
+  // ----- autosave -------------------------------------------------------------
+  // Saves (a) about a second after the document stops changing (see tick),
+  // and (b) immediately when the page is hidden: switching apps or tabs,
+  // locking the screen. (b) is the one that matters on iOS, which may discard
+  // a hidden tab at any moment without further warning.
+
+  let seenRevision = doc.revision;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let discarding = false;
+
+  function saveNow() {
+    clearTimeout(saveTimer);
+    if (discarding || doc.isEditing) return; // a stroke's end triggers a save anyway
+    let bytes: Uint8Array;
+    try {
+      bytes = doc.save();
+    } catch (error) {
+      $("error").textContent = `autosave failed: ${message(error)}`;
+      return;
+    }
+    const session: Session = {
+      bytes,
+      view: renderer.viewport.state,
+      color,
+      savedAt: Date.now(),
+    };
+    saveSession(session).then(
+      () => {
+        const kb = Math.round(bytes.length / 1024);
+        $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
+      },
+      (error: unknown) => {
+        $("error").textContent = `autosave failed: ${message(error)}`;
+      },
+    );
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") return;
+    // Mid-stroke? Keep what's drawn so far: finish the stroke, then save.
+    if (stroke) {
+      stroke = null;
+      act(() => doc.endEdit());
+    }
+    saveNow();
+  });
+  // Backup for browsers that unload without a visibility change.
+  window.addEventListener("pagehide", saveNow);
+
+  picker.value = hex(doc.palette().find((c) => c.index === color)?.color ?? 0);
   renderPanels();
   tick();
+}
+
+/**
+ * Open the autosaved document, or create a new one if there's none. A saved
+ * session that can't be opened is set aside (never deleted) and reported.
+ */
+async function openSession(core: MinxelCore): Promise<{
+  doc: MinxelDocument;
+  restored?: Session;
+  problem?: string;
+}> {
+  const saved = await loadSession().catch(() => undefined);
+  if (saved) {
+    try {
+      return { doc: core.openDocument(saved.bytes), restored: saved };
+    } catch (error) {
+      const key = await setAsideSession(saved);
+      const doc = core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+      return { doc, problem: `couldn't restore autosave (${message(error)}); kept it as "${key}"` };
+    }
+  }
+  return { doc: core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE }) };
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Move the active layer one step up (+1) or down (-1) the stack. */

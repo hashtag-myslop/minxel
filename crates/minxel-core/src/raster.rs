@@ -63,6 +63,49 @@ impl Raster {
         }
     }
 
+    /// Build a raster from row-major palette indices (`width * height` bytes,
+    /// top row first), e.g. decoded from a PNG. All-transparent tiles are left
+    /// unallocated.
+    pub(crate) fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Self {
+        debug_assert_eq!(pixels.len(), (width * height) as usize);
+        let mut raster = Self::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let value = pixels[(y * width + x) as usize];
+                if value != 0 {
+                    // `locate` can't fail: x and y are in bounds by construction.
+                    let (tile, offset) = raster.locate(x, y).expect("in bounds");
+                    raster.set(tile, offset, value);
+                }
+            }
+        }
+        raster.take_dirty(); // a freshly loaded raster has nothing "changed"
+        raster
+    }
+
+    /// The pixels as row-major palette indices (`width * height` bytes, top row
+    /// first), e.g. for encoding a PNG.
+    pub(crate) fn to_pixels(&self) -> Vec<u8> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let tile = TILE_SIZE as usize;
+        let mut out = vec![0u8; w * h];
+        for (t, slot) in self.tiles.iter().enumerate() {
+            let Some(pixels) = slot else { continue };
+            let (x0, y0) = (
+                (t % self.tiles_x as usize) * tile,
+                (t / self.tiles_x as usize) * tile,
+            );
+            // Copy each tile row into place, clipped at the canvas edges.
+            for row in 0..tile.min(h - y0) {
+                let len = tile.min(w - x0);
+                let src = &pixels[row * tile..row * tile + len];
+                let dst = (y0 + row) * w + x0;
+                out[dst..dst + len].copy_from_slice(src);
+            }
+        }
+        out
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -111,6 +154,11 @@ impl Raster {
     /// The tile slot itself, for taking history snapshots.
     pub(crate) fn tile_slot(&self, index: usize) -> &TileSlot {
         &self.tiles[index]
+    }
+
+    /// Replace a whole tile, e.g. when loading a saved document.
+    pub(crate) fn set_tile(&mut self, index: usize, slot: TileSlot) {
+        self.tiles[index] = slot;
     }
 
     /// Write one pixel. Caller must have checked bounds with [`Self::locate`].
@@ -222,6 +270,24 @@ mod tests {
         assert!(r.take_dirty().is_empty()); // taking empties the list
         r.swap_tile(0, &mut None);
         assert_eq!(r.take_dirty(), vec![0]);
+    }
+
+    #[test]
+    fn pixels_round_trip_through_tiles() {
+        // 70×70 spans 2×2 tiles, with partial tiles on the right and bottom.
+        let pixels: Vec<u8> = (0..70 * 70).map(|i| (i % 7) as u8).collect();
+        let r = Raster::from_pixels(70, 70, &pixels);
+        assert_eq!(r.to_pixels(), pixels);
+        assert_eq!(r.get(69, 69), pixels[70 * 70 - 1]);
+    }
+
+    #[test]
+    fn from_pixels_leaves_empty_tiles_unallocated() {
+        let mut pixels = vec![0u8; 128 * 64];
+        pixels[5] = 1; // only tile 0 has paint
+        let r = Raster::from_pixels(128, 64, &pixels);
+        assert!(r.tile(0).is_some());
+        assert!(r.tile(1).is_none());
     }
 
     #[test]

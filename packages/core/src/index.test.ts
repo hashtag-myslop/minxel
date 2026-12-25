@@ -120,6 +120,34 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("saves and reopens a document with its history", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.drawLine(0, 0, 5, 0, 1);
+    doc.endEdit();
+    const layer2 = doc.addLayer();
+    doc.beginEdit();
+    doc.setPixel(3, 3, 2);
+    doc.endEdit();
+    const revision = doc.revision;
+    const bytes = doc.save();
+    expect(Array.from(bytes.subarray(0, 2))).toEqual([0x50, 0x4b]); // "PK": a zip file
+
+    const copy = core.openDocument(bytes);
+    expect(copy.layers()).toEqual(doc.layers());
+    expect(Array.from(copy.compositeRgba())).toEqual(Array.from(doc.compositeRgba()));
+    expect(copy.activeChain).toEqual({ kind: "layer", layerId: layer2 });
+    copy.undo(); // history came along: the dot on layer 2 goes away
+    expect(copy.compositeRgba()[(3 * 16 + 3) * 4 + 3]).toBe(0);
+    expect(doc.revision).toBe(revision); // saving doesn't count as a change
+    doc.dispose();
+    copy.dispose();
+  });
+
+  it("explains why a file can't be opened", () => {
+    expect(() => core.openDocument(new Uint8Array([1, 2, 3]))).toThrow("not a .minxel file");
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

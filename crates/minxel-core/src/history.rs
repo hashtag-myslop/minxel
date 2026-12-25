@@ -89,6 +89,17 @@ impl<E> History<E> {
         true
     }
 
+    /// Rebuild a history from its stacks (oldest entry first). Used when
+    /// loading a saved document.
+    pub(crate) fn from_stacks(undo: Vec<E>, redo: Vec<E>) -> Self {
+        Self { undo, redo }
+    }
+
+    /// The undo and redo stacks, oldest entry first. Used when saving.
+    pub(crate) fn stacks(&self) -> (&[E], &[E]) {
+        (&self.undo, &self.redo)
+    }
+
     /// (number of undo entries, number of redo entries)
     pub fn lens(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())

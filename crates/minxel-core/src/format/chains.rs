@@ -1,0 +1,295 @@
+//! Encoding of the history chains: the `history.bin` entry of a `.minxel` file.
+//!
+//! Layout (integers are LEB128 varints; see `codec`). docs/file-format.md has
+//! the same description for people writing other readers:
+//!
+//! ```text
+//! history.bin  = palette chain, layers chain, layer count, one tile chain per live layer
+//! chain        = undo stack, redo stack             (each: count, entries oldest first)
+//! palette entry= slot index, r, g, b, listed        (index/r/g/b/listed are single bytes)
+//! layers entry = tag byte, then:
+//!                  0 Insert: position, layer blob
+//!                  1 Remove: position
+//!                  2 Move:   from, to
+//!                  3 Rename: position, name
+//! tile entry   = count, (tile index, tile slot)…    (tile indices strictly increasing)
+//! tile slot    = 0 (empty)  |  1 followed by 4096 palette-index bytes
+//! layer blob   = id, name, visible, raster, tile chain
+//! raster       = count, (tile index, 4096 bytes)…   (non-empty tiles only, increasing)
+//! ```
+//!
+//! Entries are stored exactly as the engine keeps them in memory: each one
+//! describes the change that undoing (or redoing) would apply, as explained in
+//! the `history` module. Live layers' current pixels are not stored here; they
+//! are the PNGs. Deleted layers have no PNG, so their pixels travel inside
+//! their layer blob.
+
+use super::codec::{Reader, Writer};
+use crate::document::{Document, LayerOp};
+use crate::error::Error;
+use crate::history::History;
+use crate::layer::{Layer, LayerId, TileEdit};
+use crate::palette::{Rgb, Slot, SlotChange};
+use crate::raster::{Raster, TILE_AREA, Tile, TileSlot};
+
+/// What the decoder needs to bound and validate what it reads.
+pub(crate) struct Bounds {
+    pub width: u32,
+    pub height: u32,
+    /// Tiles per layer.
+    pub tile_count: usize,
+    /// Palette slots, including index 0. Every stored pixel must be below this.
+    pub palette_len: usize,
+}
+
+/// The decoded chains, ready to be put into a `Document`.
+pub(crate) struct Chains {
+    pub palette: History<SlotChange>,
+    pub layers: History<LayerOp>,
+    /// One per live layer, in the manifest's (bottom-first) order.
+    pub layer_histories: Vec<History<TileEdit>>,
+}
+
+const INSERT: u8 = 0;
+const REMOVE: u8 = 1;
+const MOVE: u8 = 2;
+const RENAME: u8 = 3;
+
+// ----- encoding ---------------------------------------------------------------
+
+pub(crate) fn encode(doc: &Document) -> Vec<u8> {
+    let mut w = Writer::default();
+    write_chain(&mut w, &doc.palette_history, write_slot_change);
+    write_chain(&mut w, &doc.layers_history, write_layer_op);
+    w.len(doc.layers.len());
+    for layer in &doc.layers {
+        write_chain(&mut w, layer.history(), write_tile_edit);
+    }
+    w.into_bytes()
+}
+
+/// A chain is its undo stack then its redo stack. `entry` writes one entry.
+/// (`impl Fn` means "any function or closure with this signature".)
+fn write_chain<E>(w: &mut Writer, history: &History<E>, entry: impl Fn(&mut Writer, &E)) {
+    let (undo, redo) = history.stacks();
+    for stack in [undo, redo] {
+        w.len(stack.len());
+        for e in stack {
+            entry(w, e);
+        }
+    }
+}
+
+fn write_slot_change(w: &mut Writer, change: &SlotChange) {
+    let Slot { color, listed } = change.slot;
+    for byte in [change.index, color.r, color.g, color.b] {
+        w.u8(byte);
+    }
+    w.bool(listed);
+}
+
+fn write_layer_op(w: &mut Writer, op: &LayerOp) {
+    match op {
+        LayerOp::Insert { index, layer } => {
+            w.u8(INSERT);
+            w.len(*index);
+            write_layer_blob(w, layer);
+        }
+        LayerOp::Remove { index } => {
+            w.u8(REMOVE);
+            w.len(*index);
+        }
+        LayerOp::Move { from, to } => {
+            w.u8(MOVE);
+            w.len(*from);
+            w.len(*to);
+        }
+        LayerOp::Rename { index, name } => {
+            w.u8(RENAME);
+            w.len(*index);
+            w.str(name);
+        }
+    }
+}
+
+fn write_tile_edit(w: &mut Writer, edit: &TileEdit) {
+    w.len(edit.tiles.len());
+    for (index, slot) in &edit.tiles {
+        w.len(*index);
+        write_tile_slot(w, slot);
+    }
+}
+
+fn write_tile_slot(w: &mut Writer, slot: &TileSlot) {
+    match slot {
+        None => w.u8(0),
+        Some(tile) => {
+            w.u8(1);
+            w.raw(&tile[..]);
+        }
+    }
+}
+
+/// A whole layer (a deleted one, held by the layers chain).
+fn write_layer_blob(w: &mut Writer, layer: &Layer) {
+    w.varint(layer.id().0 as u64);
+    w.str(layer.name());
+    w.bool(layer.visible());
+    let raster = layer.raster();
+    let painted: Vec<usize> = (0..raster.tile_count())
+        .filter(|&i| raster.tile(i).is_some())
+        .collect();
+    w.len(painted.len());
+    for i in painted {
+        w.len(i);
+        // `filter` above guarantees the tile exists.
+        w.raw(&raster.tile(i).expect("painted tile")[..]);
+    }
+    write_chain(w, layer.history(), write_tile_edit);
+}
+
+// ----- decoding ---------------------------------------------------------------
+
+pub(crate) fn decode(bytes: &[u8], bounds: &Bounds, live_layers: usize) -> Result<Chains, Error> {
+    let mut r = Reader::new(bytes);
+    let palette = read_chain(&mut r, |r| read_slot_change(r, bounds))?;
+    let layers = read_chain(&mut r, |r| read_layer_op(r, bounds))?;
+    let count = r.len(usize::MAX)?;
+    if count != live_layers {
+        return Err(Error::InvalidFile(format!(
+            "history has {count} layer chains, but the manifest lists {live_layers} layers"
+        )));
+    }
+    let mut layer_histories = Vec::with_capacity(count);
+    for _ in 0..count {
+        layer_histories.push(read_chain(&mut r, |r| read_tile_edit(r, bounds))?);
+    }
+    r.finish()?;
+    Ok(Chains {
+        palette,
+        layers,
+        layer_histories,
+    })
+}
+
+fn read_chain<E>(
+    r: &mut Reader,
+    mut entry: impl FnMut(&mut Reader) -> Result<E, Error>,
+) -> Result<History<E>, Error> {
+    let mut stacks = [Vec::new(), Vec::new()];
+    for stack in &mut stacks {
+        // Every entry takes at least one byte, so the remaining input bounds
+        // the count. A forged count can't make us allocate a huge Vec.
+        let count = r.len(r.remaining())?;
+        stack.reserve(count);
+        for _ in 0..count {
+            stack.push(entry(r)?);
+        }
+    }
+    let [undo, redo] = stacks;
+    Ok(History::from_stacks(undo, redo))
+}
+
+fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error> {
+    let index = r.u8()?;
+    if index == 0 || index as usize >= bounds.palette_len {
+        return Err(Error::InvalidFile(format!(
+            "history: palette entry for missing slot {index}"
+        )));
+    }
+    let color = Rgb::new(r.u8()?, r.u8()?, r.u8()?);
+    let listed = r.bool()?;
+    Ok(SlotChange {
+        index,
+        slot: Slot { color, listed },
+    })
+}
+
+fn read_layer_op(r: &mut Reader, bounds: &Bounds) -> Result<LayerOp, Error> {
+    // Positions are range-checked later by replaying the whole chain (see
+    // `validate_layers_chain` in the parent module).
+    Ok(match r.u8()? {
+        INSERT => LayerOp::Insert {
+            index: r.len(usize::MAX)?,
+            layer: Box::new(read_layer_blob(r, bounds)?),
+        },
+        REMOVE => LayerOp::Remove {
+            index: r.len(usize::MAX)?,
+        },
+        MOVE => LayerOp::Move {
+            from: r.len(usize::MAX)?,
+            to: r.len(usize::MAX)?,
+        },
+        RENAME => LayerOp::Rename {
+            index: r.len(usize::MAX)?,
+            name: r.str()?,
+        },
+        tag => {
+            return Err(Error::InvalidFile(format!(
+                "history: unknown layer operation {tag}"
+            )));
+        }
+    })
+}
+
+fn read_tile_edit(r: &mut Reader, bounds: &Bounds) -> Result<TileEdit, Error> {
+    let count = r.len(bounds.tile_count)?;
+    let mut tiles = Vec::with_capacity(count);
+    let mut previous: Option<usize> = None;
+    for _ in 0..count {
+        let index = read_tile_index(r, bounds, previous)?;
+        previous = Some(index);
+        let slot = match r.u8()? {
+            0 => None,
+            1 => Some(read_tile(r, bounds)?),
+            _ => return Err(Error::InvalidFile("history: invalid tile marker".into())),
+        };
+        tiles.push((index, slot));
+    }
+    Ok(TileEdit { tiles })
+}
+
+/// A tile index: below the tile count, and above the previous one. The
+/// engine always writes them in increasing order, and requiring it rules
+/// out duplicates, which would corrupt undo.
+fn read_tile_index(
+    r: &mut Reader,
+    bounds: &Bounds,
+    previous: Option<usize>,
+) -> Result<usize, Error> {
+    let index = r.len(bounds.tile_count.saturating_sub(1))?;
+    if previous.is_some_and(|p| index <= p) {
+        return Err(Error::InvalidFile("history: tiles out of order".into()));
+    }
+    Ok(index)
+}
+
+/// 4096 palette indices, each checked against the palette size.
+fn read_tile(r: &mut Reader, bounds: &Bounds) -> Result<Box<Tile>, Error> {
+    let bytes = r.raw(TILE_AREA)?;
+    if bytes.iter().any(|&v| v as usize >= bounds.palette_len) {
+        return Err(Error::InvalidFile(
+            "history: pixel uses a missing palette slot".into(),
+        ));
+    }
+    let mut tile = Box::new([0u8; TILE_AREA]);
+    tile.copy_from_slice(bytes);
+    Ok(tile)
+}
+
+fn read_layer_blob(r: &mut Reader, bounds: &Bounds) -> Result<Layer, Error> {
+    let id = r.len(u32::MAX as usize)? as u32;
+    let name = r.str()?;
+    let visible = r.bool()?;
+    let mut raster = Raster::new(bounds.width, bounds.height);
+    let painted = r.len(bounds.tile_count)?;
+    let mut previous = None;
+    for _ in 0..painted {
+        let index = read_tile_index(r, bounds, previous)?;
+        previous = Some(index);
+        raster.set_tile(index, Some(read_tile(r, bounds)?));
+    }
+    raster.take_dirty();
+    let history = read_chain(r, |r| read_tile_edit(r, bounds))?;
+    Ok(Layer::restore(LayerId(id), name, visible, raster, history))
+}
