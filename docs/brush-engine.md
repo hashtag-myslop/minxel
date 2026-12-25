@@ -171,27 +171,42 @@ entry. That's a new format version (2). Version-1 files stay readable.
   `MinxelDocument`, with samples packed into one array per batch.
 - **Fill rule:** a pixel is painted when its center is inside the stamp
   polygon (nonzero winding). A stamp that covers no pixel center at all (a
-  two-point line tip, a tiny or very squashed brush, a sliver) is traced as
-  a one-pixel line along its outline instead, so it never vanishes and keeps
-  its angle. Rows are scanned with an active-edge list, and stamps are
-  skipped before any work when their bounding circle is off the canvas.
+  two-point line tip, a tiny or very squashed brush, a sliver) is drawn as
+  a one-pixel-wide line along its length instead, pulled in half a pixel at
+  each end, so it never vanishes and keeps its angle. A 1-px round brush
+  therefore paints exactly the pixel under each stamp: one-pixel lines, at
+  any sub-pixel offset (tested). Small circles get at least 8 segments, so
+  rotating a small round brush changes nothing. A point exactly on a pixel
+  edge belongs to the pixel left of / above it, matching the fill (which
+  counts a shape's left and top edges as inside). Rows are scanned with an
+  active-edge list, and stamps are skipped before any work when their
+  bounding circle is off the canvas.
 - **Input is quantized on arrival** (owner decision, 2026-12-25): positions
   to 1/16 px (clamped to ±65536), pressure to 1/4096 (clamped to 0..1),
   rotation to 1/65536 of a turn (wrapped to 0..360°), time to whole
   milliseconds. This happens before painting, so live drawing and a replay
-  of the recorded integers paint the same pixels. A batch holding NaN or
+  of the recorded integers paint the same pixels. Stamp centers along the
+  path are rounded to the same 1/16 px grid, so float noise in the curve math
+  can't flip a small stamp between rows on a path that runs exactly along a
+  pixel edge. A batch holding NaN or
   infinity is refused whole, before anything paints. Tuned for hard pixels;
   listed in `architecture.md` §1 under "if we ever leave hard pixels".
 - **Brush JSON** carries a `version` (default 1). A newer brush is refused
   with a "made by a newer minxel" message; unknown fields are errors, so a
-  typo can't silently fall back to a default. A stamp may reach at most
-  2048 px (size × biggest pressure → size × bigger squash), which bounds the
-  cost of any one stamp.
+  typo can't silently fall back to a default. The tip box may stretch to at
+  most 2048 px (size × biggest pressure → size × bigger squash). Tip points
+  can lie outside the box, so whole stamps can be a few times wider; stamps
+  are clipped to the canvas, which is what bounds their cost. An extreme
+  brush (huge, with very dense spacing) can cost ~5 ms per pixel of stroke on
+  a 4096² canvas. A floor on spacing could cap that if it ever matters.
 - **Determinism is tested:** `libm` is pinned to an exact version, JSON
   numbers parse exactly (`float_roundtrip`), and a golden-output test hashes
-  the pixels of several fixed strokes. Any change to brush pixels fails it,
-  forcing a deliberate `ENGINE_VERSION` decision. Native and WebAssembly
-  builds were checked to save byte-identical files for the same strokes.
+  the pixels of eleven fixed brushes painting one fixed stroke
+  (`crates/minxel-core/tests/golden-strokes.json`). Any change to brush
+  pixels fails it, forcing a deliberate `ENGINE_VERSION` decision. The same
+  fixture is checked natively (`cargo test`) and through the WebAssembly
+  build (`vitest`), so every CI run proves both builds paint identical
+  pixels.
 - **Curve detail:** rounded corners are flattened once per stroke so no
   polygon edge strays more than ¼ pixel from the true curve at the stroke's
   largest stamp size.

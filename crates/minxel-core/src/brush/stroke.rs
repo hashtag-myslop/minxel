@@ -25,12 +25,15 @@
 //! **Input is quantized on arrival** (see `Sample::quantized`), so what is
 //! painted live is exactly what a recorded stroke will replay.
 
-use super::fill::{Filler, SpanSink, hairline};
+use super::fill::{Filler, SpanSink, pixel_line};
 use super::geometry::{Affine, Vec2, flatten};
-use super::{Brush, Sample};
+use super::{Brush, Sample, snap_position};
 use crate::error::Error;
 
-/// Sub-steps along each curve segment are at most this long, in pixels.
+/// Sub-steps along each curve segment are about this long, in pixels. (The
+/// steps are even in the curve's parameter, not in distance, so where a
+/// curve bends sharply one can reach ~0.8 px. Stamp placement measures the
+/// real distance, so that only affects how closely the curve is followed.)
 const STEP_PX: f64 = 0.5;
 /// Stamps are never closer than this, in pixels: closer stamps on hard
 /// pixels would only repaint the same pixels.
@@ -87,7 +90,7 @@ impl Stroke {
             .after(Affine::rotation(brush.inner_rotation));
         // Curve detail for the tip: enough for the largest this stroke's
         // stamps can get.
-        let outline = flatten(&brush.tip, brush.max_extent());
+        let outline = flatten(&brush.tip, brush.max_px_per_unit());
         // Rotation keeps distances from the center; squash stretches them
         // by at most the bigger squash.
         let reach = outline.iter().map(|p| p.length()).fold(0.0, f64::max) * brush.max_squash();
@@ -192,9 +195,14 @@ impl Stroke {
                     1.0
                 };
                 let position = previous.add(point.sub(previous).scale(t));
+                // The stamp itself sits on the same 1/16-pixel grid as the
+                // samples. Curve math leaves float noise (~1e-15 px) even on
+                // a straight path; on a path exactly along a pixel boundary,
+                // that noise would flip a small stamp between two rows. (The
+                // walk carries on from the exact position.)
                 let stamp = Sample {
-                    x: position.x,
-                    y: position.y,
+                    x: snap_position(position.x),
+                    y: snap_position(position.y),
                     pressure,
                     rotation,
                     time: s1.time + (s2.time - s1.time) * u,
@@ -226,8 +234,8 @@ impl Stroke {
         self.stamp_centers.push(center);
 
         // Skip stamps entirely off the canvas, before transforming anything.
-        // (A one-pixel margin, because a hairline paints the pixel a point
-        // is in, not just pixels whose centers are covered.)
+        // (A one-pixel margin, because the thin-stamp line below paints the
+        // pixels points are in, not just pixels whose centers are covered.)
         let reach = self.reach * size;
         if center.x + reach < -1.0
             || center.y + reach < -1.0
@@ -250,12 +258,42 @@ impl Stroke {
             .fill(&self.stamp_points, 0..canvas.height, sink)?;
         if !covered {
             // Too thin to cover any pixel center (a line tip, a tiny or
-            // very squashed brush, or a sliver of a shape): trace its
-            // outline as a one-pixel line instead, so it never vanishes and
-            // keeps its shape and angle.
-            hairline(&self.stamp_points, true, sink)?;
+            // very squashed brush, or a sliver of a shape): draw it as a
+            // one-pixel-wide line along its length instead, so it never
+            // vanishes and keeps its angle.
+            let (from, to) = self.thin_stamp_line();
+            pixel_line(from, to, sink)?;
         }
         Ok(())
+    }
+
+    /// The line a too-thin stamp is drawn as: along its length (between
+    /// its two farthest-apart points), pulled in by half a pixel at each
+    /// end. The pull-in matches the pixel-center rule: a stamp about one
+    /// pixel long paints exactly one pixel (the one under its middle), and
+    /// a longer one about one pixel per pixel of length, not one extra.
+    fn thin_stamp_line(&self) -> (Vec2, Vec2) {
+        // Farthest-apart points, approximately: the point farthest from
+        // the first, then the point farthest from that. Exact for lines and
+        // thin symmetric shapes, which is all that gets here; and cheap.
+        let farthest_from = |from: Vec2| {
+            let mut best = from;
+            for &p in &self.stamp_points {
+                if p.sub(from).length() > best.sub(from).length() {
+                    best = p;
+                }
+            }
+            best
+        };
+        let a = farthest_from(self.stamp_points[0]);
+        let b = farthest_from(a);
+        let length = b.sub(a).length();
+        let middle = a.add(b).scale(0.5);
+        if length <= 1.0 {
+            return (middle, middle);
+        }
+        let inset = b.sub(a).scale(0.5 / length);
+        (a.add(inset), b.sub(inset))
     }
 }
 
@@ -467,7 +505,7 @@ mod tests {
             },
         ];
         let grid = paint(brush, &[sample(32.0, 32.0)], 1);
-        assert!((18..=22).contains(&count(&grid)), "{}", count(&grid));
+        assert!((19..=21).contains(&count(&grid)), "{}", count(&grid));
     }
 
     #[test]
@@ -495,9 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_tip_traces_its_outline() {
+    fn a_thin_tip_draws_a_one_pixel_line() {
         // A square tip squashed to 0.05 px tall covers no pixel centers;
-        // it is drawn as a line along its length instead of vanishing.
+        // it is drawn as a one-pixel line along its length instead of
+        // vanishing.
         let mut brush = round(20.0);
         brush.tip = vec![
             TipPoint {
@@ -523,7 +562,8 @@ mod tests {
         ];
         brush.squash_y = 0.0025;
         let grid = paint(brush, &[sample(32.0, 32.2)], 1);
-        assert!((19..=23).contains(&count(&grid)), "{}", count(&grid));
+        assert!((19..=21).contains(&count(&grid)), "{}", count(&grid));
+        assert!((0..64).all(|x| !grid[31 * 64 + x] && !grid[33 * 64 + x])); // one row
     }
 
     #[test]
@@ -559,87 +599,47 @@ mod tests {
         }
     }
 
-    /// FNV-1a: a tiny, stable hash, for the golden test below.
-    fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
-        bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-        })
-    }
-
-    /// **Golden output.** Fixed brushes and fixed samples must paint exactly
-    /// these pixels, forever, under `ENGINE_VERSION` 1. If this test fails,
-    /// a change altered brush pixels: either undo it, or (deliberately) bump
-    /// `ENGINE_VERSION` and update the hash, knowing that strokes recorded
-    /// under the old version must still replay under the old rules.
     #[test]
-    fn golden_output_is_unchanged() {
-        use crate::brush::ENGINE_VERSION;
-        let tp = |x: f64, y: f64, radius: f64| TipPoint { x, y, radius };
-        let star: Vec<TipPoint> = (0..10)
-            .map(|i| {
-                let a = (i as f64 * 36.0 - 90.0).to_radians();
-                let r = if i % 2 == 0 { 0.5 } else { 0.2 };
-                tp(r * libm::cos(a), r * libm::sin(a), 0.0)
-            })
-            .collect();
-        let mut brushes = vec![round(1.0), round(7.0), round(23.5)];
-        brushes.push(Brush {
-            tip: vec![
-                tp(-0.5, -0.5, 0.0),
-                tp(0.5, -0.5, 0.1),
-                tp(0.5, 0.5, 0.0),
-                tp(-0.5, 0.5, 0.3),
-            ],
-            inner_rotation: 30.0,
-            squash_y: 0.2,
-            ..round(16.0)
-        });
-        brushes.push(Brush {
-            tip: star,
-            spacing: 0.6,
-            ..round(19.0)
-        });
-        brushes.push(Brush {
-            tip: vec![tp(-0.5, 0.0, 0.0), tp(0.5, 0.0, 0.0)],
-            ..round(12.0)
-        });
-        brushes.push(Brush {
-            tip: vec![tp(-0.3, 0.0, 0.2), tp(0.4, 0.1, 0.05)],
-            spacing: 2.5,
-            pressure_size: PressureCurve {
-                at_zero: 0.2,
-                at_full: 1.0,
-                gamma: 0.7,
-            },
-            pressure_density: PressureCurve {
-                at_zero: 1.0,
-                at_full: 6.0,
-                gamma: 1.5,
-            },
-            ..round(9.0)
-        });
-        // One wavy path, with pressure and rotation changing along it, and
-        // positions that aren't on the 1/16 grid (they get quantized).
-        let samples: Vec<Sample> = (0..60)
-            .map(|i| {
-                let t = i as f64;
-                Sample {
-                    x: 8.0 + t * 0.81 + 0.013 * t * t,
-                    y: 32.0 + 18.0 * libm::sin(t * 0.21),
-                    pressure: 0.5 + 0.5 * libm::sin(t * 0.37),
-                    rotation: t * 7.3 - 40.0,
-                    time: t * 4.17,
-                }
-            })
-            .collect();
-        let mut hash_input = Vec::new();
-        for brush in brushes {
-            let grid = paint(brush, &samples, 7);
-            hash_input.extend(grid.iter().map(|&p| p as u8));
+    fn a_one_pixel_brush_draws_one_pixel_wide_lines() {
+        // At every 1/16-pixel offset: a horizontal stroke paints exactly
+        // one pixel per column, a vertical one exactly one per row.
+        for k in 0..16 {
+            let offset = 10.0 + k as f64 / 16.0;
+            let across = paint(round(1.0), &[sample(5.0, offset), sample(50.0, offset)], 1);
+            for x in 6..50 {
+                let rows = (0..64).filter(|&y| across[y * 64 + x]).count();
+                assert_eq!(rows, 1, "horizontal at y={offset}, column {x}");
+            }
+            let down = paint(round(1.0), &[sample(offset, 5.0), sample(offset, 50.0)], 1);
+            for y in 6..50 {
+                let columns = (0..64).filter(|&x| down[y * 64 + x]).count();
+                assert_eq!(columns, 1, "vertical at x={offset}, row {y}");
+            }
         }
-        assert_eq!(ENGINE_VERSION, 1, "update the golden hash with the version");
-        assert_eq!(fnv1a(hash_input), GOLDEN_HASH, "brush pixels changed");
+        // A diagonal: no thicker than a staircase of single pixels (at most
+        // dx + dy + 1 of them), at any sub-pixel offset.
+        for k in 0..16 {
+            let o = k as f64 / 16.0;
+            let grid = paint(
+                round(1.0),
+                &[sample(3.0 + o, 3.0), sample(30.0 + o, 20.0)],
+                1,
+            );
+            assert!(
+                count(&grid) <= 27 + 17 + 1,
+                "diagonal offset {o}: {}",
+                count(&grid)
+            );
+        }
+        // A tap anywhere paints exactly the pixel under it. (Pixel 20 owns
+        // x in (20, 21]: see `fill::pixel_line`.)
+        for i in 1..=16 {
+            for j in 1..=16 {
+                let (x, y) = (20.0 + i as f64 / 16.0, 30.0 + j as f64 / 16.0);
+                let grid = paint(round(1.0), &[sample(x, y)], 1);
+                assert_eq!(count(&grid), 1, "tap at ({x}, {y})");
+                assert!(grid[30 * 64 + 20]);
+            }
+        }
     }
-
-    const GOLDEN_HASH: u64 = 13_880_419_114_973_445_385;
 }

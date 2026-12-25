@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { tileSize } from "../wasm/minxel_wasm.js";
-import { loadCore, type MinxelCore, TILE_SIZE } from "./index";
+import { type Brush, loadCore, type MinxelCore, TILE_SIZE } from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
@@ -164,6 +164,51 @@ describe("MinxelDocument", () => {
     expect(alphaAt(30, 10)).toBe(0);
     expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
     doc.dispose();
+  });
+
+  it("paints the golden strokes exactly as the native build does", () => {
+    // The same fixture the Rust test crates/minxel-core/tests/golden_strokes.rs
+    // checks natively. Equal hashes prove the WebAssembly build paints
+    // bit-identical pixels (brush determinism, docs/brush-engine.md §7).
+    const golden = JSON.parse(
+      readFileSync(
+        new URL("../../../crates/minxel-core/tests/golden-strokes.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      width: number;
+      height: number;
+      batch: number;
+      hash: string;
+      brushes: Brush[];
+      samples: [number, number, number, number, number][];
+    };
+    const samples = golden.samples.map(([x, y, pressure, rotation, time]) => ({
+      x,
+      y,
+      pressure,
+      rotation,
+      time,
+    }));
+    // FNV-1a, 64-bit, in BigInt (a 64-bit product doesn't fit a JS number).
+    let hash = 0xcbf29ce484222325n;
+    for (const brush of golden.brushes) {
+      const doc = core.createDocument({
+        width: golden.width,
+        height: golden.height,
+        colors: [INK],
+      });
+      doc.beginStroke(brush, 1);
+      for (let i = 0; i < samples.length; i += golden.batch) {
+        doc.addSamples(samples.slice(i, i + golden.batch));
+      }
+      doc.endStroke();
+      for (const byte of doc.compositeRgba()) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      }
+      doc.dispose();
+    }
+    expect(hash.toString(16).padStart(16, "0")).toBe(golden.hash);
   });
 
   it("throws engine errors as exceptions", () => {

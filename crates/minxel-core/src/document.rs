@@ -362,15 +362,28 @@ impl Document {
     }
 
     /// Set one pixel to palette index `color` (0 erases).
+    ///
+    /// Not during a brush stroke: a stroke's pixels must come only from its
+    /// samples, so that a recorded stroke replays to exactly the same edit.
     pub fn set_pixel(&mut self, x: i32, y: i32, color: u8) -> Result<(), Error> {
+        self.check_no_stroke()?;
         self.check_pixel_color(color)?;
         self.active_mut().set_pixel(x, y, color)
     }
 
-    /// Draw a one-pixel line, both endpoints included.
+    /// Draw a one-pixel line, both endpoints included. Not during a brush
+    /// stroke (see `set_pixel`).
     pub fn draw_line(&mut self, from: (i32, i32), to: (i32, i32), color: u8) -> Result<(), Error> {
+        self.check_no_stroke()?;
         self.check_pixel_color(color)?;
         self.active_mut().draw_line(from, to, color)
+    }
+
+    fn check_no_stroke(&self) -> Result<(), Error> {
+        match self.stroke {
+            Some(_) => Err(Error::StrokeInProgress),
+            None => Ok(()),
+        }
     }
 
     /// Finish the edit, recording it in the active layer's history.
@@ -385,9 +398,7 @@ impl Document {
     /// During a brush stroke, use `end_stroke` instead: ending the edit here
     /// would drop the stroke's unpainted last segment, so it's an error.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
-        if self.stroke.is_some() {
-            return Err(Error::StrokeInProgress);
-        }
+        self.check_no_stroke()?;
         let changed = self.active_mut().end_edit()?;
         let before = self.chain_before_edit.take();
         if changed {
@@ -404,6 +415,9 @@ impl Document {
     /// cancelled edit leaves no trace at all. (Otherwise, e.g., a cancelled
     /// finger stroke followed by undo would undo a stroke instead of the
     /// palette edit the user had just made.)
+    ///
+    /// During a brush stroke, this abandons the stroke too (the same as
+    /// `cancel_stroke`).
     pub fn cancel_edit(&mut self) -> Result<(), Error> {
         self.stroke = None;
         self.active_mut().cancel_edit()?;
@@ -453,11 +467,17 @@ impl Document {
     pub fn end_stroke(&mut self) -> Result<bool, Error> {
         let canvas = self.canvas();
         let index = self.active_index();
-        let mut stroke = self.stroke.take().ok_or(Error::NoStrokeInProgress)?;
+        let stroke = self
+            .stroke
+            .as_deref_mut()
+            .ok_or(Error::NoStrokeInProgress)?;
         let layer = &mut self.layers[index];
         let color = stroke.color;
         let mut sink = |y: i32, x0: i32, x1: i32| layer.fill_span(y, x0, x1, color);
         stroke.finish(canvas, &mut sink)?;
+        // Only once the stroke is fully painted: drop it and end its edit.
+        // (Had painting failed, the stroke would still be there to cancel.)
+        self.stroke = None;
         self.end_edit()
     }
 
@@ -1208,6 +1228,8 @@ mod tests {
         );
         assert_eq!(d.to_bytes(), Err(Error::EditInProgress)); // no saving mid-stroke
         assert_eq!(d.end_edit(), Err(Error::StrokeInProgress)); // use end_stroke
+        assert_eq!(d.set_pixel(1, 1, 1), Err(Error::StrokeInProgress));
+        assert_eq!(d.draw_line((0, 0), (5, 5), 1), Err(Error::StrokeInProgress));
         // A stroke entirely off the canvas paints nothing and records nothing.
         d.add_samples(&[pen(-500.0, -500.0)]).unwrap();
         assert!(!d.end_stroke().unwrap());

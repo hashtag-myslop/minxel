@@ -130,11 +130,14 @@ impl Affine {
 /// Largest distance, in pixels, a curve's polygon may stray from the true
 /// curve. A quarter pixel is invisible with hard pixels.
 const CURVE_TOLERANCE_PX: f64 = 0.25;
-/// Limits on segments per arc (full circle = 2π radians of arc). The
-/// maximum is enough to hold the tolerance on a full circle of radius
-/// `MAX_STAMP_EXTENT` (about 200 segments); the limit only guards against
-/// runaway numbers.
-const MIN_ARC_SEGMENTS: usize = 2;
+/// Longest angle one segment may span, whatever the tolerance allows: 45°,
+/// so even a tiny circle is at least an octagon. (With the tolerance alone,
+/// a 1-pixel circle would be a triangle, whose footprint would change as
+/// the brush rotates.)
+const MAX_SEGMENT_ANGLE: f64 = std::f64::consts::FRAC_PI_4;
+/// Most segments per arc. Enough to hold the tolerance on a full circle of
+/// radius 1 tip unit at `MAX_TIP_BOX_PX` (about 200 segments); the limit
+/// only guards against runaway numbers.
 const MAX_ARC_SEGMENTS: usize = 256;
 
 /// Turn tip points (with corner radii) into a polygon, in tip units.
@@ -192,14 +195,16 @@ fn merge_repeats(points: &[TipPoint]) -> Vec<TipPoint> {
 /// How many straight segments an arc of `sweep` radians and radius
 /// `radius_px` needs to stay within `CURVE_TOLERANCE_PX` of the true curve.
 fn arc_segments(sweep: f64, radius_px: f64) -> usize {
-    if radius_px <= CURVE_TOLERANCE_PX {
-        return MIN_ARC_SEGMENTS;
-    }
     // A chord spanning angle θ deviates from its arc by r·(1 − cos(θ/2)).
-    // Solve for the largest θ within tolerance.
-    let step = 2.0 * libm::acos(1.0 - CURVE_TOLERANCE_PX / radius_px);
-    let n = libm::ceil(sweep.abs() / step) as usize;
-    n.clamp(MIN_ARC_SEGMENTS, MAX_ARC_SEGMENTS)
+    // Solve for the largest θ within tolerance. (Arcs smaller than the
+    // tolerance could be a single chord; the angle limit still applies.)
+    let step = if radius_px > CURVE_TOLERANCE_PX {
+        2.0 * libm::acos(1.0 - CURVE_TOLERANCE_PX / radius_px)
+    } else {
+        MAX_SEGMENT_ANGLE
+    };
+    let n = libm::ceil(sweep.abs() / step.min(MAX_SEGMENT_ANGLE)) as usize;
+    n.clamp(1, MAX_ARC_SEGMENTS)
 }
 
 /// Points along an arc around `center` from `start` (an absolute angle)
@@ -337,7 +342,7 @@ mod tests {
     fn a_circle_has_enough_segments_for_its_size() {
         let small = flatten(&[tp(0.0, 0.0, 0.5)], 4.0).len();
         let big = flatten(&[tp(0.0, 0.0, 0.5)], 400.0).len();
-        assert!(small >= MIN_ARC_SEGMENTS && big > small, "{small} {big}");
+        assert!(small >= 8 && big > small, "{small} {big}"); // at least an octagon
         // Every point lies on the circle.
         for p in flatten(&[tp(0.0, 0.0, 0.5)], 100.0) {
             assert!(close(p.length(), 0.5));
@@ -441,9 +446,9 @@ mod tests {
 
     #[test]
     fn the_biggest_circle_still_meets_the_tolerance() {
-        // Radius 1 (the largest a tip point allows) at the largest stamp
-        // extent: the segment cap must not be what limits the detail.
-        let radius_px = crate::brush::MAX_STAMP_EXTENT;
+        // Radius 1 (the largest a tip point allows) at the largest tip box:
+        // the segment cap must not be what limits the detail.
+        let radius_px = crate::brush::MAX_TIP_BOX_PX;
         let n = flatten(&[tp(0.0, 0.0, 1.0)], radius_px).len();
         assert!(n < MAX_ARC_SEGMENTS, "{n}");
     }

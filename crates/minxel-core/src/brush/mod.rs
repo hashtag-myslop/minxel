@@ -38,11 +38,16 @@ pub const BRUSH_FORMAT_VERSION: u32 = 1;
 pub const MAX_TIP_POINTS: usize = 256;
 /// Largest brush size, in document pixels.
 pub const MAX_BRUSH_SIZE: f64 = 1024.0;
-/// Largest a stamp may get, in pixels: size × the biggest pressure → size
-/// multiplier × the bigger squash. Keeps the cost of one stamp bounded (and
-/// keeps curve detail within `geometry`'s segment limits), whatever
-/// combination of settings a brush file holds.
-pub const MAX_STAMP_EXTENT: f64 = 2048.0;
+/// Widest the tip box (−0.5..0.5, i.e. one tip unit) may get, in pixels:
+/// size × the biggest pressure → size multiplier × the bigger squash.
+///
+/// This is not the widest a *stamp* can get: tip points may lie outside
+/// the box (up to ±1, plus corner radii), so a stamp can reach a few times
+/// this across. Its job is to keep curve detail within `geometry`'s segment
+/// limits and numbers sane. What bounds the cost of a stamp is the canvas:
+/// stamps are clipped to it. (An extreme brush, huge with very dense
+/// spacing, can still cost ~5 ms per pixel of stroke on a 4096² canvas.)
+pub const MAX_TIP_BOX_PX: f64 = 2048.0;
 
 // ----- sample quantization ----------------------------------------------
 //
@@ -179,6 +184,12 @@ pub struct Sample {
     pub time: f64,
 }
 
+/// Round a position to the 1/16-pixel grid. Used for samples, and for stamp
+/// centers along the path (see `stroke`).
+pub(crate) fn snap_position(v: f64) -> f64 {
+    libm::round(v * POSITION_STEPS_PER_PX) / POSITION_STEPS_PER_PX
+}
+
 impl Sample {
     /// Every value is a real number (no NaN or infinity). Anything else is
     /// refused rather than guessed at.
@@ -195,10 +206,8 @@ impl Sample {
     /// Every operation here is exact or correctly rounded IEEE arithmetic,
     /// so the result is identical on every platform.
     pub fn quantized(self) -> Sample {
-        let position = |v: f64| {
-            let v = v.clamp(-MAX_SAMPLE_COORDINATE, MAX_SAMPLE_COORDINATE);
-            libm::round(v * POSITION_STEPS_PER_PX) / POSITION_STEPS_PER_PX
-        };
+        let position =
+            |v: f64| snap_position(v.clamp(-MAX_SAMPLE_COORDINATE, MAX_SAMPLE_COORDINATE));
         let pressure = libm::round(self.pressure.clamp(0.0, 1.0) * PRESSURE_STEPS) / PRESSURE_STEPS;
         // Wrap into 0..360 first (`fmod` is exact), then round to a step.
         // A value that rounds up to a full turn wraps back to 0.
@@ -253,7 +262,7 @@ impl Brush {
 
     /// The most pixels one tip unit covers in any stamp of this brush: base
     /// size, at whichever pressure makes it biggest, with the cage's stretch.
-    pub(crate) fn max_extent(&self) -> f64 {
+    pub(crate) fn max_px_per_unit(&self) -> f64 {
         let pressure_max = self.pressure_size.at_zero.max(self.pressure_size.at_full);
         self.size * pressure_max * self.max_squash()
     }
@@ -294,8 +303,8 @@ impl Brush {
                 return bad("pressure curves need values from 0 to 10 and gamma from 0.1 to 10");
             }
         }
-        if self.max_extent() > MAX_STAMP_EXTENT {
-            return bad("too big: size × pressure → size × squash must stay within 2048 pixels");
+        if self.max_px_per_unit() > MAX_TIP_BOX_PX {
+            return bad("too big: size × pressure → size × squash must stay within 2048");
         }
         Ok(())
     }

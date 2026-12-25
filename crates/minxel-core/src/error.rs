@@ -51,8 +51,9 @@ pub enum Error {
     InvalidSample,
     /// Stroke input arrived with no stroke in progress.
     NoStrokeInProgress,
-    /// `end_edit` was called while a brush stroke is in progress: use
-    /// `end_stroke`, which paints the rest of the stroke first.
+    /// `end_edit`, `set_pixel` or `draw_line` was called while a brush
+    /// stroke is in progress. End it with `end_stroke`, which paints the
+    /// rest of the stroke first; a stroke's pixels come only from its samples.
     StrokeInProgress,
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.

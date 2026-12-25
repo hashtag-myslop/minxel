@@ -8,6 +8,8 @@
 //!
 //! **Which pixels count.** A pixel is painted when its *center* is inside the
 //! shape: one exact rule, so the same polygon always paints the same pixels.
+//! (Shapes too thin to cover any center are the caller's to handle; see
+//! `pixel_line`.)
 //!
 //! **Inside, for self-crossing outlines: the nonzero rule.** Walking along a
 //! row, each edge crossing adds +1 or −1 depending on the edge's direction;
@@ -148,33 +150,20 @@ impl Filler {
     }
 }
 
-/// Draw a one-pixel line through `points` in order, and back to the first
-/// if `closed` (for stamps too thin to fill, such as a two-point line).
-/// Uses Bresenham's algorithm on the pixels containing the points: integer
-/// steps only.
-pub(crate) fn hairline(points: &[Vec2], closed: bool, sink: &mut SpanSink) -> Result<(), Error> {
-    let pixel = |p: Vec2| (libm::floor(p.x) as i32, libm::floor(p.y) as i32);
-    match points {
-        [] => Ok(()),
-        [p] => {
-            let (x, y) = pixel(*p);
-            sink(y, x, x + 1)
-        }
-        _ => {
-            for pair in points.windows(2) {
-                let (x0, y0) = pixel(pair[0]);
-                let (x1, y1) = pixel(pair[1]);
-                bresenham(x0, y0, x1, y1, sink)?;
-            }
-            // Two points are already a closed line; more need closing.
-            if closed && points.len() > 2 {
-                let (x0, y0) = pixel(points[points.len() - 1]);
-                let (x1, y1) = pixel(points[0]);
-                bresenham(x0, y0, x1, y1, sink)?;
-            }
-            Ok(())
-        }
-    }
+/// Draw a one-pixel-wide line from `from` to `to` (pixel coordinates):
+/// Bresenham's algorithm between the pixels the two ends belong to, integer
+/// steps only. Equal ends paint one pixel.
+///
+/// **Which pixel a point belongs to** follows the fill rule, which counts a
+/// shape's left and top edges as inside: a point exactly on a pixel edge
+/// belongs to the pixel left of (or above) it. So pixel `i` owns
+/// `(i, i + 1]`, and a tiny round stamp centered on a pixel edge paints the
+/// same pixel whether it's just big enough to be filled or drawn this way.
+pub(crate) fn pixel_line(from: Vec2, to: Vec2, sink: &mut SpanSink) -> Result<(), Error> {
+    let owner = |v: f64| libm::ceil(v) as i32 - 1;
+    let pixel = |p: Vec2| (owner(p.x), owner(p.y));
+    let ((x0, y0), (x1, y1)) = (pixel(from), pixel(to));
+    bresenham(x0, y0, x1, y1, sink)
 }
 
 fn bresenham(x0: i32, y0: i32, x1: i32, y1: i32, sink: &mut SpanSink) -> Result<(), Error> {
@@ -302,13 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn hairlines_connect_their_points() {
+    fn pixel_lines_connect_their_ends() {
         let mut pixels = Vec::new();
         let mut sink = |y: i32, x0: i32, x1: i32| {
             pixels.extend((x0..x1).map(|x| (x, y)));
             Ok(())
         };
-        hairline(&[v(0.5, 0.5), v(3.5, 3.5)], false, &mut sink).unwrap();
+        pixel_line(v(0.5, 0.5), v(3.5, 3.5), &mut sink).unwrap();
         assert_eq!(pixels, vec![(0, 0), (1, 1), (2, 2), (3, 3)]);
     }
 }
