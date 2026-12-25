@@ -733,8 +733,10 @@ impl Document {
     /// Flatten all visible layers into straight RGBA bytes (4 per pixel, rows
     /// top to bottom). Transparent where no layer has a pixel.
     ///
-    /// CPU compositing, for export, thumbnails and headless use. On-screen
-    /// display will use the GPU, which does the same palette lookup per frame.
+    /// CPU compositing, for thumbnails, tests and headless hosts. (PNG export
+    /// flattens to indices instead, through `for_each_visible_pixel`.) The
+    /// screen is drawn by the GPU renderer, which does the same palette
+    /// lookup per frame.
     pub fn composite_rgba(&self) -> Vec<u8> {
         let (w, h) = (self.width as usize, self.height as usize);
         let mut out = vec![0u8; w * h * 4];

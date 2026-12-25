@@ -260,9 +260,25 @@ fn png_export_is_the_visible_picture_as_an_indexed_image() {
 
 #[test]
 fn png_export_matches_the_screen_composite_across_tiles() {
-    // Several tiles with partial edge tiles, a hidden layer, unlisted colors:
-    // the PNG's pixels, looked up in its palette, are the RGBA composite.
-    let d = messy_document();
+    // The messy document with every layer shown (its bottom layer, holding
+    // the diagonals and an unlisted color, is hidden by default), plus a
+    // stroke on the middle layer crossing both diagonals, so layers overlap.
+    // The diagonals cross every tile, including the clipped right and
+    // bottom edge tiles. Then one layer is hidden again, to check hidden
+    // layers stay out. Each time: the PNG's pixels, looked up in its
+    // palette, are exactly the RGBA composite.
+    let mut d = messy_document();
+    let ids: Vec<LayerId> = d.layers().iter().map(|l| l.id()).collect();
+    for &id in &ids {
+        d.set_layer_visible(id, true).unwrap();
+    }
+    stroke(&mut d, (0, 40), (149, 40), 3); // gold, on the active (middle) layer
+    check_png_matches_composite(&d);
+    d.set_layer_visible(ids[0], false).unwrap();
+    check_png_matches_composite(&d);
+}
+
+fn check_png_matches_composite(d: &Document) {
     let (w, h, plte, _, indices) = decode_indexed(&d.export_png(1).unwrap());
     assert_eq!((w, h), (d.width(), d.height()));
     let rgba = d.composite_rgba();
@@ -273,6 +289,7 @@ fn png_export_matches_the_screen_composite_across_tiles() {
         } else {
             let p = index as usize * 3;
             assert_eq!(&plte[p..p + 3], &expected[..3], "pixel {i}");
+            assert_eq!(expected[3], 255, "pixel {i} should be opaque");
         }
     }
 }

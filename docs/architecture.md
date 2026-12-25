@@ -163,9 +163,10 @@ From the review of the core model (2026-12-24):
   tile snapshot map on every pixel, too slow for brush stamps. Brushes write
   whole row spans through `Layer::fill_span` instead, which snapshots each
   tile once per span.
-- **Compositing:** `composite_rgba` builds the whole image at once. Export and
-  thumbnails at large sizes should composite by region instead (see
-  `MAX_DIMENSION`).
+- **Compositing:** whole images are built at once: `composite_rgba` holds
+  4 bytes per pixel (256 MiB at 8192²), PNG export one byte per pixel
+  (64 MiB). Export and thumbnails at large sizes could flatten by region
+  instead, holding only a band of rows (see `MAX_DIMENSION`).
 
 ## 3. Tech stack
 
@@ -352,19 +353,15 @@ history.bin           // every history chain, binary; deleted layers live inside
 - **Cost:** the PNG, JSON and DEFLATE libraries grew the engine's
   WebAssembly from ~25 KB to ~220 KB gzipped.
 - **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
-  browsers) is planned with the document library, which needs previews. Every autosave re-encodes the
-  whole document and history on the main thread (reviewers measured ~60 ms
-  for 33 MiB of history, ~600 ms for 300 MiB). For multi-hour sessions,
-  measure first; the likely fix is incremental storage (saving only changed
-  chains or tiles), since a Web Worker alone wouldn't reduce memory use.
-
-Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
-readable exports"). Other formats (lossless WebP, GIF) can come later.
-
-## 5. Embedding contract
-
-**Proposed:** the host owns storage and sync, and minxel owns editing.
-
+  browsers) is planned with the document library, which needs previews.
+  Every autosave re-encodes the whole document and history on the main thread
+  (reviewers measured ~60 ms for 33 MiB of history, ~600 ms for 300 MiB). For
+  multi-hour sessions, measure first; the likely fix is incremental storage
+  (saving only changed chains or tiles), since a Web Worker alone wouldn't
+  reduce memory use. Export: a flattened **8-bit indexed PNG** by default (see
+  §6, "Long-term readable exports"). Other formats (lossless WebP, GIF) can
+  come later. ## 5. Embedding contract **Proposed:** the host owns storage and
+  sync, and minxel owns editing.
 - The host passes minxel a document (bytes or a parsed object).
 - minxel emits change events and can serialize on request.
 - minxel never does network or filesystem I/O itself. That keeps it usable in

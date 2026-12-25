@@ -148,7 +148,12 @@ async function main() {
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
   $("new-doc").onclick = async () => {
-    if (!confirm("Start a new document? The current one will be discarded.")) return;
+    // With autosave off, the stored autosave couldn't be read at startup and
+    // was left alone; starting over deletes it, so say so.
+    const discards = autosaveOff
+      ? "The current one will be discarded, and the unreadable autosave deleted."
+      : "The current one will be discarded.";
+    if (!confirm(`Start a new document? ${discards}`)) return;
     discarding = true; // no autosave may resurrect it on the way out
     try {
       await clearSession();
