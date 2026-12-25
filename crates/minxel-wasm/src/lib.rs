@@ -124,9 +124,17 @@ impl WasmDocument {
     /// Open a document from `.minxel` bytes (a `Uint8Array`). Throws with a
     /// readable reason if the file is damaged, not a minxel file, or from a
     /// newer version.
+    ///
+    /// `max_bytes` limits how much memory opening may use (default 1 GiB).
+    /// Past it, the file is refused with an error instead of exhausting
+    /// memory, which in WebAssembly would crash the engine.
     #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<WasmDocument, JsError> {
-        let inner = Document::from_bytes(bytes).map_err(js)?;
+    pub fn from_bytes(bytes: &[u8], max_bytes: Option<f64>) -> Result<WasmDocument, JsError> {
+        let inner = match max_bytes {
+            Some(limit) => Document::from_bytes_with_budget(bytes, int(limit, "memory limit")?),
+            None => Document::from_bytes(bytes),
+        }
+        .map_err(js)?;
         Ok(Self { inner })
     }
 

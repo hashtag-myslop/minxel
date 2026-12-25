@@ -280,7 +280,23 @@ fn rejects_inconsistent_manifests() {
             Box::new(|m| m["palette"][0]["color"] = "red".into()),
         ),
         ("nextLayerId", Box::new(|m| m["nextLayerId"] = 1.into())),
-        ("missing", Box::new(|m| m["layers"][0]["id"] = 77.into())), // its PNG is absent
+        // A valid-looking id whose PNG is absent.
+        (
+            "missing",
+            Box::new(|m| {
+                m["layers"][1]["id"] = 77.into();
+                m["nextLayerId"] = 100.into();
+            }),
+        ),
+        ("positive", Box::new(|m| m["layers"][1]["id"] = 0.into())),
+        (
+            "duplicate layer id",
+            Box::new(|m| m["layers"][1]["id"] = m["layers"][0]["id"].clone()),
+        ),
+        (
+            "invalid color",
+            Box::new(|m| m["palette"][0]["color"] = "#+fffff".into()),
+        ),
     ];
     for (expected, edit) in cases {
         let bad = with_manifest(&good, edit);
@@ -297,6 +313,84 @@ fn rejects_impossible_layer_history() {
     d.layers_history = History::from_stacks(vec![LayerOp::Remove { index: 99 }], vec![]);
     let why = load_error(&d.to_bytes().unwrap());
     assert!(why.contains("layers undo history"), "{why}");
+}
+
+#[test]
+fn manifest_problems_are_caught_before_decoding_pixels() {
+    // One 8192² layer listed many times under the same id: must be refused
+    // from the manifest alone, without decoding that layer even once. With a
+    // budget too small for a single layer, any decoding would fail with
+    // "too large" instead of "duplicate".
+    let d = Document::new(8192, 8192, &[INK]).unwrap();
+    let bad = with_manifest(&d.to_bytes().unwrap(), |m| {
+        let layer = m["layers"][0].clone();
+        m["layers"] = serde_json::Value::Array(vec![layer; 50]);
+    });
+    match Document::from_bytes_with_budget(&bad, 1 << 20) {
+        Err(Error::InvalidFile(why)) => assert!(why.contains("duplicate"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn oversized_documents_are_refused_not_crashed() {
+    let bytes = messy_document().to_bytes().unwrap();
+    // The same file opens with the default budget...
+    assert!(Document::from_bytes(&bytes).is_ok());
+    // ...but not with a tiny one: a clean error, no matter how it's exceeded.
+    for budget in [0, 100, 10_000, 100_000] {
+        let why = match Document::from_bytes_with_budget(&bytes, budget) {
+            Err(Error::InvalidFile(why)) => why,
+            other => panic!("budget {budget}: {other:?}"),
+        };
+        assert!(why.contains("too large to open safely"), "{why}");
+    }
+}
+
+#[test]
+fn forged_counts_cannot_force_huge_allocations() {
+    // A history claiming millions of layers-chain entries: the count is
+    // plausible for the bytes that follow, but every entry is garbage. It
+    // must fail fast without reserving room for all of them up front.
+    let good = messy_document().to_bytes().unwrap();
+    let forged = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0]; // empty palette chain
+        h.extend([0x80, 0xad, 0xe2, 0x04]); // varint 10,000,000: layers undo count
+        h.extend(std::iter::repeat_n(0xff, 10_000_000)); // 0xff isn't a valid tag
+        Some(h)
+    });
+    assert!(Document::from_bytes(&forged).is_err());
+}
+
+#[test]
+fn tile_padding_past_the_canvas_is_zeroed() {
+    // 100 wide: the right-hand tile only has 36 real columns.
+    let mut d = Document::new(100, 64, &[INK]).unwrap();
+    let layer = d.layers.remove(0);
+    let full = Some(Box::new([1u8; TILE_AREA])); // padding included
+    let history = History::from_stacks(
+        vec![TileEdit {
+            tiles: vec![(1, full)],
+        }],
+        vec![],
+    );
+    d.layers.push(Layer::restore(
+        layer.id(),
+        "x".into(),
+        true,
+        Raster::new(100, 64),
+        history,
+    ));
+    let mut loaded = round_trip(&d);
+    loaded.active_chain = Chain::Layer(layer.id());
+    loaded.undo().unwrap(); // swap the history tile into the layer
+    let raster = loaded.layers()[0].raster();
+    let tile = raster.tile(1).unwrap();
+    assert_eq!(tile[35], 1); // column 99: on the canvas
+    assert_eq!(tile[36], 0); // column 100: padding, zeroed
 }
 
 #[test]

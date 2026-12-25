@@ -84,7 +84,10 @@ export async function clearSession(): Promise<void> {
  * data is still there to recover once the bug is fixed.
  */
 export async function setAsideSession(session: Session): Promise<string> {
-  const key = `unreadable-${new Date(session.savedAt).toISOString()}`;
+  // A broken record might lack a valid date, and toISOString() throws on an
+  // invalid one, so fall back to the current time.
+  const when = new Date(Number.isFinite(session.savedAt) ? session.savedAt : Date.now());
+  const key = `unreadable-${when.toISOString()}`;
   await run("readwrite", (store) => store.put(session, key));
   await clearSession();
   return key;

@@ -35,9 +35,11 @@ export interface MinxelCore {
   /**
    * Open a document from `.minxel` bytes (e.g. from `doc.save()`), history
    * included. Throws a readable error if the bytes are damaged, not a minxel
-   * file, or from a newer version of minxel.
+   * file, from a newer version of minxel, or would need more than
+   * `maxMemory` bytes to open (default 1 GiB; past that, refusing beats
+   * crashing).
    */
-  openDocument(bytes: Uint8Array): MinxelDocument;
+  openDocument(bytes: Uint8Array, options?: { maxMemory?: number }): MinxelDocument;
 }
 
 /**
@@ -60,7 +62,8 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
       version: coreVersion(),
       createDocument: ({ width, height, colors = [] }) =>
         new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors)), memory),
-      openDocument: (bytes) => new MinxelDocument(WasmDocument.fromBytes(bytes), memory),
+      openDocument: (bytes, options) =>
+        new MinxelDocument(WasmDocument.fromBytes(bytes, options?.maxMemory), memory),
     }),
   );
   return loading;

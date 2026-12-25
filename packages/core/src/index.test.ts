@@ -146,6 +146,8 @@ describe("MinxelDocument", () => {
 
   it("explains why a file can't be opened", () => {
     expect(() => core.openDocument(new Uint8Array([1, 2, 3]))).toThrow("not a .minxel file");
+    const bytes = newDoc().save();
+    expect(() => core.openDocument(bytes, { maxMemory: 100 })).toThrow("too large to open safely");
   });
 
   it("throws engine errors as exceptions", () => {

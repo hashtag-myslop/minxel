@@ -54,12 +54,23 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 async function main() {
   const core = await loadCore();
   requestPersistence();
-  const { doc, restored, problem } = await openSession(core);
+  const { doc, restored, problem, autosaveOff } = await openSession(core);
   const canvas = $<HTMLCanvasElement>("canvas");
   const renderer = new Renderer(canvas, doc);
-  if (restored) renderer.viewport.setState(restored.view);
-  else renderer.fitToView(true);
-  if (problem) $("error").textContent = problem;
+  if (restored) {
+    renderer.viewport.setState(restored.view);
+    // The window may have changed size or orientation since the save. If
+    // the document's center would now be off-screen, fit it instead.
+    const c = renderer.viewport.toScreen({ x: doc.width / 2, y: doc.height / 2 });
+    if (c.x < 0 || c.y < 0 || c.x > canvas.clientWidth || c.y > canvas.clientHeight) {
+      renderer.fitToView(true);
+    }
+  } else {
+    renderer.fitToView(true);
+  }
+  // Startup and autosave problems go in #notice, which (unlike #error)
+  // isn't cleared by the next successful action.
+  if (problem) $("notice").textContent = problem;
 
   const picker = $<HTMLInputElement>("picker");
 
@@ -86,8 +97,13 @@ async function main() {
   $("new-doc").onclick = async () => {
     if (!confirm("Start a new document? The current one will be discarded.")) return;
     discarding = true; // no autosave may resurrect it on the way out
-    await clearSession();
-    location.reload();
+    try {
+      await clearSession();
+      location.reload();
+    } catch (error) {
+      discarding = false; // still on the old document: keep saving it
+      $("notice").textContent = `couldn't start a new document: ${message(error)}`;
+    }
   };
   $("toggle-panel").onclick = (e) => {
     const hidden = $("panel").classList.toggle("hidden");
@@ -452,16 +468,24 @@ async function main() {
 
   let seenRevision = doc.revision;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  let discarding = false;
+  // Never write while discarding the document, or if the saved session
+  // couldn't even be read (it might still be there; overwriting it with this
+  // blank document could destroy it).
+  let discarding = autosaveOff;
+  // The last saved bytes and the revision they captured. Hiding the page
+  // saves the view and color even when the document hasn't changed, and can
+  // reuse these instead of re-encoding the whole document.
+  let lastSaved: { revision: number; bytes: Uint8Array } | undefined;
 
   function saveNow() {
     clearTimeout(saveTimer);
     if (discarding || doc.isEditing) return; // a stroke's end triggers a save anyway
     let bytes: Uint8Array;
     try {
-      bytes = doc.save();
+      bytes = lastSaved?.revision === doc.revision ? lastSaved.bytes : doc.save();
+      lastSaved = { revision: doc.revision, bytes };
     } catch (error) {
-      $("error").textContent = `autosave failed: ${message(error)}`;
+      $("notice").textContent = `autosave failed: ${message(error)}`;
       return;
     }
     const session: Session = {
@@ -476,7 +500,7 @@ async function main() {
         $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
       },
       (error: unknown) => {
-        $("error").textContent = `autosave failed: ${message(error)}`;
+        $("notice").textContent = `autosave failed: ${message(error)}`;
       },
     );
   }
@@ -506,18 +530,42 @@ async function openSession(core: MinxelCore): Promise<{
   doc: MinxelDocument;
   restored?: Session;
   problem?: string;
+  /** True if autosave must stay off: the saved session couldn't be read. */
+  autosaveOff: boolean;
 }> {
-  const saved = await loadSession().catch(() => undefined);
-  if (saved) {
+  const fresh = () => core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+  let saved: Session | undefined;
+  try {
+    saved = await loadSession();
+  } catch (error) {
+    // The storage itself failed. A saved session may well still be there, so
+    // start blank but don't autosave over it.
+    return {
+      doc: fresh(),
+      problem: `couldn't read the autosave (${message(error)}); autosave is off for this visit`,
+      autosaveOff: true,
+    };
+  }
+  if (!saved) return { doc: fresh(), autosaveOff: false };
+  try {
+    return { doc: core.openDocument(saved.bytes), restored: saved, autosaveOff: false };
+  } catch (error) {
+    // The engine refused the file. Keep it under another key, then start fresh.
     try {
-      return { doc: core.openDocument(saved.bytes), restored: saved };
-    } catch (error) {
       const key = await setAsideSession(saved);
-      const doc = core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
-      return { doc, problem: `couldn't restore autosave (${message(error)}); kept it as "${key}"` };
+      return {
+        doc: fresh(),
+        problem: `couldn't restore autosave (${message(error)}); kept it as "${key}"`,
+        autosaveOff: false,
+      };
+    } catch (setAsideError) {
+      return {
+        doc: fresh(),
+        problem: `couldn't restore or set aside the autosave (${message(setAsideError)}); autosave is off`,
+        autosaveOff: true,
+      };
     }
   }
-  return { doc: core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE }) };
 }
 
 function message(error: unknown): string {

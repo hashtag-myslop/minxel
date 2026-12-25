@@ -127,7 +127,43 @@ pub struct Document {
     pub(crate) layers_version: u32,
 }
 
+/// Everything a saved document consists of: what the `format` module reads
+/// from a file and hands to `Document::from_parts`. Change-tracking counters
+/// aren't part of it; a rebuilt document starts them fresh.
+pub(crate) struct Parts {
+    pub width: u32,
+    pub height: u32,
+    pub palette: Palette,
+    pub palette_history: History<SlotChange>,
+    pub layers: Vec<Layer>,
+    pub layers_history: History<LayerOp>,
+    pub active_layer: LayerId,
+    pub active_chain: Chain,
+    pub next_layer_id: u32,
+}
+
 impl Document {
+    /// Rebuild a document from validated parts. The single place, besides
+    /// `new`, where a `Document` is constructed, so a new field can't be
+    /// forgotten in one of them.
+    pub(crate) fn from_parts(p: Parts) -> Self {
+        Self {
+            width: p.width,
+            height: p.height,
+            palette: p.palette,
+            palette_history: p.palette_history,
+            layers: p.layers,
+            layers_history: p.layers_history,
+            active_layer: p.active_layer,
+            active_chain: p.active_chain,
+            chain_before_edit: None,
+            next_layer_id: p.next_layer_id,
+            palette_version: 0,
+            layers_version: 0,
+            revision: 0,
+        }
+    }
+
     /// A new document with one empty layer and the given starting colors.
     /// The starting colors aren't recorded in history, since there's nothing
     /// before them to undo back to.
@@ -281,9 +317,11 @@ impl Document {
     pub fn select_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         self.index_of(id)?;
-        self.active_layer = id;
-        self.active_chain = Chain::Layer(id);
-        self.touched(); // the active layer and chain are saved with the document
+        if self.active_layer != id {
+            self.active_layer = id;
+            self.touched(); // the active layer is saved with the document
+        }
+        self.set_chain(Chain::Layer(id));
         Ok(())
     }
 
@@ -399,8 +437,17 @@ impl Document {
                 .perform(SlotChange { index, slot }, &mut self.palette);
             self.palette_changed();
         }
-        self.active_chain = Chain::Palette;
-        self.touched();
+        self.set_chain(Chain::Palette);
+    }
+
+    /// Make `chain` active. Counts as a saveable change only if it differs:
+    /// the active chain is saved with the document, but re-selecting the
+    /// current one changes nothing.
+    fn set_chain(&mut self, chain: Chain) {
+        if self.active_chain != chain {
+            self.active_chain = chain;
+            self.touched();
+        }
     }
 
     fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
@@ -416,7 +463,13 @@ impl Document {
     pub fn add_layer(&mut self) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         let id = LayerId(self.next_layer_id);
-        self.next_layer_id += 1;
+        // `checked_add` returns None instead of wrapping around past u32::MAX,
+        // which would hand out ids that are already taken. (Unreachable by
+        // adding layers, but a file could start near the limit.)
+        self.next_layer_id = self
+            .next_layer_id
+            .checked_add(1)
+            .ok_or(Error::LayerIdsExhausted)?;
         let layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
         let index = self.active_index() + 1;
         self.perform_layer_op(LayerOp::Insert {
@@ -450,8 +503,7 @@ impl Document {
         if from != to {
             self.perform_layer_op(LayerOp::Move { from, to });
         } else {
-            self.active_chain = Chain::Layers;
-            self.touched();
+            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
@@ -462,8 +514,7 @@ impl Document {
         if self.layers[index].name() != name {
             self.perform_layer_op(LayerOp::Rename { index, name });
         } else {
-            self.active_chain = Chain::Layers;
-            self.touched();
+            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
@@ -961,6 +1012,28 @@ mod tests {
         let r2 = d.revision();
         d.set_color(2, INK).unwrap();
         assert_ne!(d.revision(), r2);
+    }
+
+    #[test]
+    fn reselecting_the_active_layer_is_not_a_change() {
+        let mut d = doc();
+        let id = d.active_layer();
+        let r = d.revision();
+        d.select_layer(id).unwrap(); // already active, chain already its own
+        assert_eq!(d.revision(), r);
+        d.rename_layer(id, "Layer 1".into()).unwrap(); // same name: only the chain moves
+        assert_ne!(d.revision(), r);
+        let r = d.revision();
+        d.rename_layer(id, "Layer 1".into()).unwrap(); // and now not even that
+        assert_eq!(d.revision(), r);
+    }
+
+    #[test]
+    fn layer_ids_never_wrap_around() {
+        let mut d = doc();
+        d.next_layer_id = u32::MAX;
+        assert_eq!(d.add_layer(), Err(Error::LayerIdsExhausted));
+        assert_eq!(d.layers().len(), 1); // nothing changed
     }
 
     #[test]

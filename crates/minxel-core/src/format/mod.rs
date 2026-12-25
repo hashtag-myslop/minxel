@@ -21,10 +21,16 @@
 //! - **Loading trusts nothing.** Files can be truncated, corrupted, made by a
 //!   newer minxel, or crafted. Everything is validated before a `Document` is
 //!   built, so the engine's invariants hold for loaded documents exactly as
-//!   for new ones, and a bad file is an error, never a crash.
+//!   for new ones. Cheap checks (the manifest alone) run before expensive
+//!   decoding, and every large allocation is charged to a memory `Budget`
+//!   first. A bad *or merely enormous* file is an error, never a crash. That
+//!   matters because in WebAssembly, running out of memory aborts the engine.
 
+mod budget;
 mod chains;
 mod codec;
+
+pub use budget::DEFAULT_LOAD_BUDGET;
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
@@ -33,12 +39,13 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
-use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION};
+use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, Parts};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot};
 use crate::raster::{Raster, TILE_SIZE};
+use budget::Budget;
 
 /// The format version this code writes. Files with a higher version were made
 /// by a newer minxel and are refused rather than half-read.
@@ -46,10 +53,6 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
-
-/// No single zip entry may decompress to more than this (1 GiB). Guards
-/// against "zip bombs": tiny files that expand to exhaust memory.
-const MAX_ENTRY_BYTES: u64 = 1 << 30;
 
 // ----- manifest ---------------------------------------------------------------
 // `#[derive(Serialize, Deserialize)]` makes serde generate the JSON conversion.
@@ -109,9 +112,17 @@ impl Document {
         save(self).map_err(|e| Error::SaveFailed(e.to_string()))
     }
 
-    /// Load a document from `.minxel` bytes, validating everything.
+    /// Load a document from `.minxel` bytes, validating everything. Refuses
+    /// files that would need more than `DEFAULT_LOAD_BUDGET` (1 GiB) of
+    /// memory to open.
     pub fn from_bytes(bytes: &[u8]) -> Result<Document, Error> {
-        load(bytes)
+        load(bytes, DEFAULT_LOAD_BUDGET)
+    }
+
+    /// Like `from_bytes`, with a custom memory limit in bytes, for hosts that
+    /// know their own constraints (a small device might want less).
+    pub fn from_bytes_with_budget(bytes: &[u8], budget: usize) -> Result<Document, Error> {
+        load(bytes, budget)
     }
 }
 
@@ -174,7 +185,9 @@ fn save(doc: &Document) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         zip.write_all(&encode_png(layer.raster(), &plte, &trns)?)?;
     }
     zip.start_file("history.bin", deflated)?;
-    zip.write_all(&chains::encode(doc))?;
+    // Streamed: the history goes straight into the compressor in small
+    // chunks, never existing uncompressed in memory all at once.
+    chains::encode(doc, &mut zip)?;
     Ok(zip.finish()?.into_inner())
 }
 
@@ -209,16 +222,21 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::InvalidFile(message.into())
 }
 
-fn load(bytes: &[u8]) -> Result<Document, Error> {
+fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
+    let mut budget = Budget::new(limit);
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| invalid(format!("not a .minxel file ({e})")))?;
 
-    if read_entry(&mut zip, "mimetype")? != MIME_TYPE.as_bytes() {
+    if read_entry(&mut zip, "mimetype", &mut budget)? != MIME_TYPE.as_bytes() {
         return Err(invalid("not a .minxel file (wrong mimetype)"));
     }
-    let manifest: Manifest = serde_json::from_slice(&read_entry(&mut zip, "manifest.json")?)
-        .map_err(|e| invalid(format!("manifest: {e}")))?;
+    let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&manifest_bytes).map_err(|e| invalid(format!("manifest: {e}")))?;
 
+    // ---- Step 1: everything checkable from the manifest alone. Cheap, so it
+    // runs before any expensive decoding (a manifest listing one layer a
+    // thousand times must be refused here, not after decoding it 1000 times).
     if manifest.format != "minxel" {
         return Err(invalid("manifest: not a minxel document"));
     }
@@ -237,8 +255,6 @@ fn load(bytes: &[u8]) -> Result<Document, Error> {
             "manifest: invalid canvas size {width}×{height}"
         )));
     }
-
-    // Palette.
     if manifest.palette.len() >= MAX_SLOTS {
         return Err(invalid("manifest: more than 255 palette colors"));
     }
@@ -252,44 +268,12 @@ fn load(bytes: &[u8]) -> Result<Document, Error> {
             })
             .expect("fewer than 255 colors, checked above");
     }
-    let bounds = chains::Bounds {
-        width,
-        height,
-        tile_count: (width.div_ceil(TILE_SIZE) * height.div_ceil(TILE_SIZE)) as usize,
-        palette_len: palette.len(),
-    };
-
-    // History: decoded before the layers so each live layer can get its chain.
-    let history = read_entry(&mut zip, "history.bin")?;
-    let chains = chains::decode(&history, &bounds, manifest.layers.len())?;
-
-    // Live layers: manifest entry + PNG pixels + decoded history.
     if manifest.layers.is_empty() {
         return Err(invalid("manifest: a document needs at least one layer"));
     }
-    let mut layers = Vec::with_capacity(manifest.layers.len());
-    for (info, history) in manifest.layers.iter().zip(chains.layer_histories) {
-        let png = read_entry(&mut zip, &format!("layers/{}.png", info.id))?;
-        let pixels = decode_png(&png, width, height, palette.len())
-            .map_err(|e| invalid(format!("layer {}: {e}", info.id)))?;
-        let raster = Raster::from_pixels(width, height, &pixels);
-        layers.push(Layer::restore(
-            LayerId(info.id),
-            info.name.clone(),
-            info.visible,
-            raster,
-            history,
-        ));
-    }
-
-    validate_layer_ids(&layers, &chains.layers, manifest.next_layer_id)?;
-    let live: Vec<u32> = layers.iter().map(|l| l.id().0).collect();
-    let (undo, redo) = chains.layers.stacks();
-    validate_layers_chain(&live, undo).map_err(|e| invalid(format!("layers undo history: {e}")))?;
-    validate_layers_chain(&live, redo).map_err(|e| invalid(format!("layers redo history: {e}")))?;
-
-    let active_layer = LayerId(manifest.active_layer);
-    if !live.contains(&active_layer.0) {
+    let live: Vec<u32> = manifest.layers.iter().map(|l| l.id).collect();
+    validate_ids(&live, manifest.next_layer_id)?;
+    if !live.contains(&manifest.active_layer) {
         return Err(invalid("manifest: active layer doesn't exist"));
     }
     let active_chain = match manifest.active_chain {
@@ -303,46 +287,91 @@ fn load(bytes: &[u8]) -> Result<Document, Error> {
         ManifestChain::Layers => Chain::Layers,
     };
 
-    Ok(Document {
+    // ---- Step 2: history (budgeted), then its structural checks.
+    let bounds = chains::Bounds {
+        width,
+        height,
+        tiles_x: width.div_ceil(TILE_SIZE),
+        tile_count: (width.div_ceil(TILE_SIZE) * height.div_ceil(TILE_SIZE)) as usize,
+        palette_len: palette.len(),
+    };
+    let history = read_entry(&mut zip, "history.bin", &mut budget)?;
+    let chains = chains::decode(&history, &bounds, live.len(), &mut budget)?;
+    drop(history); // the decoded chains hold everything now
+    validate_deleted_ids(&live, &chains.layers, manifest.next_layer_id)?;
+    let (undo, redo) = chains.layers.stacks();
+    validate_layers_chain(&live, undo).map_err(|e| invalid(format!("layers undo history: {e}")))?;
+    validate_layers_chain(&live, redo).map_err(|e| invalid(format!("layers redo history: {e}")))?;
+
+    // ---- Step 3: the live layers' pixels (budgeted).
+    let mut layers = Vec::with_capacity(live.len());
+    for (info, history) in manifest.layers.iter().zip(chains.layer_histories) {
+        let png = read_entry(&mut zip, &format!("layers/{}.png", info.id), &mut budget)?;
+        // The decoded pixels, plus the raster built from them (at most as big
+        // again, plus its tile table).
+        let pixels = width as usize * height as usize;
+        budget.charge(2 * pixels + bounds.tile_table_bytes(), "layer pixels")?;
+        let pixels = decode_png(&png, width, height, palette.len())
+            .map_err(|e| invalid(format!("layer {}: {e}", info.id)))?;
+        let raster = Raster::from_pixels(width, height, &pixels);
+        layers.push(Layer::restore(
+            LayerId(info.id),
+            info.name.clone(),
+            info.visible,
+            raster,
+            history,
+        ));
+    }
+
+    Ok(Document::from_parts(Parts {
         width,
         height,
         palette,
         palette_history: chains.palette,
         layers,
         layers_history: chains.layers,
-        active_layer,
+        active_layer: LayerId(manifest.active_layer),
         active_chain,
-        chain_before_edit: None,
         next_layer_id: manifest.next_layer_id,
-        palette_version: 0,
-        layers_version: 0,
-        revision: 0,
-    })
+    }))
 }
 
-/// Read a whole zip entry, refusing anything that decompresses past the limit.
-fn read_entry(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, Error> {
+/// Read a whole zip entry, charged to the budget at its declared size.
+///
+/// The declared (uncompressed) size comes from the zip's own header, so it
+/// can lie. That's fine: space is reserved for exactly that size, and reading
+/// stops one byte past it. An entry that turns out bigger than declared is an
+/// error, never a surprise allocation.
+fn read_entry(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    budget: &mut Budget,
+) -> Result<Vec<u8>, Error> {
     let entry = zip
         .by_name(name)
         .map_err(|_| invalid(format!("missing {name}")))?;
-    let mut data = Vec::new();
-    // `take` stops reading after the limit (+1, so going over is detectable)
-    // regardless of what the entry's header claims its size is.
+    let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+    budget.charge(declared, name)?;
+    let mut data = Vec::with_capacity(declared);
     entry
-        .take(MAX_ENTRY_BYTES + 1)
+        .take(declared as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|e| invalid(format!("{name}: {e}")))?;
-    if data.len() as u64 > MAX_ENTRY_BYTES {
-        return Err(invalid(format!("{name} is too large")));
+    if data.len() != declared {
+        return Err(invalid(format!(
+            "{name}: size doesn't match the zip header"
+        )));
     }
     Ok(data)
 }
 
 /// `"#rrggbb"` → color.
 fn parse_color(text: &str) -> Result<Rgb, Error> {
+    // Check the digits ourselves first: `from_str_radix` would also accept a
+    // leading "+", so "#+fffff" would sneak through as a color.
     let hex = text
         .strip_prefix('#')
-        .filter(|h| h.len() == 6)
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|h| u32::from_str_radix(h, 16).ok())
         .ok_or_else(|| invalid(format!("manifest: invalid color {text:?}")))?;
     Ok(Rgb::from_hex(hex))
@@ -388,27 +417,38 @@ fn decode_png(
     Ok(buffer)
 }
 
-/// Layer ids must be unique among live layers, and every id anywhere (live,
-/// or deleted inside history) must be below `next_layer_id`, or a future
-/// `add_layer` could hand out a duplicate.
-fn validate_layer_ids(
-    layers: &[Layer],
-    history: &History<LayerOp>,
-    next: u32,
-) -> Result<(), Error> {
-    let mut live = HashSet::new();
-    for layer in layers {
-        if !live.insert(layer.id()) {
-            return Err(invalid(format!("duplicate layer id {}", layer.id().0)));
+/// Live layer ids (from the manifest): unique, positive, and below
+/// `next_layer_id`, or a future `add_layer` could hand out a duplicate.
+fn validate_ids(live: &[u32], next: u32) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for &id in live {
+        if id == 0 {
+            return Err(invalid("manifest: layer ids must be positive"));
+        }
+        if !seen.insert(id) {
+            return Err(invalid(format!("manifest: duplicate layer id {id}")));
+        }
+        if id >= next {
+            return Err(invalid("manifest: nextLayerId is not above every layer id"));
         }
     }
+    Ok(())
+}
+
+/// Deleted layers kept in history follow the same rules: positive ids below
+/// `next_layer_id`. (Uniqueness against live layers is checked by replaying
+/// the chain; see `validate_layers_chain`.)
+fn validate_deleted_ids(_live: &[u32], history: &History<LayerOp>, next: u32) -> Result<(), Error> {
     let (undo, redo) = history.stacks();
-    let deleted = undo.iter().chain(redo).filter_map(|op| match op {
-        LayerOp::Insert { layer, .. } => Some(layer.id()),
-        _ => None,
-    });
-    if live.iter().copied().chain(deleted).any(|id| id.0 >= next) {
-        return Err(invalid("manifest: nextLayerId is not above every layer id"));
+    for op in undo.iter().chain(redo) {
+        if let LayerOp::Insert { layer, .. } = op {
+            let id = layer.id().0;
+            if id == 0 || id >= next {
+                return Err(invalid(format!(
+                    "history: deleted layer id {id} is invalid (must be positive and below nextLayerId)"
+                )));
+            }
+        }
     }
     Ok(())
 }

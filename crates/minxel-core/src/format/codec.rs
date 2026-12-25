@@ -10,21 +10,66 @@
 //! instead of panicking. A panic in WebAssembly would take down the whole
 //! engine instance.
 
-use crate::error::Error;
+use std::io::Write;
 
-/// Builds a byte buffer.
-#[derive(Default)]
-pub(crate) struct Writer {
+use crate::error::Error;
+use crate::raster::TILE_AREA;
+
+/// Writes values to any `std::io::Write` destination (a file, a zip entry,
+/// a `Vec<u8>`).
+///
+/// Output is gathered in a small buffer and passed on every `FLUSH_AT` bytes,
+/// so a large history streams straight into the zip compressor instead of
+/// first being built whole in memory, which roughly halves peak memory during
+/// a save. Write errors are remembered and reported once by `finish`, so each
+/// write call stays simple.
+pub(crate) struct Writer<W: Write> {
+    out: W,
     buf: Vec<u8>,
+    error: Option<std::io::Error>,
 }
 
-impl Writer {
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.buf
+/// Pass buffered output on once it reaches this many bytes (64 KiB).
+const FLUSH_AT: usize = 1 << 16;
+
+impl<W: Write> Writer<W> {
+    pub(crate) fn new(out: W) -> Self {
+        Self {
+            out,
+            buf: Vec::with_capacity(FLUSH_AT + TILE_AREA),
+            error: None,
+        }
+    }
+
+    /// Flush what's buffered and return the destination, or the first write
+    /// error that occurred.
+    pub(crate) fn finish(mut self) -> std::io::Result<W> {
+        self.flush();
+        match self.error.take() {
+            Some(e) => Err(e),
+            None => Ok(self.out),
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.error.is_none()
+            && let Err(e) = self.out.write_all(&self.buf)
+        {
+            self.error = Some(e);
+        }
+        self.buf.clear();
+    }
+
+    /// Every write ends here: append, and pass the buffer on when it's full.
+    fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        if self.buf.len() >= FLUSH_AT {
+            self.flush();
+        }
     }
 
     pub(crate) fn u8(&mut self, value: u8) {
-        self.buf.push(value);
+        self.push(&[value]);
     }
 
     pub(crate) fn bool(&mut self, value: bool) {
@@ -34,15 +79,20 @@ impl Writer {
     /// LEB128: emit 7 bits at a time, low bits first, setting the top bit on
     /// every byte except the last.
     pub(crate) fn varint(&mut self, mut value: u64) {
+        let mut bytes = [0u8; 10];
+        let mut n = 0;
         loop {
             let byte = (value & 0x7f) as u8;
             value >>= 7;
             if value == 0 {
-                self.buf.push(byte);
-                return;
+                bytes[n] = byte;
+                n += 1;
+                break;
             }
-            self.buf.push(byte | 0x80);
+            bytes[n] = byte | 0x80;
+            n += 1;
         }
+        self.push(&bytes[..n]);
     }
 
     /// Convenience for counts and indices, which are `usize` in Rust.
@@ -51,7 +101,7 @@ impl Writer {
     }
 
     pub(crate) fn raw(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
+        self.push(bytes);
     }
 
     pub(crate) fn str(&mut self, s: &str) {
@@ -163,13 +213,13 @@ mod tests {
 
     #[test]
     fn round_trips_values() {
-        let mut w = Writer::default();
+        let mut w = Writer::new(Vec::new());
         for v in [0u64, 1, 127, 128, 300, u32::MAX as u64, u64::MAX] {
             w.varint(v);
         }
         w.str("layer ✏️");
         w.bool(true);
-        let bytes = w.into_bytes();
+        let bytes = w.finish().unwrap();
         let mut r = Reader::new(&bytes);
         for v in [0u64, 1, 127, 128, 300, u32::MAX as u64, u64::MAX] {
             assert_eq!(r.varint().unwrap(), v);
@@ -181,9 +231,24 @@ mod tests {
 
     #[test]
     fn small_numbers_take_one_byte() {
-        let mut w = Writer::default();
+        let mut w = Writer::new(Vec::new());
         w.varint(127);
-        assert_eq!(w.into_bytes(), vec![127]);
+        assert_eq!(w.finish().unwrap(), vec![127]);
+    }
+
+    #[test]
+    fn streams_large_output_in_chunks() {
+        // More than one flush's worth must arrive intact and in order.
+        let mut w = Writer::new(Vec::new());
+        for i in 0..100_000u32 {
+            w.varint(i as u64);
+        }
+        let bytes = w.finish().unwrap();
+        let mut r = Reader::new(&bytes);
+        for i in 0..100_000u64 {
+            assert_eq!(r.varint().unwrap(), i);
+        }
+        r.finish().unwrap();
     }
 
     #[test]

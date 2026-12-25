@@ -103,7 +103,8 @@ Layers are divided into **64×64 tiles**, numbered row by row:
 `tiles_across = ceil(width / 64)`, and tile `t` covers columns
 `(t % tiles_across) * 64 …` and rows `floor(t / tiles_across) * 64 …`. Tiles
 on the right and bottom edges extend past the canvas. Those extra pixels are
-stored but meaningless, and writers set them to 0.
+stored but meaningless. Writers set them to 0; readers should ignore them
+(the reference implementation zeroes them on load).
 
 ### Structure
 
@@ -113,8 +114,12 @@ history.bin   = chain<palette entry>
                 varint layer_count             (must equal the manifest's layer count)
                 chain<tile entry> × layer_count (in manifest order, bottom first)
 
-chain<E>      = varint n, E × n                (undo stack, oldest first)
-                varint n, E × n                (redo stack, oldest first)
+chain<E>      = varint n, E × n                (undo stack)
+                varint n, E × n                (redo stack)
+                Each stack is in push order: its LAST entry is the one undo
+                (or redo) applies next. For the undo stack that's oldest
+                action first; for the redo stack, the most recently undone
+                action is last.
 
 palette entry = byte slot_index (1…), byte r, byte g, byte b, bool listed
 
@@ -170,21 +175,28 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
 - the `mimetype` is wrong, or a required entry is missing;
 - `version` is unknown, the size is outside 1–8192, there are more than 255
   palette colors, or a color isn't `#rrggbb`;
-- there are no layers, duplicate layer ids, or `nextLayerId` isn't greater
-  than every layer id (live, or in history);
+- there are no layers, a layer id is 0 or duplicated, or `nextLayerId` isn't
+  greater than every layer id (live, or in history);
 - `activeLayer` or the `activeChain`'s layer isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
   `palette.length + 1`;
 - a palette entry's `slot_index` is 0 or out of range; a tile index is out of
   range or out of order;
-- replaying a layers-chain stack, most recent entry first, against the live
-  layer list ever needs an out-of-range position, duplicates a layer id, or
-  removes the last layer;
+- replaying a layers-chain stack from its last entry to its first (the
+  order undo, or redo, would apply them) against the live layer list ever
+  needs an out-of-range position, duplicates a layer id, or removes the last
+  layer;
 - `history.bin` has trailing bytes after the structure above.
 
-The reference implementation also limits any zip entry to 1 GiB
-decompressed, to protect against maliciously compressed files.
+**Memory limits.** A small file can describe a huge amount of data, through
+compression or through counts. Readers should cap what a load may allocate
+and refuse files that exceed it, rather than run out of memory. The reference
+implementation charges every large allocation (zip entries at their declared
+size, layer pixels, history tiles, deleted layers' tile tables, history
+entries) to a budget, 1 GiB by default and adjustable by the host, before
+making it. It also checks everything the manifest alone can show (ids,
+active layer) before decoding any pixels.
 
 ## Versioning
 

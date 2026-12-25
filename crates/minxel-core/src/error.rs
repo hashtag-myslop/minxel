@@ -36,6 +36,9 @@ pub enum Error {
     EditInProgress,
     /// Pixels can only be changed between `begin_edit` and `end_edit`.
     NoEditInProgress,
+    /// Every layer id has been used. (Practically unreachable: ids are
+    /// 32-bit, and only a file claiming to be near the limit gets here.)
+    LayerIdsExhausted,
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
@@ -63,6 +66,7 @@ impl fmt::Display for Error {
             Error::CoordinateOutOfRange => write!(f, "coordinate out of range"),
             Error::EditInProgress => write!(f, "an edit is in progress"),
             Error::NoEditInProgress => write!(f, "no edit in progress (call begin_edit first)"),
+            Error::LayerIdsExhausted => write!(f, "no more layer ids available"),
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
             Error::SaveFailed(why) => write!(f, "saving failed: {why}"),
         }

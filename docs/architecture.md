@@ -281,18 +281,34 @@ history.bin           // every history chain, binary; deleted layers live inside
   (owner decision). A "flatten history" save option comes with manual save.
 - **Deterministic:** the same document always produces the same bytes (fixed
   zip timestamps, fixed entry order), which helps diffing and sync.
-- **Loading trusts nothing:** every structure is validated (sizes, palette
-  indices, tile indices, a replay of the layers chain) before a document is
-  built, so loaded documents keep the same invariants as new ones, and bad
-  files are errors, never crashes. Fuzz-style tests flip bytes and truncate
-  files to check this.
+- **Loading trusts nothing:** every structure is validated (sizes, ids,
+  palette indices, tile indices, a replay of the layers chain) before a
+  document is built, so loaded documents keep the same invariants as new
+  ones. Fuzz-style tests flip bytes and truncate files to check this.
+- **Memory budget on load:** in WebAssembly, running out of memory aborts
+  the engine instead of returning an error, and a few KB of crafted zip can
+  describe gigabytes. Loading checks the manifest before decoding anything,
+  and charges every large allocation to a budget first (1 GiB by default;
+  hosts pick their own via `from_bytes_with_budget` / `openDocument(bytes,
+  { maxMemory })`). Over budget is a clean "too large to open safely" error.
+  (Review, 2026-12-24.)
+- **Streaming save:** history is written straight into the zip compressor in
+  64 KiB chunks, so saving never holds the whole uncompressed history in
+  memory at once.
 - **Cost:** the zip, PNG and JSON libraries grew the engine's WebAssembly
   from ~25 KB to ~267 KB gzipped. Building the libraries size-optimized saved
   nothing measurable.
+- **Dependency note:** on wasm32, the zip library pulls in `getrandom`'s
+  JavaScript backend (used only by zip encryption features minxel doesn't
+  use), so the engine's `.wasm` imports `crypto.getRandomValues`. That's
+  harmless in browsers and webviews, but a non-JavaScript WebAssembly host
+  would need to provide or stub it.
 - **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
-  browsers) arrives with export in the next PR. Saving happens on the main
-  thread; if autosave of large histories ever causes hitches, it can move to
-  a Web Worker.
+  browsers) arrives with export in the next PR. Every autosave re-encodes the
+  whole document and history on the main thread (reviewers measured ~60 ms
+  for 33 MiB of history, ~600 ms for 300 MiB). For multi-hour sessions,
+  measure first; the likely fix is incremental storage (saving only changed
+  chains or tiles), since a Web Worker alone wouldn't reduce memory use.
 
 Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
 readable exports"). Other formats (lossless WebP, GIF) can come later.
@@ -389,6 +405,11 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   pixel model exactly: a flattened document exports losslessly as an 8-bit
   indexed PNG, small and readable everywhere, with the palette preserved.
   Other formats (lossless WebP, GIF) can come later if wanted.
+- **Multi-tab and multi-document storage (future; review, 2026-12-24).** The
+  harness keeps one session under one key. Two tabs overwrite each other
+  (last writer wins), and set-aside `unreadable-*` sessions accumulate. The
+  real host (the notes app) needs per-document keys, an ownership or locking
+  rule, and cleanup.
 - **UX passes (owner).** Both small-screen (phones, including small phones)
   and large-screen UX need dedicated design passes. The current page is a
   debug harness, not a UI.
