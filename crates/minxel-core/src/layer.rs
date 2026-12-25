@@ -199,6 +199,22 @@ impl Layer {
         Ok(true)
     }
 
+    /// Abandon the current edit: put every touched tile back as it was and
+    /// record nothing. For strokes that turn out to be accidental, such as a
+    /// finger that becomes a two-finger zoom gesture.
+    pub(crate) fn cancel_edit(&mut self) -> Result<(), Error> {
+        let pending = self.pending.take().ok_or(Error::NoEditInProgress)?;
+        for (index, mut original) in pending {
+            self.raster.swap_tile(index, &mut original);
+        }
+        Ok(())
+    }
+
+    /// Tiles changed since the last call. See `Raster::take_dirty`.
+    pub(crate) fn take_dirty_tiles(&mut self) -> Vec<usize> {
+        self.raster.take_dirty()
+    }
+
     pub(crate) fn undo(&mut self) -> bool {
         // Two different fields of `self`, both borrowed mutably at once.
         // Rust allows that because separate fields can't overlap in memory.
@@ -245,6 +261,22 @@ mod tests {
 
         assert!(l.redo());
         assert_eq!(l.raster().get(50, 50), 3);
+    }
+
+    #[test]
+    fn cancel_restores_pixels_and_records_nothing() {
+        let mut l = layer();
+        l.begin_edit().unwrap();
+        l.set_pixel(1, 1, 2).unwrap();
+        l.end_edit().unwrap();
+
+        l.begin_edit().unwrap();
+        l.draw_line((0, 1), (99, 1), 3).unwrap(); // overwrites (1, 1) too
+        l.cancel_edit().unwrap();
+        assert_eq!(l.raster().get(1, 1), 2);
+        assert_eq!(l.raster().get(50, 1), 0);
+        assert!(!l.is_editing());
+        assert_eq!(l.history().lens(), (1, 0));
     }
 
     #[test]

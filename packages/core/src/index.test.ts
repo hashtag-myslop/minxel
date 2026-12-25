@@ -4,7 +4,8 @@
 // exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { loadCore, type MinxelCore } from "./index";
+import { tileSize } from "../wasm/minxel_wasm.js";
+import { loadCore, type MinxelCore, TILE_SIZE } from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
@@ -78,6 +79,44 @@ describe("MinxelDocument", () => {
     expect(() => core.createDocument({ width: 4, height: 4, colors: [Number.NaN] })).toThrow(
       "invalid color",
     );
+    doc.dispose();
+  });
+
+  it("reports dirty tiles and views tile bytes in place", () => {
+    expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
+    const doc = core.createDocument({ width: 100, height: 70, colors: [INK] }); // 2×2 tiles
+    expect(doc.tileView(1, 1)).toBeUndefined(); // empty tile
+    doc.beginEdit();
+    doc.setPixel(65, 2, 1); // tile 1, row 2, column 1
+    doc.endEdit();
+    expect(doc.takeDirtyTiles()).toEqual([{ layerId: 1, tile: 1 }]);
+    expect(doc.takeDirtyTiles()).toEqual([]);
+    const view = doc.tileView(1, 1);
+    expect(view?.length).toBe(64 * 64);
+    expect(view?.[2 * 64 + 1]).toBe(1);
+    expect(() => doc.tileView(1, 4)).toThrow("invalid tile index");
+    doc.dispose();
+  });
+
+  it("tracks palette and layer versions", () => {
+    const doc = newDoc();
+    const [palette, layers] = [doc.paletteVersion, doc.layersVersion];
+    doc.setColor(1, RED);
+    expect(doc.paletteVersion).not.toBe(palette);
+    doc.addLayer();
+    expect(doc.layersVersion).not.toBe(layers);
+    expect(Array.from(doc.paletteRgba().subarray(4, 8))).toEqual([0xbe, 0x32, 0x28, 255]);
+    doc.dispose();
+  });
+
+  it("cancels an edit without recording it", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.setPixel(0, 0, 1);
+    doc.cancelEdit();
+    expect(doc.isEditing).toBe(false);
+    expect(doc.historyDepth.undo).toBe(0);
+    expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0, 0, 0, 0]);
     doc.dispose();
   });
 

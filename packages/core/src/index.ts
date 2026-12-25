@@ -16,8 +16,8 @@
 import init, { coreVersion, WasmDocument } from "../wasm/minxel_wasm.js";
 import { MinxelDocument } from "./document";
 
-export type { Chain, HistoryDepth, LayerInfo, PaletteColor } from "./document";
-export { MinxelDocument };
+export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
+export { MinxelDocument, TILE_SIZE } from "./document";
 
 export interface NewDocumentOptions {
   width: number;
@@ -47,10 +47,14 @@ let loading: Promise<MinxelCore> | undefined;
 
 /** Load and initialize the engine. Safe to call repeatedly. */
 export function loadCore(source?: WasmSource): Promise<MinxelCore> {
-  loading ??= init(source === undefined ? undefined : { module_or_path: source }).then(() => ({
-    version: coreVersion(),
-    createDocument: ({ width, height, colors = [] }) =>
-      new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors))),
-  }));
+  // `init` resolves to the module's exports, including its memory, which
+  // documents need for zero-copy tile views.
+  loading ??= init(source === undefined ? undefined : { module_or_path: source }).then(
+    ({ memory }) => ({
+      version: coreVersion(),
+      createDocument: ({ width, height, colors = [] }) =>
+        new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors)), memory),
+    }),
+  );
   return loading;
 }

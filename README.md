@@ -8,9 +8,9 @@ minxel is built to be embedded in other apps (web, desktop, tablet, phone) and
 developed independently of them.
 
 > **Status:** early. The core document model (palette, layers, per-layer,
-> palette and layers history chains) is in place, exercised by a debug page.
-> The GPU renderer and brush engine are next. See
-> [docs/architecture.md](docs/architecture.md) for design decisions and the
+> palette and layers history chains) and the WebGL2 renderer (zoom, pan,
+> rotate) are in place, exercised by a debug page. The brush engine is next.
+> See [docs/architecture.md](docs/architecture.md) for design decisions and the
 > roadmap.
 
 ## Layout
@@ -22,13 +22,14 @@ crates/
   minxel-wasm/    Thin wasm-bindgen layer exposing minxel-core to JavaScript.
 packages/
   core/           @minxel/core: loads the WASM engine and exposes a typed TS API.
+  render/         @minxel/render: WebGL2 renderer and viewport (zoom/pan/rotate).
 apps/
   web/            Browser dev/demo app (Vite).
 docs/             Architecture decisions and design briefs.
 spikes/           Throwaway experiments (not part of the build).
 ```
 
-More packages (`render`, `input`, `ui`) are added as their phases begin.
+More packages (`input`, `ui`) are added as their phases begin.
 
 ## Setup
 

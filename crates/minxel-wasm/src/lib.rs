@@ -37,6 +37,12 @@ pub fn core_version() -> String {
     minxel_core::VERSION.to_string()
 }
 
+/// Width and height of a tile in pixels (64). Tiles are numbered row by row.
+#[wasm_bindgen(js_name = tileSize)]
+pub fn tile_size() -> u32 {
+    minxel_core::raster::TILE_SIZE
+}
+
 /// Engine errors become JS `Error` objects carrying the engine's message, so
 /// a failed call throws in JS like any other error.
 fn js(err: Error) -> JsError {
@@ -264,6 +270,13 @@ impl WasmDocument {
         self.inner.end_edit().map_err(js)
     }
 
+    /// Abandon the edit: restore its pixels, record nothing, and make the
+    /// chain that was active before `beginEdit` active again.
+    #[wasm_bindgen(js_name = cancelEdit)]
+    pub fn cancel_edit(&mut self) -> Result<(), JsError> {
+        self.inner.cancel_edit().map_err(js)
+    }
+
     #[wasm_bindgen(js_name = isEditing)]
     pub fn is_editing(&self) -> bool {
         self.inner.is_editing()
@@ -308,6 +321,61 @@ impl WasmDocument {
 
     pub fn redo(&mut self) -> Result<bool, JsError> {
         self.inner.redo().map_err(js)
+    }
+
+    // ----- change tracking (for renderers) ---------------------------------
+
+    #[wasm_bindgen(js_name = paletteVersion)]
+    pub fn palette_version(&self) -> u32 {
+        self.inner.palette_version()
+    }
+
+    #[wasm_bindgen(js_name = layersVersion)]
+    pub fn layers_version(&self) -> u32 {
+        self.inner.layers_version()
+    }
+
+    /// Changed tiles since the last call, as packed pairs:
+    /// `[layerId, tileIndex, layerId, tileIndex, …]`. Taking clears the list.
+    #[wasm_bindgen(js_name = takeDirtyTiles)]
+    pub fn take_dirty_tiles(&mut self) -> Vec<u32> {
+        self.inner
+            .take_dirty_tiles()
+            .into_iter()
+            .flat_map(|(id, tile)| [id.0, tile as u32])
+            .collect()
+    }
+
+    /// The palette as 1024 bytes: 256 RGBA entries, index 0 transparent.
+    #[wasm_bindgen(js_name = paletteRgba)]
+    pub fn palette_rgba(&self) -> Vec<u8> {
+        self.inner.palette_rgba().to_vec()
+    }
+
+    /// Where a tile's 4096 bytes (64×64 palette indices, row by row) live in
+    /// WebAssembly memory, or 0 if the tile is empty (all transparent).
+    ///
+    /// This lets JS read pixels without copying them: it wraps the bytes in a
+    /// `Uint8Array` over the module's memory and hands that straight to WebGL.
+    /// The address is only valid until the next call into the engine, on any
+    /// document. Changes can replace or free tiles, and *any* call that
+    /// allocates (even a read like `layerNames`) can grow WebAssembly memory,
+    /// which detaches every existing view of it. Read it, use it, discard it.
+    #[wasm_bindgen(js_name = tilePtr)]
+    pub fn tile_ptr(&self, layer: f64, tile: f64) -> Result<u32, JsError> {
+        let id = layer_id(layer)?;
+        let raster = self
+            .inner
+            .layer(id)
+            .ok_or_else(|| js(Error::NoSuchLayer(id)))?
+            .raster();
+        let index: usize = int(tile, "tile index")?;
+        if index >= raster.tile_count() {
+            return Err(invalid("tile index", tile));
+        }
+        // Addresses in 32-bit WebAssembly fit in a u32. (In a native 64-bit
+        // test build this would truncate, but only the WASM build calls it.)
+        Ok(raster.tile(index).map_or(0, |t| t.as_ptr() as usize as u32))
     }
 
     // ----- output ----------------------------------------------------------

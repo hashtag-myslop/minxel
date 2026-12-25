@@ -8,6 +8,10 @@
 //! 2. **Free empty space.** A tile that's entirely transparent (all index 0) is
 //!    stored as `None` and costs no memory. Most layers are mostly empty.
 //!
+//! The raster also remembers which tiles changed since someone last asked
+//! ("dirty" tiles), so a renderer can re-upload just those instead of the whole
+//! layer after every stroke or undo.
+//!
 //! Tiles are numbered row by row: tile `i` covers columns
 //! `(i % tiles_x) * 64 ..` and rows `(i / tiles_x) * 64 ..`. Tiles along the
 //! right and bottom edges can extend past the canvas. Those extra pixels exist
@@ -35,6 +39,12 @@ pub struct Raster {
     /// Number of tile columns (canvas width / 64, rounded up).
     tiles_x: u32,
     tiles: Vec<TileSlot>,
+    /// Tiles changed since the last `take_dirty`, in the order they changed.
+    dirty: Vec<usize>,
+    /// `is_dirty[i]` says whether tile `i` is already in `dirty`. That makes
+    /// marking a tile a cheap check instead of a search of the list, which
+    /// matters because it happens on every pixel write.
+    is_dirty: Vec<bool>,
 }
 
 impl Raster {
@@ -42,11 +52,14 @@ impl Raster {
     pub(crate) fn new(width: u32, height: u32) -> Self {
         let tiles_x = width.div_ceil(TILE_SIZE);
         let tiles_y = height.div_ceil(TILE_SIZE);
+        let count = (tiles_x * tiles_y) as usize;
         Self {
             width,
             height,
             tiles_x,
-            tiles: vec![None; (tiles_x * tiles_y) as usize],
+            tiles: vec![None; count],
+            dirty: Vec::new(),
+            is_dirty: vec![false; count],
         }
     }
 
@@ -107,24 +120,46 @@ impl Raster {
     /// lands in history.
     pub(crate) fn set(&mut self, tile: usize, offset: usize, value: u8) {
         match &mut self.tiles[tile] {
+            // Writing the value that's already there changes nothing: don't
+            // mark the tile dirty, so the renderer doesn't re-upload it.
+            Some(t) if t[offset] == value => return,
             Some(t) => t[offset] = value,
-            // Writing transparency into an empty tile changes nothing, so
-            // don't allocate a tile just to store zeros.
-            None if value == 0 => {}
+            // Writing transparency into an empty tile changes nothing either,
+            // and we don't allocate a tile just to store zeros.
+            None if value == 0 => return,
             empty @ None => {
                 let mut t = Box::new([0; TILE_AREA]);
                 t[offset] = value;
                 *empty = Some(t);
             }
         }
+        self.mark_dirty(tile);
     }
 
     /// Exchange a tile with `other`. Undo and redo are built on this.
     pub(crate) fn swap_tile(&mut self, index: usize, other: &mut TileSlot) {
+        self.mark_dirty(index);
         std::mem::swap(&mut self.tiles[index], other);
     }
 
-    /// If a tile has become fully transparent, free it.
+    fn mark_dirty(&mut self, index: usize) {
+        if !self.is_dirty[index] {
+            self.is_dirty[index] = true;
+            self.dirty.push(index);
+        }
+    }
+
+    /// The tiles changed since the last call, emptying the list.
+    pub(crate) fn take_dirty(&mut self) -> Vec<usize> {
+        for &index in &self.dirty {
+            self.is_dirty[index] = false;
+        }
+        // `mem::take` moves the Vec out and leaves an empty one behind.
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// If a tile has become fully transparent, free it. (Not a visible
+    /// change, so it doesn't mark the tile dirty.)
     pub(crate) fn compact_tile(&mut self, index: usize) {
         if self.tiles[index]
             .as_ref()
@@ -171,6 +206,22 @@ mod tests {
         let mut r = Raster::new(64, 64);
         r.set(0, 0, 0);
         assert!(r.tile(0).is_none());
+    }
+
+    #[test]
+    fn writes_and_swaps_mark_tiles_dirty_once() {
+        let mut r = Raster::new(128, 64); // 2 tiles
+        assert!(r.take_dirty().is_empty());
+        r.set(1, 0, 5);
+        r.set(1, 1, 5); // same tile again: listed once
+        r.set(0, 0, 5);
+        assert_eq!(r.take_dirty(), vec![1, 0]);
+        r.set(0, 0, 5); // same value again: not a change
+        r.set(1, 9, 0); // transparency where it's already transparent
+        assert!(r.take_dirty().is_empty());
+        assert!(r.take_dirty().is_empty()); // taking empties the list
+        r.swap_tile(0, &mut None);
+        assert_eq!(r.take_dirty(), vec![0]);
     }
 
     #[test]

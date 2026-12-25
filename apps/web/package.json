@@ -11,7 +11,8 @@
     "preview": "vite preview --host"
   },
   "dependencies": {
-    "@minxel/core": "workspace:*"
+    "@minxel/core": "workspace:*",
+    "@minxel/render": "workspace:*"
   },
   "devDependencies": {
     "vite": "^8.4.5"

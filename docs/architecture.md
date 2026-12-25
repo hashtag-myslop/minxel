@@ -56,6 +56,9 @@ A document has several independent history **chains**:
   - _Deleting a layer keeps the whole layer_, pixels and history chain included,
     inside the layers-chain entry. Undoing the delete brings it back exactly as
     it was, history and all.
+- **Edits that leave no trace don't claim a chain (owner, 2026-12-24).** A
+  cancelled edit, or one that changed no pixels (a no-op tap), restores
+  whichever chain was active before it, so it can't redirect the next undo.
 - **Not recorded in any chain:** view state such as layer visibility, the
   selected layer and the selected color.
 - **When the active layer is removed** (deleted, or its add undone), the
@@ -140,10 +143,6 @@ From the review of the core model (2026-12-24):
   pixels per stamp, mostly in one tile. Cache the last-touched tile (or keep a
   per-tile "touched this edit" flag), still emitting a sorted entry at
   `end_edit` for determinism.
-- **Renderer:** mutations currently report only "something changed". The GPU
-  renderer needs to know _which_ tiles of which layers changed (after strokes,
-  undo, redo and layer operations) and when the palette changed, so it can
-  upload only those. Add dirty-tile tracking that the renderer drains.
 - **Compositing:** `composite_rgba` builds the whole image at once. Export and
   thumbnails at large sizes should composite by region instead (see
   `MAX_DIMENSION`).
@@ -163,7 +162,7 @@ or touches.**
 | `packages/ui` (`@minxel/ui`)         | TS       | default UI as web components (`<minxel-painter>`)                        |
 | `apps/web`                           | TS       | dev/demo app; later a Tauri desktop shell                                |
 
-`render`, `input` and `ui` are created when their phases begin, not before.
+`input` and `ui` are created when their phases begin, not before.
 
 Why Rust for the core:
 
@@ -221,19 +220,62 @@ Conclusions:
   OS's built-in web view instead.
 - Not yet tested: the Wacom tablet on desktop browsers (pen not found).
 
+### Renderer (`@minxel/render`, 2026-12-24)
+
+- **GPU copy of the document:** one R8UI texture (palette indices) per layer,
+  at full canvas size, plus a 256×1 RGBA palette texture. A fragment shader
+  looks each index up in the palette; index 0 is discarded. Recoloring
+  re-uploads 1 KB.
+- **No blending needed:** layer pixels are opaque or discarded, so layers draw
+  bottom to top and simply overwrite.
+- **Pull model:** the host calls `renderer.frame()` every animation frame. It
+  compares `paletteVersion` and `layersVersion`, drains `takeDirtyTiles()`, and
+  uploads only what changed. It redraws only when the document, the view or
+  the canvas size changed. The engine never calls the renderer.
+- **Zero-copy tile reads:** `tileView()` wraps a tile's bytes in WASM memory in
+  a `Uint8Array` that goes straight to `texSubImage2D`. Views are valid only
+  until the next engine call.
+- **Single consumer:** `takeDirtyTiles()` clears the list, so one renderer per
+  document. A second view of the same document would need per-consumer
+  tracking (e.g. per-tile generation counters).
+- **Viewport:** a similarity transform (zoom, rotation, offset) in CSS pixels.
+  All navigation, including two-finger pinch/rotate, composes one screen-space
+  transform on top. Zoom is limited to 1/32×–64×.
+- **Context loss** (e.g. iPad Safari backgrounding a tab) rebuilds all GPU
+  resources and re-uploads everything.
+- **Hard pixels at fractional zoom:** nearest-neighbor sampling makes document
+  pixels alternate between N and N+1 screen pixels at non-integer zoom (e.g.
+  144%). Inherent to hard pixels. Snapping to integer zoom levels could be an
+  option later.
+- **GPU texture limit:** WebGL2 only guarantees 2048 px textures, and some
+  GPUs stop at 4096, below `MAX_DIMENSION` (8192). The renderer checks
+  `MAX_TEXTURE_SIZE` up front and throws a clear error rather than rendering
+  blank. Tiling large layers across several textures would lift this.
+- **To do, deferred to the UI/embedding phase (review, 2026-12-24):** canvas
+  sizing uses the rounded `clientWidth/Height`. At fractional CSS sizes
+  (common when embedded, or at some page zooms) the backing store doesn't
+  exactly match the displayed box, so the browser resamples it, breaking even
+  pixels at whole zoom, and pointer mapping drifts up to ~0.4 px at the far
+  edge. Fix with a `ResizeObserver` using `devicePixelContentBoxSize`, with a
+  fallback for Safari, which lacks it, and use the fractional rect size for
+  the view matrix.
+- **Future:** full-size textures cost width × height bytes per layer on the GPU
+  (64 MiB at 8192²). A sparse tile atlas could cut that for mostly-empty layers
+  if memory becomes a problem.
+
 ## 4. File format
 
 **Proposed: `.minxel` = a zip container**, similar in spirit to OpenRaster (`.ora`).
 
 ```
 manifest.json         // format version, canvas size, palette, layer order/names/visibility
-layers/<id>.png       // 8-bit grayscale PNG of palette indices (lossless, inspectable)
+layers/<id>.png       // 8-bit indexed PNG: palette indices + the palette (lossless; any viewer shows real colors)
 history/<id>.bin      // optional per-layer history (absent once flattened)
 thumbnail.png         // flattened RGBA preview, for file browsers and note embeds
 ```
 
-Export: flattened PNG and WebP. Later perhaps indexed PNG or GIF, which can keep
-the palette when the image fits in one.
+Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
+readable exports"). Other formats (lossless WebP, GIF) can come later.
 
 ## 5. Embedding contract
 
@@ -245,3 +287,85 @@ the palette when the image fits in one.
   the note-taker, an oekaki site or a desktop app without changes.
 
 See `docs/note-taker-design.md` for the main consumer of this contract.
+
+## 6. Roadmap
+
+Each item is one feature branch, following the workflow in `CLAUDE.md`.
+
+| Phase | Feature                                                                   | Status      |
+| ----- | ------------------------------------------------------------------------- | ----------- |
+| 0     | Toolchain and scaffold                                                    | done        |
+| 1     | Core document model: palette, layers, history chains                      | done (#1)   |
+| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | in progress |
+| 3     | File format (`.minxel`) and autosave that survives tab discard            | next        |
+| 4     | Brush engine: pressure, stamp shapes, deterministic, stroke records       | planned     |
+| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes | planned     |
+| 6     | Embedding API, packaging, Tauri desktop shell                             | planned     |
+
+### Requirements collected along the way
+
+- **Survive aggressive mobile tab sleep (owner, 2026-12-24).** iOS discards
+  backgrounded tabs and reloads them later, wiping everything in memory. The
+  working document must be autosaved (e.g. to IndexedDB, in the `.minxel`
+  format) and restored on reload, ideally with history. This is separate from
+  WebGL context loss, which the renderer already recovers from. It depends on
+  the file format, so it lands in phase 3. (Moved ahead of the brush engine
+  on 2026-12-24: losing multi-layer test setups to tab sleep was getting in
+  the way of testing.)
+- **Document navigator window (owner).** A small overview of the whole
+  document, with zoom in/out buttons that step through **whole-number zoom
+  levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are
+  even. Pinch zoom stays free-form; fractional zoom is an accepted compromise.
+- **No fit button (owner, decided).** Zooming out until the whole document
+  would fit on screen, by pinch or Ctrl+wheel, glides to a fitted view when
+  the gesture ends (the Procreate pattern). The fitted view:
+  - keeps the **nearest 90° rotation** rather than forcing the drawing
+    upright, because the owner locks device orientation and turns the drawing
+    instead;
+  - lands **near where the gesture ended**, not dragged to the center. It
+    moves only as far as needed to keep the whole document on screen;
+  - fills **90%** of the tighter dimension (80% was tried and felt too roomy;
+    the cramped feel had come from forced centering);
+  - **rounds down to a whole-number zoom** (100%, 200%, ½…) if one is within
+    15% below, for even pixels;
+  - happens only after a **deliberate zoom-out**: the gesture must end at
+    least 15% more zoomed out than it began. Pans and twists while already
+    fitted wobble the scale slightly and must not snap (owner: "I pinch
+    pretty authoritatively when I want to snap");
+  - is skipped for documents so small they'd fit even at maximum zoom, which
+    would otherwise trap the view at "fit".
+
+  Implemented in phase 2 as `Renderer.snapToFitIfZoomedOut({ startScale,
+  focus })`, with `fitState()`, `fitScale()` and `wholeZoomBelow()` in the
+  viewport module.
+- **Two-finger tap = undo, three-finger tap = redo (owner).** A tap is a touch
+  gesture under 350 ms in which no finger moves more than 15 px. A recognized
+  tap restores the view, undoing the nudge the fingers gave it. Implemented in
+  the phase-2 harness; it moves to `@minxel/input` with the rest of the gesture
+  handling.
+- **Autosave needs a "pixels changed" signal (to do in phase 3; review,
+  2026-12-24).** `paletteVersion`/`layersVersion` don't move on pixel edits,
+  and `takeDirtyTiles()` is drained by the renderer, so autosave can't learn
+  "changed since last save" today. Add e.g. a document-wide edit generation
+  (bumped on every change, pixel or not) as part of the autosave design. The
+  same need arises for a second view of one document (the navigator), which
+  may also call for per-tile generation counters instead of the single
+  consumer dirty-tile drain (§3).
+- **Autosave keeps full history (owner, decided).** Once minxel is complete
+  enough for multi-hour sessions, measure how large saved history gets. If
+  needed, especially on lightweight devices, add automatic history trimming
+  (keep the last N actions per chain, flatten the rest into the layer's
+  pixels).
+- **Manual save: optional "flatten history" (owner).** Saving a working file
+  offers to drop history, keeping palette-indexed layers. Same mechanism as
+  the per-layer flatten in §2.
+- **Long-term readable exports (owner).** If the notes app ever dies, drawings
+  must still open in ordinary software. Export to common image formats, with
+  **PNG as the default**. PNG has an _indexed-color_ mode (a palette of up to
+  256 colors, plus a transparency entry for index 0), which matches minxel's
+  pixel model exactly: a flattened document exports losslessly as an 8-bit
+  indexed PNG, small and readable everywhere, with the palette preserved.
+  Other formats (lossless WebP, GIF) can come later if wanted.
+- **UX passes (owner).** Both small-screen (phones, including small phones)
+  and large-screen UX need dedicated design passes. The current page is a
+  debug harness, not a UI.

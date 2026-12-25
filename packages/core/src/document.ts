@@ -37,6 +37,16 @@ export type Chain =
   | { readonly kind: "palette" }
   | { readonly kind: "layers" };
 
+/** Width and height of a tile, in pixels. Tiles are numbered row by row. */
+export const TILE_SIZE = 64;
+
+/** A tile whose pixels changed. See {@link MinxelDocument.takeDirtyTiles}. */
+export interface DirtyTile {
+  readonly layerId: number;
+  /** Tile number: column `tile % tilesAcross`, row `tile / tilesAcross`. */
+  readonly tile: number;
+}
+
 /** Undo and redo depth of the active chain. */
 export interface HistoryDepth {
   readonly undo: number;
@@ -65,10 +75,13 @@ export interface HistoryDepth {
 export class MinxelDocument {
   // `#` makes the field truly private (enforced at runtime, not just by TS).
   #wasm: WasmDocument;
+  // The engine's memory, needed to view tile bytes in place (see tileView).
+  #memory: WebAssembly.Memory;
 
   /** Use `MinxelCore.createDocument` rather than calling this directly. */
-  constructor(wasm: WasmDocument) {
+  constructor(wasm: WasmDocument, memory: WebAssembly.Memory) {
     this.#wasm = wasm;
+    this.#memory = memory;
   }
 
   get width(): number {
@@ -183,9 +196,21 @@ export class MinxelDocument {
     this.#wasm.drawLine(x0, y0, x1, y1, color);
   }
 
-  /** Close the edit. Returns whether any pixel actually changed. */
+  /**
+   * Close the edit. Returns whether any pixel actually changed. An edit that
+   * changed nothing acts like `cancelEdit`: nothing is recorded, and undo/redo
+   * go back to the chain that was active before `beginEdit`.
+   */
   endEdit(): boolean {
     return this.#wasm.endEdit();
+  }
+
+  /**
+   * Abandon the edit: every pixel it changed goes back, nothing is recorded,
+   * and undo/redo go back to the chain that was active before `beginEdit`.
+   */
+  cancelEdit(): void {
+    this.#wasm.cancelEdit();
   }
 
   get isEditing(): boolean {
@@ -225,6 +250,60 @@ export class MinxelDocument {
   /** Redo on the active chain. Returns whether anything was redone. */
   redo(): boolean {
     return this.#wasm.redo();
+  }
+
+  // ----- change tracking (for renderers) ------------------------------------
+  // A renderer keeps a GPU copy of the document and needs to know what to
+  // update. Versions say "the palette / the layer list changed"; dirty tiles
+  // say which 64×64 blocks of pixels changed.
+
+  /**
+   * Changes whenever any palette slot changes (a color, or whether it's
+   * listed). Compare with the last value seen.
+   */
+  get paletteVersion(): number {
+    return this.#wasm.paletteVersion();
+  }
+
+  /** Changes whenever layers are added, removed, moved, renamed, shown or hidden. */
+  get layersVersion(): number {
+    return this.#wasm.layersVersion();
+  }
+
+  /**
+   * Tiles whose pixels changed since the last call. Calling clears the list,
+   * so only one consumer (one renderer) should call this per document.
+   */
+  takeDirtyTiles(): DirtyTile[] {
+    const packed = this.#wasm.takeDirtyTiles();
+    const tiles: DirtyTile[] = [];
+    for (let i = 0; i + 1 < packed.length; i += 2) {
+      tiles.push({ layerId: packed[i] ?? 0, tile: packed[i + 1] ?? 0 });
+    }
+    return tiles;
+  }
+
+  /** The palette as 256 RGBA entries (1024 bytes). Index 0 is transparent. */
+  paletteRgba(): Uint8Array<ArrayBuffer> {
+    // A fresh copy, like compositeRgba (see the note there).
+    return this.#wasm.paletteRgba() as Uint8Array<ArrayBuffer>;
+  }
+
+  /**
+   * A tile's 64×64 palette indices, viewed directly inside the engine's memory
+   * (no copy), or `undefined` if the tile is empty (all transparent).
+   *
+   * The view is only valid until the next call into the engine, on any
+   * document, even a read like `layers()`. Changes can replace or free tiles,
+   * and any call that allocates can grow the engine's memory, which detaches
+   * every existing view. Use it immediately (e.g. pass it straight to WebGL)
+   * and don't keep it.
+   */
+  tileView(layerId: number, tile: number): Uint8Array<ArrayBuffer> | undefined {
+    const address = this.#wasm.tilePtr(layerId, tile);
+    if (address === 0) return undefined;
+    // `memory.buffer` is re-read on every call because growth replaces it.
+    return new Uint8Array(this.#memory.buffer as ArrayBuffer, address, TILE_SIZE * TILE_SIZE);
   }
 
   // ----- output -------------------------------------------------------------
