@@ -36,7 +36,8 @@ pixels, where its precision is invisible):
   of a turn; stamp centers on the same 1/16 px grid; `docs/brush-engine.md`
   §10b): soft edges would show finer differences;
 - the brush fill rule (a pixel is painted when its center is inside; shapes
-  too thin for that become one-pixel lines) and the ¼-pixel curve tolerance
+  too thin for that become one-pixel lines; tiny shapes between pixel
+  centers paint the pixel under their middle) and the ¼-pixel curve tolerance
   for tip outlines;
 - nearest-neighbor display at fractional zoom (§3, renderer).
 

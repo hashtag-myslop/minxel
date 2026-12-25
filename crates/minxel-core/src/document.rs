@@ -439,9 +439,11 @@ impl Document {
     pub fn begin_stroke(&mut self, brush: &Brush, color: u8) -> Result<(), Error> {
         brush.validate()?;
         self.check_pixel_color(color)?;
-        self.begin_edit()?;
+        // Build the stroke before opening the edit, so nothing about the
+        // document has changed if building it were ever to fail.
         let mut stroke = Box::new(Stroke::new(brush.clone()));
         stroke.color = color;
+        self.begin_edit()?;
         self.stroke = Some(stroke);
         Ok(())
     }

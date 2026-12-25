@@ -7,6 +7,8 @@
 //! from the pure-Rust `libm` crate, which computes the same bits everywhere.
 //! That keeps brush output deterministic (see docs/brush-engine.md §7).
 
+use std::f64::consts::TAU;
+
 use super::TipPoint;
 
 /// A 2D point or vector.
@@ -219,13 +221,24 @@ fn arc(center: Vec2, radius: f64, start: f64, sweep: f64, px_per_unit: f64) -> V
         .collect()
 }
 
+/// A circle as a polygon, symmetric about both axes: its segment count is a
+/// multiple of 4, and its vertices sit half a step off the axes, so it has
+/// edges facing straight up, down, left and right. Squashed into an
+/// ellipse, its narrowest band then runs exactly along the ellipse's axis
+/// (with a vertex on each axis instead, a thin squashed nib would draw its
+/// line a few degrees tilted).
 fn circle(center: Vec2, radius: f64, px_per_unit: f64) -> Vec<Vec2> {
     if radius <= 0.0 {
         return vec![center];
     }
-    let mut points = arc(center, radius, 0.0, std::f64::consts::TAU, px_per_unit);
-    points.pop(); // the last point repeats the first
-    points
+    let n = arc_segments(TAU, radius * px_per_unit).next_multiple_of(4);
+    let step = TAU / n as f64;
+    (0..n)
+        .map(|i| {
+            let angle = (i as f64 + 0.5) * step;
+            center.add(Vec2::new(libm::cos(angle), libm::sin(angle)).scale(radius))
+        })
+        .collect()
 }
 
 /// The convex outline around two circles (possibly of different sizes):
@@ -281,6 +294,10 @@ fn rounded_polygon(pts: &[Vec2], tip: &[TipPoint], px_per_unit: f64) -> Vec<Vec2
     out
 }
 
+/// Hull points closer than this (in tip units, about a millionth of a
+/// millionth of the tip box) are treated as one.
+const MERGE_DISTANCE: f64 = 1e-9;
+
 /// The narrowest band (strip between two parallel lines) a shape fits in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Band {
@@ -300,7 +317,16 @@ pub(crate) struct Band {
 /// point farthest from the current edge only ever moves forward. So one lap
 /// around the hull checks every candidate.
 pub(crate) fn narrowest_band(points: &[Vec2]) -> Band {
-    let hull = convex_hull(points.to_vec());
+    let mut hull = convex_hull(points.to_vec());
+    // Merge hull points a rounding error apart (where two rounded corners
+    // meet, one corner's arc end and the next one's start are computed
+    // differently). An edge that short has no meaningful direction, and
+    // the calipers below would measure distances from it in a random one.
+    let near = |p: &Vec2, q: &Vec2| p.sub(*q).length() < MERGE_DISTANCE;
+    hull.dedup_by(|p, q| near(p, q));
+    while hull.len() > 1 && near(&hull[0], &hull[hull.len() - 1]) {
+        hull.pop();
+    }
     let n = hull.len();
     if n < 3 {
         // A point or a line: no width, and the "band" is the line itself.
@@ -334,7 +360,7 @@ pub(crate) fn narrowest_band(points: &[Vec2]) -> Band {
     let along = hull[(i + 1) % n]
         .sub(a)
         .normalized()
-        .expect("hull edges have length");
+        .expect("hull points closer than MERGE_DISTANCE were merged");
     let across = Vec2::new(-along.y, along.x);
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in &hull {
@@ -427,8 +453,10 @@ mod tests {
     #[test]
     fn a_capsule_is_convex_and_spans_both_circles() {
         let o = flatten(&[tp(-0.4, 0.0, 0.1), tp(0.4, 0.0, 0.1)], 100.0);
+        // The ends reach 0.5 (the circles' vertices sit half a step off the
+        // axis, so within the curve tolerance of it).
         let max_x = o.iter().map(|p| p.x).fold(f64::MIN, f64::max);
-        assert!(close(max_x, 0.5));
+        assert!(max_x <= 0.5 && max_x > 0.5 - 0.25 / 100.0, "{max_x}");
         assert!(doubled_area(&o).abs() > 0.0);
     }
 
@@ -540,14 +568,50 @@ mod tests {
             "{band:?}"
         );
         // A circle's band is about its diameter; a line's is the line.
+        // (Within the curve tolerance on each side: ¼ px of 400 px.)
         let circle = flatten(&[tp(0.0, 0.0, 0.5)], 400.0);
-        assert!((narrowest_band(&circle).width - 1.0).abs() < 1e-3);
+        let width = narrowest_band(&circle).width;
+        assert!(width <= 1.0 && width > 1.0 - 2.0 * 0.25 / 400.0, "{width}");
         let line = narrowest_band(&[v(0.0, 0.0), v(3.0, 1.0)]);
         assert_eq!(line.width, 0.0);
         assert_eq!((line.from, line.to), (v(0.0, 0.0), v(3.0, 1.0)));
         // Collinear points are a line too.
         let flat = narrowest_band(&[v(0.0, 0.0), v(1.0, 1.0), v(2.0, 2.0)]);
         assert_eq!(flat.width, 0.0);
+    }
+
+    #[test]
+    fn circles_are_symmetric_about_both_axes() {
+        for px in [2.0, 6.0, 37.0, 400.0] {
+            let c = flatten(&[tp(0.0, 0.0, 0.5)], px);
+            assert_eq!(c.len() % 4, 0, "{px}");
+            // A squashed circle's band runs exactly along its long axis.
+            let ellipse: Vec<Vec2> = c.iter().map(|p| Vec2::new(p.x, p.y * 0.2)).collect();
+            let band = narrowest_band(&ellipse);
+            assert!(close(band.from.y, 0.0) && close(band.to.y, 0.0), "{band:?}");
+        }
+    }
+
+    #[test]
+    fn specks_and_near_duplicates_never_break_the_band() {
+        // Rounded corners whose fillets meet leave hull points a rounding
+        // error apart; tiny tips are all such points.
+        let soft = |r: f64| [tp(0.0, -0.5, r), tp(0.5, 0.45, r), tp(-0.5, 0.45, r)];
+        for r in [0.45, 0.5, 0.6, 0.8, 1.0] {
+            for px in [1.0, 3.0, 20.0] {
+                let squashed: Vec<Vec2> = flatten(&soft(r), px)
+                    .iter()
+                    .map(|p| Vec2::new(p.x, p.y * 0.2))
+                    .collect();
+                assert!(narrowest_band(&squashed).width > 0.0);
+            }
+        }
+        let speck = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1e-13, 0.0),
+            Vec2::new(0.0, 1e-13),
+        ];
+        assert_eq!(narrowest_band(&speck).width, 0.0);
     }
 
     #[test]

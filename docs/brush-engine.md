@@ -174,28 +174,42 @@ entry. That's a new format version (2). Version-1 files stay readable.
   polygon (nonzero winding).
 - **Thin stamps:** every tip has a _narrowest band_: the thinnest strip
   between two parallel lines that holds it (measured once per stroke, by
-  "rotating calipers" over its convex hull). A stamp whose band is under a
+  "rotating calipers" over its convex hull). A stamp whose band is at most a
   pixel wide (a line tip, a sub-pixel capsule, a nib at light pressure)
   would cover pixel centers only here and there, painting dots or a broken
   line. Since the whole shape fits in a one-pixel strip, it is drawn as a
   one-pixel line along the band's center line instead, pulled in half a
   pixel at each end, ends on the 1/16 px grid. Concave and self-crossing
   tips are judged by their hull, so a V or a bowtie is only "thin" when it
-  really fits in a one-pixel strip.
-- **Tiny stamps:** a stamp at least a pixel wide every way can still miss
-  every pixel center (a shape under about 1.4 px, sitting between them). It
-  paints the pixel under its middle, so it never vanishes.
+  really fits in a one-pixel strip. Each thin stamp is its own line, so
+  when consecutive thin stamps are close (middles within a pixel), the strip
+  between their lines is filled too; otherwise a thin tip moving sideways
+  at an angle would leave a checkerboard of holes. Farther apart (a line
+  tip with wide spacing: hatching), the gaps stay.
+- **Tiny stamps:** a stamp over a pixel wide every way can still miss every
+  pixel center (a small shape sitting between them: under about 1.4 px if
+  roundish, bigger if spindly or concave). It paints the pixel under its
+  middle, so it never vanishes.
 - **Small brushes:** a 1-px round brush paints exactly the pixel under each
   stamp: one pixel per column (or row) of a horizontal (vertical) line at
   any sub-pixel offset, and diagonals as a staircase of single pixels (with
   some L-shaped corners; no "pixel-perfect" corner cleanup yet). Round tips
   centered in their box, squashed evenly, ignore both the live rotation and
   the inner rotation (turning the polygon standing in for the circle would only
-  shuffle which pixels small stamps hit). Small circles get at least 8
-  segments. A point exactly on a pixel edge belongs to the pixel left of /
+  shuffle which pixels small stamps hit). Circles are polygons of at least
+  8 segments, a multiple of 4, with vertices half a step off the axes, so
+  they're symmetric both ways and a squashed one's band runs exactly along
+  its axis. A point exactly on a pixel edge belongs to the pixel left of /
   above it, matching the fill (which counts a shape's left and top edges as
   inside), and line endpoints are put in a fixed order, so a line tip
   turned 180° paints the same pixels.
+- **Known limit, for later:** a thin tip drawn along its own direction at
+  a slant comes out up to about 2 px thick (each stamp's one-pixel line
+  lands at a slightly different sub-pixel phase, and their union widens).
+  Most visible on a calligraphy nib's hairline strokes; a 1-px round brush
+  is about 1.2 px. Same family as the L-shaped corners above. Fix with a
+  "pixel-perfect" cleanup pass, or by drawing a thin stroke as one line
+  rather than stamps. Pixel-changing, so best before stroke records ship.
 - **Spacing** is a fraction of the stamp's narrowest width (its band: a
   round tip's diameter, a square's side, a nib's thickness), but at least of
   one pixel, the width thin stamps are drawn at; never under 0.5 px. So a
@@ -227,7 +241,7 @@ entry. That's a new format version (2). Version-1 files stay readable.
   a 4096² canvas. A floor on spacing could cap that if it ever matters.
 - **Determinism is tested:** `libm` is pinned to an exact version, JSON
   numbers parse exactly (`float_roundtrip`), and a golden-output test hashes
-  the pixels of twelve fixed brushes painting one fixed stroke
+  the pixels of thirteen fixed brushes painting one fixed stroke
   (`crates/minxel-core/tests/golden-strokes.json`). Any change to brush
   pixels fails it, forcing a deliberate `ENGINE_VERSION` decision. The same
   fixture is checked natively (`cargo test`) and through the WebAssembly

@@ -38,6 +38,10 @@ const STEP_PX: f64 = 0.5;
 /// Stamps are never closer than this, in pixels: closer stamps on hard
 /// pixels would only repaint the same pixels.
 const MIN_SPACING_PX: f64 = 0.5;
+/// A stamp whose narrowest band is at most this wide, in pixels, is thin
+/// (drawn as a one-pixel line). The hair over 1 absorbs rounding, so a tip
+/// exactly a pixel wide (a 1-px square at any angle) is reliably thin.
+const THIN_PX: f64 = 1.0 + 1e-9;
 
 /// The canvas a stroke paints on, for clipping stamps.
 #[derive(Clone, Copy)]
@@ -71,6 +75,8 @@ pub(crate) struct Stroke {
     /// (turning the polygon that stands in for the circle would only shuffle
     /// which pixels small stamps hit).
     turns: bool,
+    /// The previous stamp's one-pixel line, if it was thin (see `stamp`).
+    last_thin: Option<(Vec2, Vec2)>,
     samples: Vec<Sample>,
     /// The next curve segment to draw: between `samples[next]` and `[next + 1]`.
     next_segment: usize,
@@ -121,6 +127,7 @@ impl Stroke {
             reach,
             band,
             turns,
+            last_thin: None,
             samples: Vec::new(),
             next_segment: 0,
             since_stamp: 0.0,
@@ -270,6 +277,7 @@ impl Stroke {
             || center.x - reach > canvas.width as f64 + 1.0
             || center.y - reach > canvas.height as f64 + 1.0
         {
+            self.last_thin = None;
             return Ok(());
         }
 
@@ -283,10 +291,26 @@ impl Stroke {
         // cover pixel centers only here and there: dots or a broken line.
         // It fits within a one-pixel band, so it's drawn as a one-pixel line
         // along that band instead, whatever its shape.
-        if self.band.width * size < 1.0 {
+        if self.band.width * size <= THIN_PX {
             let (from, to) = self.thin_line(transform);
+            // Each thin stamp is its own one-pixel line. Moving sideways at
+            // an angle, two consecutive lines can sit diagonally apart,
+            // leaving pixels between them unpainted (a checkerboard at
+            // 45°). So when the previous stamp's line is close (middles
+            // within a pixel), the strip between the two lines is filled
+            // too. Farther apart (a line tip with wide spacing: hatching),
+            // the gap is meant to be there.
+            if let Some((last_from, last_to)) = self.last_thin {
+                let middle = |a: Vec2, b: Vec2| a.add(b).scale(0.5);
+                if middle(last_from, last_to).sub(middle(from, to)).length() <= 1.0 {
+                    let strip = [last_from, last_to, to, from];
+                    self.filler.fill(&strip, 0..canvas.height, sink)?;
+                }
+            }
+            self.last_thin = Some((from, to));
             return pixel_line(from, to, sink);
         }
+        self.last_thin = None;
         self.stamp_points.clear();
         self.stamp_points
             .extend(self.outline.iter().map(|&p| transform.apply(p)));
@@ -294,9 +318,10 @@ impl Stroke {
             .filler
             .fill(&self.stamp_points, 0..canvas.height, sink)?;
         if !covered {
-            // At least a pixel wide every way, yet between pixel centers:
-            // a small shape (under about 1.4 px). Paint the pixel under its
-            // middle, so it never vanishes.
+            // Over a pixel wide every way, yet between pixel centers: a
+            // small shape (under about 1.4 px if roundish; a spindly or
+            // concave one can be bigger). Paint the pixel under its middle,
+            // so it never vanishes.
             let middle = snap(transform.apply(self.band.from.add(self.band.to).scale(0.5)));
             pixel_line(middle, middle, sink)?;
         }
@@ -787,6 +812,55 @@ mod tests {
                 plain,
                 "size {size}"
             );
+        }
+    }
+
+    #[test]
+    fn thin_tips_swept_sideways_at_any_angle_leave_no_holes() {
+        // A line tip (16 px) and a thin nib (8 × 0.8 px), each moved 30 px
+        // across its own direction: every pixel center well inside the
+        // swept area is painted.
+        let mut nib = round(8.0);
+        nib.tip = tip(&SQUARE);
+        nib.squash_y = 0.1;
+        for (brush, half_length) in [(line_tip(16.0, 0.0), 8.0), (nib, 4.0)] {
+            for angle in [10.0_f64, 22.5, 30.0, 45.0, 60.0, 67.5] {
+                let r = angle.to_radians();
+                let (along, across) = ((libm::cos(r), libm::sin(r)), (-libm::sin(r), libm::cos(r)));
+                let start = (32.0, 16.0);
+                let end = (start.0 + 30.0 * across.0, start.1 + 30.0 * across.1);
+                let grid = paint(
+                    brush.clone(),
+                    &[at(start.0, start.1, angle), at(end.0, end.1, angle)],
+                    1,
+                );
+                for y in 0..64 {
+                    for x in 0..64 {
+                        let (dx, dy) = (x as f64 + 0.5 - start.0, y as f64 + 0.5 - start.1);
+                        let u = dx * along.0 + dy * along.1;
+                        let v = dx * across.0 + dy * across.1;
+                        if u.abs() <= half_length - 1.5 && (1.5..=28.5).contains(&v) {
+                            assert!(grid[y * 64 + x], "{angle}°: hole at ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_tips_whose_corners_meet_are_fine() {
+        // Corner radii big enough that the fillets use up whole sides: the
+        // points where they meet are computed twice and land a rounding
+        // error apart. This used to panic when measuring the tip.
+        for radius in [0.45, 0.5, 1.0] {
+            let mut soft = round(3.0);
+            soft.tip = [(0.0, -0.5), (0.5, 0.45), (-0.5, 0.45)]
+                .iter()
+                .map(|&(x, y)| TipPoint { x, y, radius })
+                .collect();
+            soft.squash_y = 0.2;
+            assert!(count(&paint(soft, &[sample(30.0, 30.0), sample(40.0, 34.0)], 1)) > 0);
         }
     }
 
