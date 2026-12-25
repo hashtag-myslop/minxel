@@ -337,6 +337,37 @@ fn reading_detects_lies_about_contents() {
 }
 
 #[test]
+fn an_entry_inflating_past_its_size_never_outgrows_its_charge() {
+    // 4 MiB declared, 4 MiB + 1000 real. Reading must fail without the
+    // buffer ever growing beyond the declared (charged) size.
+    let size = 4 * MIB;
+    let data = vec![0u8; size + 1000];
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&data).unwrap();
+    let deflated = enc.finish().unwrap();
+    let mut locals = local_header("h", DEFLATED);
+    locals.extend(&deflated);
+    let e = Raw {
+        name: "h",
+        method: DEFLATED,
+        flags: 0,
+        crc: crc32fast::hash(&data[..size]),
+        compressed: deflated.len() as u32,
+        size: size as u32,
+        header: 0,
+        comment: 0,
+    };
+    let bytes = assemble(locals, &[e]);
+    let (result, peak) = peak_during(|| {
+        let mut b = Budget::new(size + 64 * 1024);
+        let zip = ZipReader::open(&bytes, &mut b).unwrap();
+        zip.read("h", usize::MAX, &mut b)
+    });
+    assert!(result.is_err());
+    assert!(peak < size + 128 * 1024, "peak {} KiB", peak / 1024);
+}
+
+#[test]
 fn reads_are_bounded_by_the_declared_size_and_the_budget() {
     // An entry claiming to decompress to 1 GiB: refused before allocating,
     // whether by the caller's maximum or by the budget.

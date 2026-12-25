@@ -296,8 +296,12 @@ history.bin           // every history chain, binary; deleted layers live inside
   encryption, stored/deflate only, at most 4096 entries, no overlaps or
   duplicate names, every size checked before allocating, CRC-32 verified.
   Files remain ordinary zips: `unzip`, Python's `zipfile` and Finder open
-  them, and archives re-zipped by `zip` and by macOS (with `__MACOSX/`
-  entries) still load. Dropping the zip library also removed a stray
+  them, and re-zipping a file's _contents_ (with `zip`, `bsdtar`, Python, or
+  macOS `ditto`, including its `__MACOSX/` entries) still loads. Compressing
+  the _folder_ instead (Finder "Compress <folder>", Windows "Send to
+  compressed folder") prefixes every name with the folder's, which isn't a
+  minxel layout and is refused ("missing mimetype"); accepting a single
+  common prefix is a possible later convenience. Dropping the zip library also removed a stray
   `crypto.getRandomValues` import and cut the WebAssembly to ~220 KB
   gzipped. The standard zip library remains a test-only dependency, used to
   prove interoperability both ways.
@@ -307,7 +311,7 @@ history.bin           // every history chain, binary; deleted layers live inside
   real size before it's made (the zip entry index, entry contents, painted
   tiles, lists as they grow including the copy, decoded pixels, the parsed
   manifest), and temporary buffers are released once freed, so the budget
-  bounds the load's _peak_ memory, give or take ~40 KB of decoder working
+  bounds the load's _peak_ memory, give or take ~48 KB of decoder working
   state. The default is 1 GiB; hosts pick their own via
   `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a phone
   may want less. Over budget is a clean "too large to open safely" error. A

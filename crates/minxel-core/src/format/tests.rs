@@ -525,9 +525,9 @@ fn zips_with_thousands_of_entries_are_refused_before_indexing() {
     assert!(peak < MIB, "peak {} KiB", peak / 1024);
 }
 
-/// The budget's documented exclusion: fixed working state no file controls
-/// (mostly the DEFLATE decoder's 32 KB window, plus small structs). The sweep
-/// below measured at most ~41 KB across all inputs; this is its allowance.
+/// The budget's documented exclusion: fixed working state no file controls,
+/// mainly a DEFLATE decoder (~48 KB natively: its 32 KB window plus state).
+/// This is the allowance the sweep below checks against.
 const FIXED_OVERHEAD: usize = 64 * 1024;
 
 /// Budgets to try: every 16 KiB up to 1 MiB (fine steps catch the moment
@@ -603,6 +603,12 @@ fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
         }),
     ));
     inputs.push((
+        "manifest: layers as arrays",
+        with_manifest(&small, |m| {
+            m["layers"] = serde_json::Value::Array(vec![serde_json::json!([1, "", true]); 120_000]);
+        }),
+    ));
+    inputs.push((
         "manifest: long escaped key",
         with_manifest(&small, |m| {
             m[format!("{}\n", "a".repeat(1_300_000))] = 1.into();
@@ -621,7 +627,48 @@ fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
             Some(h)
         }),
     ));
+    // An entry that decompresses to more than its directory record says
+    // (here 500 KB of history declared one byte short). Reading it must not
+    // grow the buffer past what was charged on the way to noticing.
+    let big_history = {
+        let mut d = Document::new(64, 64, &[INK]).unwrap();
+        for i in 0..2000 {
+            stroke(&mut d, (i % 64, 0), (i % 64, 63), (i % 2) as u8);
+        }
+        d.to_bytes().unwrap()
+    };
+    let declared = entry(&big_history, "history.bin").len() - 1;
+    inputs.push((
+        "history inflating past its declared size",
+        set_declared_size(&big_history, "history.bin", declared),
+    ));
     inputs
+}
+
+/// Rewrite the uncompressed size recorded for `name` in the central
+/// directory (the one minxel trusts), leaving the data alone: a file that
+/// lies about how big an entry is.
+fn set_declared_size(bytes: &[u8], name: &str, size: usize) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let n = out.len();
+    let directory = u32::from_le_bytes(out[n - 6..n - 2].try_into().unwrap()) as usize;
+    let mut pos = directory;
+    loop {
+        let name_len = u16::from_le_bytes([out[pos + 28], out[pos + 29]]) as usize;
+        let extra = u16::from_le_bytes([out[pos + 30], out[pos + 31]]) as usize;
+        let comment = u16::from_le_bytes([out[pos + 32], out[pos + 33]]) as usize;
+        if &out[pos + 46..pos + 46 + name_len] == name.as_bytes() {
+            out[pos + 24..pos + 28].copy_from_slice(&(size as u32).to_le_bytes());
+            return out;
+        }
+        pos += 46 + name_len + extra + comment;
+    }
+}
+
+#[test]
+fn an_entry_lying_about_its_size_is_refused() {
+    let bytes = budget_test_inputs().pop().unwrap().1;
+    assert!(load_error_of(Document::from_bytes(&bytes)).contains("size doesn't match"));
 }
 
 #[test]

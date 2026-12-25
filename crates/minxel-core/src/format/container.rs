@@ -14,7 +14,8 @@
 //! exactly that subset and refuses everything else. Every size is checked
 //! against the file before it's trusted, and every allocation is charged to
 //! the load's memory budget. The files are still ordinary zips: `unzip`,
-//! Finder and Python's `zipfile` open them.
+//! Finder and Python's `zipfile` open them, and re-zipping a file's
+//! *contents* with common tools produces an archive this reads.
 //!
 //! ## Zip in brief
 //!
@@ -141,8 +142,14 @@ impl ZipWriter {
         method: Method,
         fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<()> {
+        // Check everything that can fail before writing anything, so an
+        // error never leaves half a header behind. (If `fill` fails, partial
+        // data does remain: callers discard the writer on any error, as
+        // `save` does.)
         let header_offset = self.out.len();
         let name = name.as_bytes();
+        let name_len = len_u16(name.len())?;
+        let header_offset_u32 = len_u32(header_offset)?;
         put_u32(&mut self.out, LOCAL_SIGNATURE);
         put_u16(&mut self.out, VERSION); // version needed to extract
         put_u16(&mut self.out, 0); // flags
@@ -152,7 +159,7 @@ impl ZipWriter {
         put_u32(&mut self.out, 0); // CRC-32, patched below
         put_u32(&mut self.out, 0); // compressed size, patched below
         put_u32(&mut self.out, 0); // uncompressed size, patched below
-        put_u16(&mut self.out, len_u16(name.len())?);
+        put_u16(&mut self.out, name_len);
         put_u16(&mut self.out, 0); // extra field length
         self.out.extend_from_slice(name);
 
@@ -195,13 +202,13 @@ impl ZipWriter {
         put_u16(&mut self.central, DOS_TIME);
         put_u16(&mut self.central, DOS_DATE);
         self.central.extend_from_slice(&patch); // CRC-32 and both sizes
-        put_u16(&mut self.central, len_u16(name.len())?);
+        put_u16(&mut self.central, name_len);
         put_u16(&mut self.central, 0); // extra field length
         put_u16(&mut self.central, 0); // comment length
         put_u16(&mut self.central, 0); // disk number
         put_u16(&mut self.central, 0); // internal attributes
         put_u32(&mut self.central, 0); // external attributes
-        put_u32(&mut self.central, len_u32(header_offset)?);
+        put_u32(&mut self.central, header_offset_u32);
         self.central.extend_from_slice(name);
         self.count += 1;
         Ok(())
@@ -413,7 +420,12 @@ impl<'a> ZipReader<'a> {
         }
         budget.charge(entry.size, name)?;
         let compressed = &self.bytes[entry.data.clone()];
-        let mut out = Vec::with_capacity(entry.size);
+        // `try_reserve_exact`, not `with_capacity`: an impossible size (over
+        // 2 GiB on 32-bit WebAssembly, or more than the system will give)
+        // becomes an error instead of a crash.
+        let mut out = Vec::new();
+        out.try_reserve_exact(entry.size)
+            .map_err(|_| Error::InvalidFile(format!("{name} is too large to open")))?;
         match entry.method {
             Method::Stored => {
                 if compressed.len() != entry.size {
@@ -422,13 +434,22 @@ impl<'a> ZipReader<'a> {
                 out.extend_from_slice(compressed);
             }
             Method::Deflated => {
-                // Decompress at most one byte past the promised size: enough
-                // to notice a lie, never enough to allocate more than charged.
-                DeflateDecoder::new(compressed)
-                    .take(entry.size as u64 + 1)
+                // Decompress exactly the promised size into the buffer, which
+                // already has exactly that much room, so it never grows. Then
+                // try for one more byte into a 1-byte stack buffer: any byte
+                // there means the entry lied about its size. (Reading "size
+                // + 1" into the Vec instead would make it double its
+                // capacity just to hold that one byte.)
+                let mut decoder = DeflateDecoder::new(compressed);
+                (&mut decoder)
+                    .take(entry.size as u64)
                     .read_to_end(&mut out)
                     .map_err(|e| damaged(format!("{name}: {e}")))?;
-                if out.len() != entry.size {
+                let mut extra = [0u8; 1];
+                let more = decoder
+                    .read(&mut extra)
+                    .map_err(|e| damaged(format!("{name}: {e}")))?;
+                if out.len() != entry.size || more != 0 {
                     return Err(damaged(format!(
                         "{name}: size doesn't match its directory record"
                     )));
@@ -520,9 +541,10 @@ fn read_central_record(
 /// directory's). The data must end before the central directory.
 fn locate_data(bytes: &[u8], entry: &mut Entry, directory_start: usize) -> Result<(), Error> {
     let header = entry.header;
-    // (`header < directory_start <= bytes.len()` once this passes, so the
-    // small additions below can't overflow. Only `compressed`, which comes
-    // straight from the file, needs a checked add.)
+    // (`header < directory_start <= bytes.len()` once this passes, so adding
+    // the header and name lengths can't overflow. The adds after that use
+    // `checked_add`: `compressed` comes straight from the file, and checking
+    // `extra_len` too costs nothing.)
     if header >= directory_start || directory_start - header < LOCAL_LEN {
         return Err(damaged("entry out of range"));
     }

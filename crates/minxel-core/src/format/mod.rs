@@ -18,9 +18,6 @@
 //! - **Saving is deterministic.** The same document always produces the same
 //!   bytes: fixed zip timestamps, a fixed entry order, no clock. Identical
 //!   files make diffing and syncing simpler.
-//!
-//! The zip container itself is read and written by minxel's own strict
-//! `container` module, not a general zip library; see there for why.
 //! - **Loading trusts nothing.** Files can be truncated, corrupted, made by a
 //!   newer minxel, or crafted. Everything is validated before a `Document` is
 //!   built, so the engine's invariants hold for loaded documents exactly as
@@ -29,6 +26,9 @@
 //!   to a memory `Budget` first (see `budget`). A bad *or merely enormous*
 //!   file is an error, not a crash. That matters because in WebAssembly,
 //!   running out of memory aborts the engine.
+//!
+//! The zip container itself is read and written by minxel's own strict
+//! `container` module, not a general zip library; see there for why.
 
 mod budget;
 mod chains;
@@ -515,7 +515,12 @@ fn decode_png(
         ));
     }
     let size = reader.output_buffer_size().ok_or("image too large")?;
-    let mut buffer = vec![0u8; size];
+    // Fallible, like the container's reads: never a crash on a failed allocation.
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(size)
+        .map_err(|_| "image too large to open")?;
+    buffer.resize(size, 0);
     let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
     buffer.truncate(frame.buffer_size());
     if buffer.len() != pixels {

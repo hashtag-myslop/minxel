@@ -222,7 +222,7 @@ real size before making them (the entry index, entry contents at their
 declared size, decoded layer pixels, painted tiles, history entries and
 tiles, deleted layers, the parsed manifest). It releases temporary buffers
 once freed, so a budget (1 GiB by default, adjustable by the host) bounds the
-load's peak memory, give or take ~40 KB of decoder working state. It refuses
+load's peak memory, give or take ~48 KB of decoder working state. It refuses
 a `manifest.json` larger than the most the engine can write (~1.6 MiB) and
 checks everything the manifest alone can show (ids, names, layer count,
 active layer) before decoding any pixels.
