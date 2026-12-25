@@ -117,10 +117,20 @@ pub struct Brush {
     /// Pressure → stamp density multiplier (2 = stamps twice as close).
     #[serde(default)]
     pub pressure_density: PressureCurve,
+    /// "Pixel perfect" (default on): where the brush is small enough that
+    /// each stamp is a single pixel, the stroke is drawn as a clean pixel
+    /// path, with L-shaped corners removed (the pixel-art convention, as in
+    /// Aseprite). Has no effect on bigger stamps. See `stroke`.
+    #[serde(default = "yes")]
+    pub pixel_perfect: bool,
 }
 
 fn one() -> f64 {
     1.0
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn format_version() -> u32 {
@@ -333,6 +343,7 @@ mod tests {
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
             pressure_density: PressureCurve::default(),
+            pixel_perfect: true,
         }
     }
 

@@ -25,7 +25,7 @@
 //! **Input is quantized on arrival** (see `Sample::quantized`), so what is
 //! painted live is exactly what a recorded stroke will replay.
 
-use super::fill::{Filler, SpanSink, pixel_line};
+use super::fill::{Filler, pixel_line, pixel_of};
 use super::geometry::{Affine, Band, Vec2, flatten, merge_repeats, narrowest_band};
 use super::{Brush, Sample, snap_position};
 use crate::error::Error;
@@ -42,6 +42,19 @@ const MIN_SPACING_PX: f64 = 0.5;
 /// (drawn as a one-pixel line). The hair over 1 absorbs rounding, so a tip
 /// exactly a pixel wide (a 1-px square at any angle) is reliably thin.
 const THIN_PX: f64 = 1.0 + 1e-9;
+
+/// Where a stroke paints: the layer, seen through what the brush engine
+/// needs. The document implements it over the active layer; tests over a
+/// plain grid.
+pub(crate) trait Target {
+    /// Paint the stroke's color on row `y`, columns `x0..x1` (end excluded),
+    /// clipped to the canvas.
+    fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error>;
+    /// The palette index at (x, y) right now; 0 off the canvas.
+    fn pixel(&self, x: i32, y: i32) -> u8;
+    /// Set (x, y) back to `value` (pixel-perfect strokes take back corners).
+    fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error>;
+}
 
 /// The canvas a stroke paints on, for clipping stamps.
 #[derive(Clone, Copy)]
@@ -78,6 +91,8 @@ pub(crate) struct Stroke {
     turns: bool,
     /// The previous stamp's one-pixel line, if it was thin (see `stamp`).
     last_thin: Option<(Vec2, Vec2)>,
+    /// The pixel-perfect path so far (see `PixelPath`).
+    path: PixelPath,
     samples: Vec<Sample>,
     /// The next curve segment to draw: between `samples[next]` and `[next + 1]`.
     next_segment: usize,
@@ -136,6 +151,7 @@ impl Stroke {
             band,
             turns,
             last_thin: None,
+            path: PixelPath::default(),
             samples: Vec::new(),
             next_segment: 0,
             since_stamp: 0.0,
@@ -155,7 +171,7 @@ impl Stroke {
         &mut self,
         samples: &[Sample],
         canvas: Canvas,
-        sink: &mut SpanSink,
+        target: &mut dyn Target,
     ) -> Result<(), Error> {
         if !samples.iter().all(Sample::is_finite) {
             return Err(Error::InvalidSample);
@@ -166,11 +182,11 @@ impl Stroke {
             if self.samples.len() == 1 {
                 // The very first sample gets a stamp right away, so a tap
                 // leaves a dot.
-                self.stamp(sample, canvas, sink)?;
+                self.stamp(sample, canvas, target)?;
             }
             // A segment can be drawn once the sample after its end exists.
             while self.next_segment + 2 < self.samples.len() {
-                self.draw_segment(self.next_segment, canvas, sink)?;
+                self.draw_segment(self.next_segment, canvas, target)?;
                 self.next_segment += 1;
             }
         }
@@ -178,9 +194,9 @@ impl Stroke {
     }
 
     /// The stroke has ended: draw what's left of the path.
-    pub fn finish(&mut self, canvas: Canvas, sink: &mut SpanSink) -> Result<(), Error> {
+    pub fn finish(&mut self, canvas: Canvas, target: &mut dyn Target) -> Result<(), Error> {
         while self.next_segment + 1 < self.samples.len() {
-            self.draw_segment(self.next_segment, canvas, sink)?;
+            self.draw_segment(self.next_segment, canvas, target)?;
             self.next_segment += 1;
         }
         Ok(())
@@ -188,7 +204,12 @@ impl Stroke {
 
     /// Walk the curve from `samples[i]` to `samples[i + 1]`, stamping at the
     /// brush's spacing.
-    fn draw_segment(&mut self, i: usize, canvas: Canvas, sink: &mut SpanSink) -> Result<(), Error> {
+    fn draw_segment(
+        &mut self,
+        i: usize,
+        canvas: Canvas,
+        target: &mut dyn Target,
+    ) -> Result<(), Error> {
         let at = |k: usize| {
             let s = self.samples[k];
             Vec2::new(s.x, s.y)
@@ -243,7 +264,7 @@ impl Stroke {
                     rotation,
                     time: s1.time + (s2.time - s1.time) * u,
                 };
-                self.stamp(stamp, canvas, sink)?;
+                self.stamp(stamp, canvas, target)?;
                 distance -= along;
                 previous = position;
                 self.since_stamp = 0.0;
@@ -270,7 +291,7 @@ impl Stroke {
 
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
     /// to the sample's position.
-    fn stamp(&mut self, at: Sample, canvas: Canvas, sink: &mut SpanSink) -> Result<(), Error> {
+    fn stamp(&mut self, at: Sample, canvas: Canvas, target: &mut dyn Target) -> Result<(), Error> {
         let size = self.brush.size * self.brush.pressure_size.apply(at.pressure);
         let center = Vec2::new(at.x, at.y);
         #[cfg(test)]
@@ -286,6 +307,7 @@ impl Stroke {
             || center.y - reach > canvas.height as f64 + 1.0
         {
             self.last_thin = None;
+            self.path = PixelPath::default();
             return Ok(());
         }
 
@@ -301,6 +323,13 @@ impl Stroke {
         // along that band instead, whatever its shape.
         if self.band.width * size <= THIN_PX {
             let (from, to) = self.thin_line(transform);
+            // A stamp that is a single pixel joins the pixel-perfect path.
+            if from == to && self.brush.pixel_perfect {
+                self.last_thin = None;
+                return self.path.step(pixel_of(from), target);
+            }
+            self.path = PixelPath::default();
+            let mut sink = |y: i32, x0: i32, x1: i32| target.fill_span(y, x0, x1);
             // Each thin stamp is its own one-pixel line. Moving sideways at
             // an angle, two consecutive lines can sit diagonally apart,
             // leaving pixels between them unpainted (a checkerboard at
@@ -320,26 +349,28 @@ impl Stroke {
                 let distance = middle(last_from, last_to).sub(middle(from, to)).length();
                 if self.spacing(at.pressure) <= 1.0 && distance <= 1.5 {
                     let strip = [last_from, last_to, to, from];
-                    self.filler.fill(&strip, 0..canvas.height, sink)?;
+                    self.filler.fill(&strip, 0..canvas.height, &mut sink)?;
                 }
             }
             self.last_thin = Some((from, to));
-            return pixel_line(from, to, sink);
+            return pixel_line(from, to, &mut sink);
         }
         self.last_thin = None;
+        self.path = PixelPath::default();
+        let mut sink = |y: i32, x0: i32, x1: i32| target.fill_span(y, x0, x1);
         self.stamp_points.clear();
         self.stamp_points
             .extend(self.outline.iter().map(|&p| transform.apply(p)));
         let covered = self
             .filler
-            .fill(&self.stamp_points, 0..canvas.height, sink)?;
+            .fill(&self.stamp_points, 0..canvas.height, &mut sink)?;
         if !covered {
             // Over a pixel wide every way, yet between pixel centers: a
             // small shape (under about 1.4 px if roundish; a spindly or
             // concave one can be bigger). Paint the pixel under its middle,
             // so it never vanishes.
             let middle = snap(transform.apply(self.band.from.add(self.band.to).scale(0.5)));
-            pixel_line(middle, middle, sink)?;
+            pixel_line(middle, middle, &mut sink)?;
         }
         Ok(())
     }
@@ -372,6 +403,63 @@ impl Stroke {
 fn snap(p: Vec2) -> Vec2 {
     Vec2::new(snap_position(p.x), snap_position(p.y))
 }
+/// **Pixel-perfect strokes.** When every stamp is a single pixel, a stroke
+/// is a path of pixels, each touching the one before. Wherever the path
+/// turns a corner it tends to leave an "L": three pixels where the middle
+/// one touches both neighbours side-on and those two touch diagonally.
+/// Pixel artists remove those middle pixels: the line then steps cleanly
+/// from diagonal to diagonal. (Aseprite calls this "pixel perfect".)
+///
+/// Each new pixel is painted at once, so drawing shows no lag. But the
+/// newest pixel is provisional: if the next one turns it into the middle of
+/// an L, it is put back to the value it had just before being painted.
+/// (Which keeps it painted, if this stroke had already crossed that pixel.)
+/// Pixels that don't touch (a dotted brush with wide spacing) never form an
+/// L, so the rule never removes them.
+#[derive(Default)]
+struct PixelPath {
+    /// The pixel before `last`: settled, never taken back.
+    before: Option<(i32, i32)>,
+    /// The newest pixel, and the value it had before this stroke painted
+    /// it (for taking it back).
+    last: Option<((i32, i32), u8)>,
+}
+
+impl PixelPath {
+    /// The path reaches pixel `p`.
+    fn step(&mut self, p: (i32, i32), target: &mut dyn Target) -> Result<(), Error> {
+        let paint = |p: (i32, i32), target: &mut dyn Target| {
+            let was = target.pixel(p.0, p.1);
+            target.fill_span(p.1, p.0, p.0 + 1)?;
+            Ok::<_, Error>((p, was))
+        };
+        match (self.before, self.last) {
+            // Still on the same pixel: nothing new.
+            (_, Some((last, _))) if last == p => {}
+            // The newest pixel turned out to be an L's corner: take it back,
+            // and `p` takes its place after `before`.
+            (Some(before), Some((last, was))) if is_l_corner(before, last, p) => {
+                target.restore(last.0, last.1, was)?;
+                self.last = Some(paint(p, target)?);
+            }
+            // Otherwise the newest pixel is settled, and `p` is the newest.
+            (_, last) => {
+                self.before = last.map(|(pixel, _)| pixel);
+                self.last = Some(paint(p, target)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `b` is the corner of an L from `a` to `c`: side-on to both, while
+/// `a` and `c` touch diagonally.
+fn is_l_corner(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> bool {
+    let side_on = |p: (i32, i32), q: (i32, i32)| (p.0 - q.0).abs() + (p.1 - q.1).abs() == 1;
+    let diagonal = (a.0 - c.0).abs() == 1 && (a.1 - c.1).abs() == 1;
+    side_on(a, b) && side_on(b, c) && diagonal
+}
+
 /// The turn from angle `a` to `b` (degrees) the short way round: −180..180.
 fn shortest_turn(a: f64, b: f64) -> f64 {
     let d = b - a;
@@ -441,6 +529,7 @@ mod tests {
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
             pressure_density: PressureCurve::default(),
+            pixel_perfect: true,
         }
     }
 
@@ -459,23 +548,63 @@ mod tests {
         height: 64,
     };
 
-    /// Run a stroke into a 64×64 grid, adding samples in batches of `batch`.
-    fn paint(brush: Brush, samples: &[Sample], batch: usize) -> Vec<bool> {
-        let mut grid = vec![false; 64 * 64];
-        let mut sink = |y: i32, x0: i32, x1: i32| {
+    /// A 64×64 canvas of palette indices for tests: strokes paint 1.
+    struct Grid {
+        cells: Vec<u8>,
+        /// How many spans were painted.
+        spans: usize,
+    }
+
+    impl Grid {
+        fn new() -> Self {
+            Grid {
+                cells: vec![0; 64 * 64],
+                spans: 0,
+            }
+        }
+
+        fn painted(&self) -> Vec<bool> {
+            self.cells.iter().map(|&c| c != 0).collect()
+        }
+    }
+
+    impl Target for Grid {
+        fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error> {
+            self.spans += 1;
             if (0..64).contains(&y) {
                 for x in x0.max(0)..x1.min(64) {
-                    grid[(y * 64 + x) as usize] = true;
+                    self.cells[(y * 64 + x) as usize] = 1;
                 }
             }
             Ok(())
-        };
+        }
+
+        fn pixel(&self, x: i32, y: i32) -> u8 {
+            let inside = (0..64).contains(&x) && (0..64).contains(&y);
+            if inside {
+                self.cells[(y * 64 + x) as usize]
+            } else {
+                0
+            }
+        }
+
+        fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error> {
+            if (0..64).contains(&x) && (0..64).contains(&y) {
+                self.cells[(y * 64 + x) as usize] = value;
+            }
+            Ok(())
+        }
+    }
+
+    /// Run a stroke into a 64×64 grid, adding samples in batches of `batch`.
+    fn paint(brush: Brush, samples: &[Sample], batch: usize) -> Vec<bool> {
+        let mut grid = Grid::new();
         let mut stroke = Stroke::new(brush);
         for chunk in samples.chunks(batch) {
-            stroke.add(chunk, CANVAS, &mut sink).unwrap();
+            stroke.add(chunk, CANVAS, &mut grid).unwrap();
         }
-        stroke.finish(CANVAS, &mut sink).unwrap();
-        grid
+        stroke.finish(CANVAS, &mut grid).unwrap();
+        grid.painted()
     }
 
     fn count(grid: &[bool]) -> usize {
@@ -796,7 +925,7 @@ mod tests {
         let mut hatch = line_tip(10.0, 0.0);
         hatch.spacing = 3.0;
         let mut stroke = Stroke::new(hatch);
-        let mut sink = |_: i32, _: i32, _: i32| Ok(());
+        let mut sink = Grid::new();
         stroke
             .add(&[sample(5.0, 30.0), sample(50.0, 30.0)], CANVAS, &mut sink)
             .unwrap();
@@ -916,14 +1045,136 @@ mod tests {
         }
     }
 
+    /// Painted pixels that are the corner of an L: painted neighbours both
+    /// side-on horizontally and side-on vertically.
+    fn l_corners(grid: &[bool]) -> usize {
+        let at = |x: i32, y: i32| {
+            (0..64).contains(&x) && (0..64).contains(&y) && grid[(y * 64 + x) as usize]
+        };
+        (0..64 * 64)
+            .filter(|&i: &i32| {
+                let (x, y) = (i % 64, i / 64);
+                at(x, y) && (at(x - 1, y) || at(x + 1, y)) && (at(x, y - 1) || at(x, y + 1))
+            })
+            .count()
+    }
+
+    /// A wavy path across the grid: curves in every direction.
+    fn wave() -> Vec<Sample> {
+        (0..40)
+            .map(|i| {
+                let t = i as f64;
+                sample(4.0 + t * 1.4, 32.0 + 20.0 * libm::sin(t * 0.21))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pixel_perfect_strokes_have_no_l_corners() {
+        let plain = Brush {
+            pixel_perfect: false,
+            ..round(1.0)
+        };
+        // Diagonals and curves, at sub-pixel offsets: corners without, none with.
+        let mut corners_without = 0;
+        for k in 0..16 {
+            let o = k as f64 / 16.0;
+            let path = [sample(3.0 + o, 3.0), sample(30.0 + o, 20.0)];
+            assert_eq!(
+                l_corners(&paint(round(1.0), &path, 1)),
+                0,
+                "diagonal, offset {o}"
+            );
+            corners_without += l_corners(&paint(plain.clone(), &path, 1));
+        }
+        assert!(
+            corners_without > 0,
+            "the plain brush should show the corners removed"
+        );
+        assert_eq!(l_corners(&paint(round(1.0), &wave(), 1)), 0, "wave");
+        // A diagonal is now exactly one pixel per step along its long side.
+        let diagonal = paint(round(1.0), &[sample(3.5, 3.5), sample(30.5, 20.5)], 1);
+        assert_eq!(count(&diagonal), 28);
+    }
+
+    #[test]
+    fn pixel_perfect_keeps_crossings_and_batching() {
+        // A stroke crossing itself: taking back a corner where it crosses
+        // its own earlier pixels must not erase them.
+        // (A sample every pixel keeps the legs straight between corners.)
+        let corners: [(f64, f64); 5] = [
+            (5.5, 30.5),
+            (40.5, 30.5),
+            (40.5, 10.5),
+            (20.5, 10.5),
+            (20.5, 50.5),
+        ];
+        let mut path = vec![sample(5.5, 30.5)];
+        for leg in corners.windows(2) {
+            let ((x0, y0), (x1, y1)) = (leg[0], leg[1]);
+            let steps = (x1 - x0).abs().max((y1 - y0).abs()) as usize;
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                path.push(sample(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+            }
+        }
+        let grid = paint(round(1.0), &path, 1);
+        // Row 30, crossed by the last leg at x = 20, keeps every pixel.
+        for x in 6..38 {
+            assert!(grid[30 * 64 + x], "row 30 lost pixel {x}");
+        }
+        // Batch sizes never change the result.
+        let all = paint(round(1.0), &wave(), wave().len());
+        for batch in [1, 2, 3, 7] {
+            assert_eq!(paint(round(1.0), &wave(), batch), all, "batch {batch}");
+        }
+    }
+
+    #[test]
+    fn taking_back_a_corner_keeps_what_the_stroke_painted_before() {
+        // A loop: right along row 5, up, left, down, and back across row 5
+        // the other way. Its last turn makes (5, 5) an L-corner, but the
+        // stroke already painted (5, 5) on the way out: it must stay.
+        let steps = [
+            (3, 5),
+            (4, 5),
+            (5, 5),
+            (6, 5),
+            (7, 5), // right
+            (7, 4),
+            (7, 3), // up
+            (6, 3),
+            (5, 3), // left
+            (5, 4),
+            (5, 5),
+            (4, 5), // down, then left: (5, 5) is an L-corner
+        ];
+        let mut grid = Grid::new();
+        let mut path = PixelPath::default();
+        for p in steps {
+            path.step(p, &mut grid).unwrap();
+        }
+        assert_eq!(grid.pixel(5, 5), 1);
+        // The corners of the loop itself were taken back.
+        assert_eq!(grid.pixel(7, 5), 0);
+        assert_eq!(grid.pixel(7, 3), 0);
+    }
+
+    #[test]
+    fn pixel_perfect_leaves_dotted_brushes_alone() {
+        // One-pixel dots 3 px apart never touch, so none is taken back.
+        let dots = Brush {
+            spacing: 3.0,
+            ..round(1.0)
+        };
+        let grid = paint(dots, &[sample(4.5, 30.5), sample(52.5, 30.5)], 1);
+        assert_eq!(count(&grid), 17); // x = 4, 7, …, 52
+    }
+
     #[test]
     fn a_batch_with_a_bad_sample_is_refused_whole() {
         let mut stroke = Stroke::new(round(5.0));
-        let mut spans = 0;
-        let mut sink = |_: i32, _: i32, _: i32| {
-            spans += 1;
-            Ok(())
-        };
+        let mut sink = Grid::new();
         let batch = [
             sample(10.0, 10.0),
             sample(20.0, 10.0),
@@ -936,7 +1187,7 @@ mod tests {
         // Far-off (but finite) samples are clamped, not refused.
         assert!(stroke.add(&[sample(1e9, 0.0)], CANVAS, &mut sink).is_ok());
         // Nothing from the refused batch was painted or kept.
-        assert_eq!(spans, 0);
+        assert_eq!(sink.spans, 0);
         assert_eq!(stroke.samples.len(), 1);
     }
 
@@ -997,7 +1248,7 @@ mod tests {
             })
             .collect();
         let mut stroke = Stroke::new(brush);
-        let mut sink = |_: i32, _: i32, _: i32| Ok(());
+        let mut sink = Grid::new();
         stroke.add(&samples, CANVAS, &mut sink).unwrap();
         stroke.finish(CANVAS, &mut sink).unwrap();
         for c in &stroke.stamp_centers {

@@ -89,11 +89,18 @@ async function main() {
   const rotationSlider = $<HTMLInputElement>("rotation");
   const sizeSlider = $<HTMLInputElement>("size");
   let preset = PRESETS[1] ?? PRESETS[0];
-  /** The selected preset, at the size slider's size. */
+  const pixelPerfect = $<HTMLInputElement>("pixel-perfect");
+  /** The selected preset, at the size slider's size, pixel perfect or not. */
   const currentBrush = () => ({
     ...(preset?.brush ?? { tip: [], size: 1 }),
     size: Number(sizeSlider.value),
+    pixelPerfect: pixelPerfect.checked,
   });
+  // The grid is a renderer setting: display only, nothing to do with the document.
+  const gridToggle = $<HTMLInputElement>("grid");
+  gridToggle.onchange = () => {
+    renderer.grid = gridToggle.checked;
+  };
 
   function renderBrushControls() {
     $("presets").replaceChildren(

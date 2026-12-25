@@ -398,6 +398,14 @@ put after the brush engine on 2026-12-25.
   the document, history, view and selected color on load. A session that
   fails to open is set aside under an `unreadable-<date>` key, never
   deleted. Storage is host code (`apps/web/src/session-store.ts`), per §5.
+- **Pixel-art basics (owner, 2026-12-25).** For small canvases and the
+  coming brush texture editor:
+  - **Pixel grid** at high zoom (done): a renderer pass, fading in from 6×
+    to 10× zoom, lines one screen pixel wide along every pixel edge;
+    `Renderer.grid` turns it off. A coarser grid every N pixels (tiles,
+    textures) could come with the texture editor.
+  - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
+    corners, as in Aseprite. `docs/brush-engine.md` §10b.
 - **Document navigator window (owner).** A small overview of the whole
   document, with zoom in/out buttons that step through **whole-number zoom
   levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are

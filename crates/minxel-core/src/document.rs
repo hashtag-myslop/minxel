@@ -28,7 +28,7 @@
 //! need to be able to paint with colors that have since left the palette.
 //! Keeping removed colors out of the color picker is the UI's job.
 
-use crate::brush::stroke::{Canvas, Stroke};
+use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
 use crate::error::Error;
 use crate::history::{History, Revert};
@@ -458,10 +458,11 @@ impl Document {
             .stroke
             .as_deref_mut()
             .ok_or(Error::NoStrokeInProgress)?;
-        let layer = &mut self.layers[index];
-        let color = stroke.color;
-        let mut sink = |y: i32, x0: i32, x1: i32| layer.fill_span(y, x0, x1, color);
-        stroke.add(samples, canvas, &mut sink)
+        let mut target = LayerTarget {
+            layer: &mut self.layers[index],
+            color: stroke.color,
+        };
+        stroke.add(samples, canvas, &mut target)
     }
 
     /// Finish the stroke: paint the rest of its path and record it as one
@@ -473,10 +474,11 @@ impl Document {
             .stroke
             .as_deref_mut()
             .ok_or(Error::NoStrokeInProgress)?;
-        let layer = &mut self.layers[index];
-        let color = stroke.color;
-        let mut sink = |y: i32, x0: i32, x1: i32| layer.fill_span(y, x0, x1, color);
-        stroke.finish(canvas, &mut sink)?;
+        let mut target = LayerTarget {
+            layer: &mut self.layers[index],
+            color: stroke.color,
+        };
+        stroke.finish(canvas, &mut target)?;
         // Only once the stroke is fully painted: drop it and end its edit.
         // (Had painting failed, the stroke would still be there to cancel.)
         self.stroke = None;
@@ -806,6 +808,30 @@ impl Document {
         } else {
             Err(Error::NoSuchColor(color))
         }
+    }
+}
+
+/// The brush engine's view of the layer a stroke paints on.
+struct LayerTarget<'a> {
+    layer: &'a mut Layer,
+    color: u8,
+}
+
+impl Target for LayerTarget<'_> {
+    fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error> {
+        self.layer.fill_span(y, x0, x1, self.color)
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> u8 {
+        // Negative coordinates are off the canvas; `get` reads those as 0.
+        match (u32::try_from(x), u32::try_from(y)) {
+            (Ok(x), Ok(y)) => self.layer.raster().get(x, y),
+            _ => 0,
+        }
+    }
+
+    fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error> {
+        self.layer.fill_span(y, x, x + 1, value)
     }
 }
 
