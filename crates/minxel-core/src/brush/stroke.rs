@@ -323,9 +323,8 @@ impl Stroke {
         // Pixel perfect: a stamp that paints a single pixel joins the pixel
         // path (see `PixelPath`). Whether it does is decided by what it
         // paints, not by its shape: stamps up to 2 px across often come to
-        // one pixel (a 1.5 px round between pixel centers, a short line tip
-        // whose ends share a pixel), and tapering tails pass through those
-        // sizes. So a small stamp's spans are held back, then either handed
+        // one pixel (a 1.2 px round, a short line tip whose ends share a
+        // pixel), and tapering tails pass through those sizes. So a small stamp's spans are held back, then either handed
         // to the path as one pixel or painted as they are.
         if self.brush.pixel_perfect && reach <= 1.0 {
             let mut held = std::mem::take(&mut self.held);

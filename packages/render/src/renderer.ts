@@ -150,35 +150,46 @@ void main() {
 
 /**
  * Drawn over the layers at high zoom: a line along every document pixel
- * edge, for pixel art, exactly one screen pixel wide.
+ * edge, for pixel art, one screen pixel wide.
  *
  * Each screen pixel works out how far it lies past the last document pixel
- * edge (to its left, and above), in screen pixels: the position within the
+ * edge (to its left, and above), in screen pixels: its position within the
  * document pixel times the zoom (screen pixels per document pixel, passed
- * in exactly). Only the first screen pixel past each edge draws. Because
- * the view is a similarity transform (zoom, turn, move), that distance is
- * exact at any rotation, and a one-sided test has no ties: a test centered
- * on the edge would sit exactly on its threshold whenever pixel edges line
- * up with screen pixels (as at whole-number zooms, which fit-to-view picks),
- * and rounding would make lines vanish or double.
+ * in exactly, per axis). The screen pixel whose center lies in a window one
+ * pixel wide past the edge draws. Because the view is a similarity
+ * transform (zoom, turn, move), that distance doesn't depend on rotation.
  *
- * The document's right and bottom edges have no pixel past them, so they
- * are drawn from the inside. The color is a mid-gray at partial opacity:
- * visible over light and dark colors, faint over mid-tones.
+ * **Why the window starts 0.1 px past the edge.** Screen pixel centers sit
+ * exactly one pixel apart, so a window exactly one pixel wide can have a
+ * center on *both* ends, and then rounding decides: the line doubles or
+ * vanishes. That happens when edges fall on whole or half screen pixels,
+ * which is exactly what whole-number zooms and fit-to-view produce. Shifted
+ * by an odd fraction (0.1 px), the window's ends land on centers only for
+ * edges at .4 or .6 of a screen pixel, which those views don't produce.
+ * The shift is invisible.
+ *
+ * The document's right and bottom edges have no pixel past them, so their
+ * lines are drawn from the inside (0.1 to 1.1 px in). The color is a mid-
+ * gray at partial opacity: visible over light and dark colors, faint over
+ * mid-tones.
  */
 const GRID_SHADER = `#version 300 es
 precision highp float;
 uniform float u_opacity;
-uniform float u_pxPerDoc;  // screen (device) pixels per document pixel
+uniform vec2 u_pxPerDoc;  // screen (device) pixels per document pixel, x and y
 uniform vec2 u_docSize;
 in vec2 v_doc;
 out vec4 color;
 
+const float SHIFT = 0.1;  // screen pixels; see above
+
 void main() {
-  vec2 past = fract(v_doc) * u_pxPerDoc;
+  vec2 past = fract(v_doc - SHIFT / u_pxPerDoc) * u_pxPerDoc;
   vec2 toEnd = (u_docSize - v_doc) * u_pxPerDoc;
-  float nearest = min(min(past.x, past.y), min(toEnd.x, toEnd.y));
-  if (nearest >= 1.0) discard;
+  bool inner = min(past.x, past.y) < 1.0;
+  bool rightEdge = toEnd.x > SHIFT && toEnd.x <= 1.0 + SHIFT;
+  bool bottomEdge = toEnd.y > SHIFT && toEnd.y <= 1.0 + SHIFT;
+  if (!(inner || rightEdge || bottomEdge)) discard;
   color = vec4(0.5, 0.5, 0.5, u_opacity);
 }`;
 
@@ -550,10 +561,15 @@ export class Renderer {
     if (this.#grid && fade > 0) {
       this.#useProgram(this.#gridProgram, matrix, docSize);
       gl.uniform1f(this.#gridOpacity, GRID_OPACITY * fade);
-      // The zoom in device pixels: the canvas's own pixels per CSS pixel
-      // (as sized by #resizeIfNeeded), times the view's CSS zoom.
-      const devicePerCss = this.#canvas.width / Math.max(1, clientWidth);
-      gl.uniform1f(this.#gridPxPerDoc, this.viewport.scale * devicePerCss);
+      // The zoom in device pixels: the canvas's own pixels per CSS pixel,
+      // times the view's CSS zoom. Per axis, because #resizeIfNeeded rounds
+      // the canvas's width and height separately.
+      const scale = this.viewport.scale;
+      gl.uniform2f(
+        this.#gridPxPerDoc,
+        scale * (this.#canvas.width / Math.max(1, clientWidth)),
+        scale * (this.#canvas.height / Math.max(1, clientHeight)),
+      );
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

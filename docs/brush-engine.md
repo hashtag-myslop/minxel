@@ -208,8 +208,9 @@ entry. That's a new format version (2). Version-1 files stay readable.
   default on). Stamps that paint a single pixel join a path of pixels, each
   touching the last. That's decided by what a stamp paints, not its size:
   every stamp of the 1-px brush, and stamps up to 2 px across that happen
-  to come to one pixel (a 1.1–1.9 px brush between pixel centers, a
-  tapering tail passing through those sizes). Such small stamps' spans are
+  to come to one pixel: rounds of about 1.1–1.4 px, short line tips, and
+  tapering tails passing through those sizes. (From about 1.5 px, stamps
+  mostly paint two or more pixels.) Such small stamps' spans are
   held back to check before they're painted. Where it turns, it tends to leave an
   "L": a pixel side-on to both neighbours, which touch diagonally. Pixel
   artists remove those (Aseprite's "pixel perfect"), and so does the
