@@ -30,6 +30,11 @@ pub(crate) struct Writer<W: Write> {
 }
 
 /// Pass buffered output on once it reaches this many bytes (64 KiB).
+///
+/// Note: the compressor's output depends slightly on how its input is split
+/// into chunks, so this value is part of "the same document always produces
+/// the same bytes". Changing it changes every saved file's bytes (not their
+/// contents), so don't change it casually.
 const FLUSH_AT: usize = 1 << 16;
 
 impl<W: Write> Writer<W> {

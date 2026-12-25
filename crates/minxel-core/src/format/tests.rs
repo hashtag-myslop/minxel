@@ -6,6 +6,9 @@ use std::io::{Cursor, Read, Write};
 use super::*;
 use crate::layer::TileEdit;
 use crate::raster::TILE_AREA;
+use crate::test_alloc::peak_during;
+
+const MIB: usize = 1 << 20;
 
 const INK: Rgb = Rgb::new(34, 32, 52);
 const RED: Rgb = Rgb::new(190, 50, 40);
@@ -348,7 +351,7 @@ fn oversized_documents_are_refused_not_crashed() {
 }
 
 #[test]
-fn forged_counts_cannot_force_huge_allocations() {
+fn forged_counts_dont_reserve_memory_up_front() {
     // A history claiming millions of layers-chain entries: the count is
     // plausible for the bytes that follow, but every entry is garbage. It
     // must fail fast without reserving room for all of them up front.
@@ -362,7 +365,106 @@ fn forged_counts_cannot_force_huge_allocations() {
         h.extend(std::iter::repeat_n(0xff, 10_000_000)); // 0xff isn't a valid tag
         Some(h)
     });
-    assert!(Document::from_bytes(&forged).is_err());
+    // Measured with the counting allocator: about the 10 MB history buffer,
+    // nothing like the ~320 MB that reserving 10M entries up front would take.
+    let (result, peak) = peak_during(|| Document::from_bytes(&forged));
+    assert!(result.is_err());
+    assert!(peak < 20 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn thin_layers_cant_exceed_the_budget() {
+    // A 1×8192 canvas: every painted pixel needs its own 4 KB tile, so pixel
+    // count badly underestimates memory. 100 fully painted layers ≈ 50 MiB of
+    // tiles. Under an 8 MiB budget: refused, without ever using much more.
+    let mut d = Document::new(1, 8192, &[INK]).unwrap();
+    for i in 0..100 {
+        if i > 0 {
+            d.add_layer().unwrap();
+        }
+        stroke(&mut d, (0, 0), (0, 8191), 1);
+    }
+    let bytes = d.to_bytes().unwrap();
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 8 * MIB));
+    assert!(result.is_err());
+    assert!(peak < 12 * MIB, "peak {} MiB", peak / MIB);
+    // And with room, the same file opens, using roughly what it says.
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 128 * MIB));
+    assert!(result.is_ok());
+    assert!(peak < 128 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn empty_layers_on_a_big_canvas_reopen() {
+    // Eight empty 2048² layers cost almost nothing in memory. Charging every
+    // pixel of every layer (2 × 4 MiB × 8 = 64 MiB) instead of painted tiles
+    // and transient buffers would wrongly refuse this under a 32 MiB budget.
+    let mut d = Document::new(2048, 2048, &[INK]).unwrap();
+    for _ in 0..7 {
+        d.add_layer().unwrap();
+    }
+    let bytes = d.to_bytes().unwrap();
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 32 * MIB));
+    assert_eq!(result.unwrap().layers().len(), 8);
+    // Decoding one layer at a time: one 4 MiB pixel buffer at once, not eight.
+    assert!(peak < 16 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn many_tiny_history_entries_stay_within_budget() {
+    // 5 million empty tile edits: a few KB of file, ~120 MB of entries.
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let crafted = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0, 0, 0, 1]; // palette & layers chains empty; 1 layer
+        h.extend([0xc0, 0x96, 0xb1, 0x02]); // varint 5,000,000: undo entries
+        h.extend(std::iter::repeat_n(0, 5_000_000)); // each: an edit of 0 tiles
+        h.push(0); // redo: empty
+        Some(h)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&crafted, 64 * MIB));
+    assert!(result.is_err());
+    // The budget plus the ~5 MB history buffer, plus a list being copied while
+    // it grows; never the ~300 MB this used to reach.
+    assert!(peak < 110 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn oversized_manifests_are_refused_before_parsing() {
+    let good = messy_document().to_bytes().unwrap();
+    let huge = repack(&good, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut padded = data;
+        padded.extend(std::iter::repeat_n(b' ', 20 * MIB)); // JSON allows trailing spaces
+        Some(padded)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes(&huge));
+    assert!(load_error_of(result).contains("manifest.json is too large"));
+    assert!(peak < 4 * MIB, "peak {} MiB", peak / MIB);
+}
+
+fn load_error_of(result: Result<Document, Error>) -> String {
+    match result {
+        Err(Error::InvalidFile(why)) => why,
+        other => panic!("expected InvalidFile, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_more_layers_than_the_limit() {
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let bad = with_manifest(&good, |m| {
+        let layers: Vec<_> = (1..=1001)
+            .map(|id| serde_json::json!({ "id": id, "name": "x", "visible": true }))
+            .collect();
+        m["layers"] = layers.into();
+        m["nextLayerId"] = 2000.into();
+    });
+    assert!(load_error(&bad).contains("more than 1000 layers"));
 }
 
 #[test]

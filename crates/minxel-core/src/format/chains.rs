@@ -26,8 +26,10 @@
 //! are the PNGs. Deleted layers have no PNG, so their pixels travel inside
 //! their layer blob.
 //!
-//! Decoding charges every allocation to the load's memory `Budget` before
-//! making it, and never pre-allocates based on a count it hasn't verified.
+//! Decoding charges its allocations to the load's memory `Budget` at their
+//! real size before making them: lists as they actually grow (`push_charged`),
+//! tiles, deleted layers' structs and tile tables, and names. It never
+//! pre-allocates based on a count it hasn't verified.
 
 use std::io::Write;
 use std::mem::size_of;
@@ -188,9 +190,8 @@ pub(crate) fn decode(
     }
     let mut layer_histories = Vec::new();
     for _ in 0..count {
-        layer_histories.push(read_chain(&mut r, budget, |r, b| {
-            read_tile_edit(r, bounds, b)
-        })?);
+        let chain = read_chain(&mut r, budget, |r, b| read_tile_edit(r, bounds, b))?;
+        push_charged(&mut layer_histories, chain, budget)?;
     }
     r.finish()?;
     Ok(Chains {
@@ -215,12 +216,34 @@ fn read_chain<E>(
         // entries are actually read, and each one is charged first.
         let count = r.len(r.remaining())?;
         for _ in 0..count {
-            budget.charge(size_of::<E>(), "history entries")?;
-            stack.push(entry(r, budget)?);
+            let e = entry(r, budget)?;
+            push_charged(stack, e, budget)?;
         }
     }
     let [undo, redo] = stacks;
     Ok(History::from_stacks(undo, redo))
+}
+
+/// Push onto a list, charging the budget whenever the list has to grow, for
+/// exactly the room added. (Letting `Vec` grow on its own would double its
+/// capacity behind the budget's back.)
+fn push_charged<T>(list: &mut Vec<T>, item: T, budget: &mut Budget) -> Result<(), Error> {
+    if list.len() == list.capacity() {
+        let extra = list.capacity().max(4); // double, starting at 4
+        budget.charge(extra * size_of::<T>(), "history")?;
+        list.reserve_exact(extra);
+    }
+    list.push(item);
+    Ok(())
+}
+
+/// A string, with its bytes charged to the budget. They were already part of
+/// the (charged) input, so the copy is bounded; charging it keeps the budget
+/// honest once the input buffer is released.
+fn read_name(r: &mut Reader, budget: &mut Budget) -> Result<String, Error> {
+    let name = r.str()?;
+    budget.charge(name.len(), "history")?;
+    Ok(name)
 }
 
 fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error> {
@@ -242,10 +265,14 @@ fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result
     // Positions are range-checked later by replaying the whole chain (see
     // `validate_layers_chain` in the parent module).
     Ok(match r.u8()? {
-        INSERT => LayerOp::Insert {
-            index: r.len(usize::MAX)?,
-            layer: Box::new(read_layer_blob(r, bounds, budget)?),
-        },
+        INSERT => {
+            let index = r.len(usize::MAX)?;
+            budget.charge(size_of::<Layer>(), "deleted layers")?;
+            LayerOp::Insert {
+                index,
+                layer: Box::new(read_layer_blob(r, bounds, budget)?),
+            }
+        }
         REMOVE => LayerOp::Remove {
             index: r.len(usize::MAX)?,
         },
@@ -255,7 +282,7 @@ fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result
         },
         RENAME => LayerOp::Rename {
             index: r.len(usize::MAX)?,
-            name: r.str()?,
+            name: read_name(r, budget)?,
         },
         tag => {
             return Err(Error::InvalidFile(format!(
@@ -272,13 +299,12 @@ fn read_tile_edit(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resul
     for _ in 0..count {
         let index = read_tile_index(r, bounds, previous)?;
         previous = Some(index);
-        budget.charge(size_of::<(usize, TileSlot)>(), "history entries")?;
         let slot = match r.u8()? {
             0 => None,
             1 => Some(read_tile(r, bounds, index, budget)?),
             _ => return Err(Error::InvalidFile("history: invalid tile marker".into())),
         };
-        tiles.push((index, slot));
+        push_charged(&mut tiles, (index, slot), budget)?;
     }
     Ok(TileEdit { tiles })
 }
@@ -331,7 +357,7 @@ fn read_tile(
 
 fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result<Layer, Error> {
     let id = r.len(u32::MAX as usize)? as u32;
-    let name = r.str()?;
+    let name = read_name(r, budget)?;
     let visible = r.bool()?;
     // A deleted layer needs a full tile table, even if it's empty: charge it.
     budget.charge(bounds.tile_table_bytes(), "deleted layers")?;

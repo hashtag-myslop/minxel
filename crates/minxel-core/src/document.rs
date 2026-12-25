@@ -43,6 +43,11 @@ use crate::raster::TILE_SIZE;
 /// renderer, could allow raising it later.
 pub const MAX_DIMENSION: u32 = 8192;
 
+/// Most layers a document may have. Far beyond what drawing needs, but a
+/// firm limit keeps loading checks fast and bounded: a file can't describe a
+/// layer history that's quadratically slow to validate.
+pub const MAX_LAYERS: usize = 1000;
+
 /// Which history chain undo and redo currently act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chain {
@@ -143,9 +148,9 @@ pub(crate) struct Parts {
 }
 
 impl Document {
-    /// Rebuild a document from validated parts. The single place, besides
-    /// `new`, where a `Document` is constructed, so a new field can't be
-    /// forgotten in one of them.
+    /// Rebuild a document from validated parts. This is how the format
+    /// module builds documents, so it never touches the change-tracking
+    /// counters or edit state: those always start fresh here.
     pub(crate) fn from_parts(p: Parts) -> Self {
         Self {
             width: p.width,
@@ -462,6 +467,9 @@ impl Document {
     /// Add an empty layer just above the active one and make it active.
     pub fn add_layer(&mut self) -> Result<LayerId, Error> {
         self.ensure_idle()?;
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
         let id = LayerId(self.next_layer_id);
         // `checked_add` returns None instead of wrapping around past u32::MAX,
         // which would hand out ids that are already taken. (Unreachable by
@@ -1026,6 +1034,16 @@ mod tests {
         let r = d.revision();
         d.rename_layer(id, "Layer 1".into()).unwrap(); // and now not even that
         assert_eq!(d.revision(), r);
+    }
+
+    #[test]
+    fn layer_count_is_capped() {
+        let mut d = Document::new(8, 8, &[INK]).unwrap();
+        for _ in 1..MAX_LAYERS {
+            d.add_layer().unwrap();
+        }
+        assert_eq!(d.add_layer(), Err(Error::TooManyLayers));
+        assert_eq!(d.layers().len(), MAX_LAYERS);
     }
 
     #[test]

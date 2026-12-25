@@ -287,11 +287,16 @@ history.bin           // every history chain, binary; deleted layers live inside
   ones. Fuzz-style tests flip bytes and truncate files to check this.
 - **Memory budget on load:** in WebAssembly, running out of memory aborts
   the engine instead of returning an error, and a few KB of crafted zip can
-  describe gigabytes. Loading checks the manifest before decoding anything,
-  and charges every large allocation to a budget first (1 GiB by default;
-  hosts pick their own via `from_bytes_with_budget` / `openDocument(bytes,
-  { maxMemory })`). Over budget is a clean "too large to open safely" error.
-  (Review, 2026-12-24.)
+  describe gigabytes. Loading checks the manifest (capped at 16 MiB) before
+  decoding anything. File-controlled allocations are charged at their real
+  size before they're made (painted tiles, lists as they grow, zip entries,
+  decoded pixels), and temporary buffers are released once freed, so the
+  budget bounds the load's _peak_ memory. The default is 1 GiB; hosts pick
+  their own via `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`,
+  and a phone may want less. Over budget is a clean "too large to open
+  safely" error. Tests measure real allocation with a counting allocator.
+  Documents are limited to 1000 layers, which keeps history validation fast.
+  (Two review rounds, 2026-12-24.)
 - **Streaming save:** history is written straight into the zip compressor in
   64 KiB chunks, so saving never holds the whole uncompressed history in
   memory at once.
@@ -299,8 +304,9 @@ history.bin           // every history chain, binary; deleted layers live inside
   from ~25 KB to ~267 KB gzipped. Building the libraries size-optimized saved
   nothing measurable.
 - **Dependency note:** on wasm32, the zip library pulls in `getrandom`'s
-  JavaScript backend (used only by zip encryption features minxel doesn't
-  use), so the engine's `.wasm` imports `crypto.getRandomValues`. That's
+  JavaScript backend (used only by zip features minxel doesn't use:
+  encryption, and extracting archives to a directory), so the engine's
+  `.wasm` imports `crypto.getRandomValues`. That's
   harmless in browsers and webviews, but a non-JavaScript WebAssembly host
   would need to provide or stub it.
 - **Not yet:** a `thumbnail.png` preview entry (for note embeds and file

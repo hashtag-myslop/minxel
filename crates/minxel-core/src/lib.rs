@@ -38,6 +38,10 @@ pub mod layer;
 pub mod palette;
 pub mod raster;
 
+// Test-only: a counting allocator so tests can measure real memory use.
+#[cfg(test)]
+mod test_alloc;
+
 // Re-exports: the types most callers need, importable straight from the crate
 // root (`minxel_core::Document` rather than `minxel_core::document::Document`).
 pub use document::{Chain, Document};

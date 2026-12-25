@@ -175,8 +175,8 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
 - the `mimetype` is wrong, or a required entry is missing;
 - `version` is unknown, the size is outside 1–8192, there are more than 255
   palette colors, or a color isn't `#rrggbb`;
-- there are no layers, a layer id is 0 or duplicated, or `nextLayerId` isn't
-  greater than every layer id (live, or in history);
+- there are no layers or more than 1000, a layer id is 0 or duplicated, or
+  `nextLayerId` isn't greater than every layer id (live, or in history);
 - `activeLayer` or the `activeChain`'s layer isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
@@ -185,18 +185,20 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
   range or out of order;
 - replaying a layers-chain stack from its last entry to its first (the
   order undo, or redo, would apply them) against the live layer list ever
-  needs an out-of-range position, duplicates a layer id, or removes the last
-  layer;
+  needs an out-of-range position, duplicates a layer id, removes the last
+  layer, or grows the list past 1000 layers;
 - `history.bin` has trailing bytes after the structure above.
 
 **Memory limits.** A small file can describe a huge amount of data, through
 compression or through counts. Readers should cap what a load may allocate
 and refuse files that exceed it, rather than run out of memory. The reference
-implementation charges every large allocation (zip entries at their declared
-size, layer pixels, history tiles, deleted layers' tile tables, history
-entries) to a budget, 1 GiB by default and adjustable by the host, before
-making it. It also checks everything the manifest alone can show (ids,
-active layer) before decoding any pixels.
+implementation charges file-controlled allocations at their real size before
+making them (zip entries at their declared size, decoded layer pixels,
+painted tiles, history entries and tiles, deleted layers), and releases
+temporary buffers once freed, so a budget (1 GiB by default, adjustable by
+the host) bounds the load's peak memory. It refuses a `manifest.json` larger
+than 16 MiB, and checks everything the manifest alone can show (ids, layer
+count, active layer) before decoding any pixels.
 
 ## Versioning
 

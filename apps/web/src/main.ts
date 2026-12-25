@@ -17,7 +17,7 @@
  * comes later, and this logic will move there.
  */
 import { loadCore, type MinxelCore, type MinxelDocument } from "@minxel/core";
-import { type Point, Renderer, type ViewState } from "@minxel/render";
+import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import {
   clearSession,
   loadSession,
@@ -62,7 +62,12 @@ async function main() {
     // The window may have changed size or orientation since the save. If
     // the document's center would now be off-screen, fit it instead.
     const c = renderer.viewport.toScreen({ x: doc.width / 2, y: doc.height / 2 });
-    if (c.x < 0 || c.y < 0 || c.x > canvas.clientWidth || c.y > canvas.clientHeight) {
+    // Written as "not inside", so a damaged view (NaN anywhere makes every
+    // comparison false) also falls back to fit, as does a nonsense zoom.
+    const onScreen =
+      c.x >= 0 && c.y >= 0 && c.x <= canvas.clientWidth && c.y <= canvas.clientHeight;
+    const scale = renderer.viewport.scale;
+    if (!onScreen || !(scale >= MIN_SCALE && scale <= MAX_SCALE)) {
       renderer.fitToView(true);
     }
   } else {
@@ -101,7 +106,9 @@ async function main() {
       await clearSession();
       location.reload();
     } catch (error) {
-      discarding = false; // still on the old document: keep saving it
+      // Still on the old document: back to however autosave was before
+      // (which stays off if the saved session couldn't be read).
+      discarding = autosaveOff;
       $("notice").textContent = `couldn't start a new document: ${message(error)}`;
     }
   };
@@ -475,6 +482,8 @@ async function main() {
   // The last saved bytes and the revision they captured. Hiding the page
   // saves the view and color even when the document hasn't changed, and can
   // reuse these instead of re-encoding the whole document.
+  // (This keeps one compressed copy of the document in memory for the life
+  // of the page: fine for the harness, worth revisiting for long sessions.)
   let lastSaved: { revision: number; bytes: Uint8Array } | undefined;
 
   function saveNow() {

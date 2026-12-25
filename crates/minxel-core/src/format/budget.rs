@@ -6,11 +6,17 @@
 //! in WebAssembly running out of memory doesn't return an error: it aborts
 //! the whole engine instance.
 //!
-//! So loading charges every large allocation to a `Budget` **before** making
-//! it. Going over the budget is an ordinary `InvalidFile` error ("too large to
-//! open safely"), never a crash. The budget doesn't track every byte, only the
-//! allocations whose size a file controls: zip entries, pixel buffers, tiles,
-//! tile tables and history entries.
+//! So loading charges the allocations whose size a file controls to a
+//! `Budget` **before** making them, at their real size: zip entries, decoded
+//! pixels, painted tiles, tile tables, and history lists as they grow.
+//! Temporary buffers are released again once freed, so the budget bounds the
+//! load's *peak* memory. Going over is an ordinary `InvalidFile` error ("too
+//! large to open safely"), never a crash.
+//!
+//! What it doesn't count: small fixed overheads, allocator rounding, the
+//! brief overlap while a growing list is copied to a bigger block, and the
+//! manifest's parsed form (the manifest itself is capped at 16 MiB). These are
+//! bounded and small next to the budget.
 
 use crate::error::Error;
 
@@ -46,6 +52,11 @@ impl Budget {
         Ok(())
     }
 
+    /// Give back bytes charged for something that has now been freed.
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.remaining = (self.remaining + bytes).min(self.limit);
+    }
+
     #[cfg(test)]
     pub(crate) fn remaining(&self) -> usize {
         self.remaining
@@ -68,5 +79,9 @@ mod tests {
                 .contains("too large")
         );
         b.charge(40, "c").unwrap(); // exactly the rest is fine
+        b.release(70);
+        assert_eq!(b.remaining(), 70);
+        b.release(1000); // never more than the limit
+        assert_eq!(b.remaining(), 100);
     }
 }

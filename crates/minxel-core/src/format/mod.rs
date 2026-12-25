@@ -22,9 +22,10 @@
 //!   newer minxel, or crafted. Everything is validated before a `Document` is
 //!   built, so the engine's invariants hold for loaded documents exactly as
 //!   for new ones. Cheap checks (the manifest alone) run before expensive
-//!   decoding, and every large allocation is charged to a memory `Budget`
-//!   first. A bad *or merely enormous* file is an error, never a crash. That
-//!   matters because in WebAssembly, running out of memory aborts the engine.
+//!   decoding, and file-controlled allocations are charged at their real size
+//!   to a memory `Budget` first (see `budget`). A bad *or merely enormous*
+//!   file is an error, not a crash. That matters because in WebAssembly,
+//!   running out of memory aborts the engine.
 
 mod budget;
 mod chains;
@@ -39,12 +40,12 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
-use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, Parts};
+use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, Parts};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot};
-use crate::raster::{Raster, TILE_SIZE};
+use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
 
 /// The format version this code writes. Files with a higher version were made
@@ -53,6 +54,11 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
+
+/// Largest `manifest.json` accepted (16 MiB). Real manifests are a few KB;
+/// the cap bounds the memory JSON parsing needs, which the budget doesn't
+/// track in detail.
+const MAX_MANIFEST_BYTES: usize = 16 << 20;
 
 // ----- manifest ---------------------------------------------------------------
 // `#[derive(Serialize, Deserialize)]` makes serde generate the JSON conversion.
@@ -227,12 +233,15 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| invalid(format!("not a .minxel file ({e})")))?;
 
-    if read_entry(&mut zip, "mimetype", &mut budget)? != MIME_TYPE.as_bytes() {
+    let mimetype = read_entry(&mut zip, "mimetype", &mut budget, MIME_TYPE.len())?;
+    if mimetype != MIME_TYPE.as_bytes() {
         return Err(invalid("not a .minxel file (wrong mimetype)"));
     }
-    let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget)?;
+    release(&mut budget, mimetype);
+    let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget, MAX_MANIFEST_BYTES)?;
     let manifest: Manifest =
         serde_json::from_slice(&manifest_bytes).map_err(|e| invalid(format!("manifest: {e}")))?;
+    release(&mut budget, manifest_bytes);
 
     // ---- Step 1: everything checkable from the manifest alone. Cheap, so it
     // runs before any expensive decoding (a manifest listing one layer a
@@ -271,6 +280,9 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if manifest.layers.is_empty() {
         return Err(invalid("manifest: a document needs at least one layer"));
     }
+    if manifest.layers.len() > MAX_LAYERS {
+        return Err(invalid(format!("manifest: more than {MAX_LAYERS} layers")));
+    }
     let live: Vec<u32> = manifest.layers.iter().map(|l| l.id).collect();
     validate_ids(&live, manifest.next_layer_id)?;
     if !live.contains(&manifest.active_layer) {
@@ -295,10 +307,10 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         tile_count: (width.div_ceil(TILE_SIZE) * height.div_ceil(TILE_SIZE)) as usize,
         palette_len: palette.len(),
     };
-    let history = read_entry(&mut zip, "history.bin", &mut budget)?;
+    let history = read_entry(&mut zip, "history.bin", &mut budget, usize::MAX)?;
     let chains = chains::decode(&history, &bounds, live.len(), &mut budget)?;
-    drop(history); // the decoded chains hold everything now
-    validate_deleted_ids(&live, &chains.layers, manifest.next_layer_id)?;
+    release(&mut budget, history); // the decoded chains hold everything now
+    validate_deleted_ids(&chains.layers, manifest.next_layer_id)?;
     let (undo, redo) = chains.layers.stacks();
     validate_layers_chain(&live, undo).map_err(|e| invalid(format!("layers undo history: {e}")))?;
     validate_layers_chain(&live, redo).map_err(|e| invalid(format!("layers redo history: {e}")))?;
@@ -306,14 +318,25 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     // ---- Step 3: the live layers' pixels (budgeted).
     let mut layers = Vec::with_capacity(live.len());
     for (info, history) in manifest.layers.iter().zip(chains.layer_histories) {
-        let png = read_entry(&mut zip, &format!("layers/{}.png", info.id), &mut budget)?;
-        // The decoded pixels, plus the raster built from them (at most as big
-        // again, plus its tile table).
-        let pixels = width as usize * height as usize;
-        budget.charge(2 * pixels + bounds.tile_table_bytes(), "layer pixels")?;
-        let pixels = decode_png(&png, width, height, palette.len())
+        let name = format!("layers/{}.png", info.id);
+        let png = read_entry(&mut zip, &name, &mut budget, usize::MAX)?;
+        // Temporary: the decoder's working memory and its output buffer.
+        let pixel_count = width as usize * height as usize;
+        let decoder_memory = png_decoder_limit(width);
+        budget.charge(decoder_memory + pixel_count, "layer pixels")?;
+        let pixels = decode_png(&png, width, height, palette.len(), decoder_memory)
             .map_err(|e| invalid(format!("layer {}: {e}", info.id)))?;
+        budget.release(decoder_memory);
+        release(&mut budget, png);
+        // Kept: the layer's tile table and its painted tiles, counted from
+        // the pixels (an empty layer costs only its table).
+        let painted = Raster::painted_tiles(width, height, &pixels);
+        budget.charge(
+            bounds.tile_table_bytes() + painted * TILE_AREA,
+            "layer pixels",
+        )?;
         let raster = Raster::from_pixels(width, height, &pixels);
+        release(&mut budget, pixels);
         layers.push(Layer::restore(
             LayerId(info.id),
             info.name.clone(),
@@ -336,7 +359,8 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     }))
 }
 
-/// Read a whole zip entry, charged to the budget at its declared size.
+/// Read a whole zip entry, charged to the budget at its declared size, and
+/// refused outright if declared larger than `max`.
 ///
 /// The declared (uncompressed) size comes from the zip's own header, so it
 /// can lie. That's fine: space is reserved for exactly that size, and reading
@@ -346,11 +370,15 @@ fn read_entry(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     name: &str,
     budget: &mut Budget,
+    max: usize,
 ) -> Result<Vec<u8>, Error> {
     let entry = zip
         .by_name(name)
         .map_err(|_| invalid(format!("missing {name}")))?;
     let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+    if declared > max {
+        return Err(invalid(format!("{name} is too large")));
+    }
     budget.charge(declared, name)?;
     let mut data = Vec::with_capacity(declared);
     entry
@@ -363,6 +391,18 @@ fn read_entry(
         )));
     }
     Ok(data)
+}
+
+/// Free a buffer and give its bytes back to the budget.
+fn release(budget: &mut Budget, buffer: Vec<u8>) {
+    budget.release(buffer.capacity());
+    drop(buffer);
+}
+
+/// What the PNG decoder may allocate internally, beyond its output buffer:
+/// a few rows of working space plus fixed decompression state.
+fn png_decoder_limit(width: u32) -> usize {
+    4 * width as usize + (1 << 20)
 }
 
 /// `"#rrggbb"` → color.
@@ -384,11 +424,12 @@ fn decode_png(
     width: u32,
     height: u32,
     palette_len: usize,
+    decoder_memory: usize,
 ) -> Result<Vec<u8>, String> {
     let pixels = width as usize * height as usize;
-    // Cap what the decoder may allocate at what a valid layer needs, plus room.
+    // Cap the decoder's own allocations (see `png_decoder_limit`).
     let limits = png::Limits {
-        bytes: pixels * 2 + (1 << 20),
+        bytes: decoder_memory,
     };
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
     // IDENTITY: hand back the raw palette indices, not expanded RGBA colors.
@@ -438,7 +479,7 @@ fn validate_ids(live: &[u32], next: u32) -> Result<(), Error> {
 /// Deleted layers kept in history follow the same rules: positive ids below
 /// `next_layer_id`. (Uniqueness against live layers is checked by replaying
 /// the chain; see `validate_layers_chain`.)
-fn validate_deleted_ids(_live: &[u32], history: &History<LayerOp>, next: u32) -> Result<(), Error> {
+fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Error> {
     let (undo, redo) = history.stacks();
     for op in undo.iter().chain(redo) {
         if let LayerOp::Insert { layer, .. } = op {
@@ -456,26 +497,35 @@ fn validate_deleted_ids(_live: &[u32], history: &History<LayerOp>, next: u32) ->
 /// Replay one stack of the layers chain against just the layer ids, the way
 /// undo (or redo) would apply it, most recent entry first. Every position must
 /// be in range at the moment it applies, inserted layers must not duplicate an
-/// existing id, and the list must never become empty. This is what makes
-/// later undo/redo of a loaded document safe from out-of-range panics.
+/// existing id, the list must never become empty, and it must never exceed
+/// `MAX_LAYERS`. This is what makes later undo/redo of a loaded document safe
+/// from out-of-range panics.
+///
+/// A `HashSet` beside the list makes "is this id present?" instant, and the
+/// layer cap keeps each list update small, so even a huge chain replays fast.
 fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> {
     let mut ids = live.to_vec();
+    let mut present: HashSet<u32> = live.iter().copied().collect();
     for op in stack.iter().rev() {
         match op {
             LayerOp::Insert { index, layer } => {
+                let id = layer.id().0;
                 if *index > ids.len() {
                     return Err("insert position out of range".into());
                 }
-                if ids.contains(&layer.id().0) {
-                    return Err(format!("layer {} would exist twice", layer.id().0));
+                if !present.insert(id) {
+                    return Err(format!("layer {id} would exist twice"));
                 }
-                ids.insert(*index, layer.id().0);
+                if ids.len() == MAX_LAYERS {
+                    return Err(format!("more than {MAX_LAYERS} layers"));
+                }
+                ids.insert(*index, id);
             }
             LayerOp::Remove { index } => {
                 if *index >= ids.len() || ids.len() == 1 {
                     return Err("remove position out of range".into());
                 }
-                ids.remove(*index);
+                present.remove(&ids.remove(*index));
             }
             LayerOp::Move { from, to } => {
                 if *from >= ids.len() || *to >= ids.len() {

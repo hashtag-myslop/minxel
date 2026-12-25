@@ -131,6 +131,11 @@ impl WasmDocument {
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8], max_bytes: Option<f64>) -> Result<WasmDocument, JsError> {
         let inner = match max_bytes {
+            // Limits beyond what this platform can address (4 GiB on wasm32)
+            // just mean "no extra limit": clamp rather than reject them.
+            Some(limit) if limit >= usize::MAX as f64 => {
+                Document::from_bytes_with_budget(bytes, usize::MAX)
+            }
             Some(limit) => Document::from_bytes_with_budget(bytes, int(limit, "memory limit")?),
             None => Document::from_bytes(bytes),
         }
