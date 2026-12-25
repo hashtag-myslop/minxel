@@ -14,6 +14,7 @@
  * done with a document, or it stays allocated until the page closes.
  */
 import type { WasmDocument } from "../wasm/minxel_wasm.js";
+import type { Brush, StrokeSample } from "./brush";
 
 /** A palette entry. `color` is `0xRRGGBB`. */
 export interface PaletteColor {
@@ -203,6 +204,36 @@ export class MinxelDocument {
    */
   endEdit(): boolean {
     return this.#wasm.endEdit();
+  }
+
+  // ----- brush strokes --------------------------------------------------------
+  // A stroke is an edit (one undo step) painted by the brush engine:
+  // beginStroke, then addSamples as pen input arrives (any batch sizes, the
+  // result is the same), then endStroke or cancelStroke.
+
+  /** Start a brush stroke on the active layer, painting palette index `color` (0 erases). */
+  beginStroke(brush: Brush, color: number): void {
+    this.#wasm.beginStroke(JSON.stringify(brush), color);
+  }
+
+  /** Feed pen samples to the stroke in progress. */
+  addSamples(samples: readonly StrokeSample[]): void {
+    // Packed five numbers per sample: one call into the engine per batch.
+    const packed = new Float64Array(samples.length * 5);
+    samples.forEach((s, i) => {
+      packed.set([s.x, s.y, s.pressure, s.rotation, s.time], i * 5);
+    });
+    this.#wasm.addSamples(packed);
+  }
+
+  /** Finish the stroke. Returns whether any pixel changed. */
+  endStroke(): boolean {
+    return this.#wasm.endStroke();
+  }
+
+  /** Abandon the stroke: its pixels go back, nothing is recorded. */
+  cancelStroke(): void {
+    this.#wasm.cancelStroke();
   }
 
   /**

@@ -148,6 +148,34 @@ impl Layer {
         Ok(())
     }
 
+    /// Set pixels `x0..x1` (`x1` excluded) of row `y` to palette index
+    /// `value`, clipped to the canvas. Snapshots each touched tile once per
+    /// span rather than once per pixel: the fast path for brush stamps.
+    pub(crate) fn fill_span(&mut self, y: i32, x0: i32, x1: i32, value: u8) -> Result<(), Error> {
+        let pending = self.pending.as_mut().ok_or(Error::NoEditInProgress)?;
+        let (width, height) = (self.raster.width() as i32, self.raster.height() as i32);
+        if y < 0 || y >= height {
+            return Ok(());
+        }
+        let (mut x, end) = (x0.max(0), x1.min(width));
+        let tile_size = crate::raster::TILE_SIZE as i32;
+        while x < end {
+            // The run ends at the span's end or the tile's right edge.
+            let run_end = end.min((x / tile_size + 1) * tile_size);
+            let (tile, offset) = self
+                .raster
+                .locate(x as u32, y as u32)
+                .expect("clipped to canvas");
+            pending
+                .entry(tile)
+                .or_insert_with(|| self.raster.tile_slot(tile).clone());
+            self.raster
+                .fill_run(tile, offset, (run_end - x) as usize, value);
+            x = run_end;
+        }
+        Ok(())
+    }
+
     /// Draw a one-pixel-wide line from (x0, y0) to (x1, y1), both ends included.
     ///
     /// Uses Bresenham's algorithm, which steps one pixel at a time using only
@@ -279,6 +307,24 @@ mod tests {
 
         assert!(l.redo());
         assert_eq!(l.raster().get(50, 50), 3);
+    }
+
+    #[test]
+    fn fill_span_crosses_tiles_and_clips_to_the_canvas() {
+        let mut l = layer(); // 100×100: tiles 0..64 and 64..100 across
+        l.begin_edit().unwrap();
+        l.fill_span(5, -10, 200, 3).unwrap(); // whole row, clipped both ends
+        l.fill_span(-1, 0, 10, 3).unwrap(); // above the canvas: ignored
+        l.fill_span(150, 0, 10, 3).unwrap(); // below: ignored
+        assert!(l.end_edit().unwrap());
+        assert_eq!(l.raster().get(0, 5), 3);
+        assert_eq!(l.raster().get(63, 5), 3);
+        assert_eq!(l.raster().get(64, 5), 3);
+        assert_eq!(l.raster().get(99, 5), 3);
+        assert_eq!(l.raster().get(0, 6), 0);
+        // One undo step restores it all.
+        assert!(l.undo());
+        assert_eq!(l.raster().get(70, 5), 0);
     }
 
     #[test]

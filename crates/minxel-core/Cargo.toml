@@ -14,6 +14,11 @@ repository.workspace = true
 # the zip container minxel reads and writes itself (see format/container.rs).
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1.5"
+# Math functions (sin, cos, sqrt, …) implemented in pure Rust: identical
+# results on every platform, which deterministic brush strokes need. (The
+# standard library's versions can call the system's math library, whose
+# results differ slightly between platforms.)
+libm = "0.2"
 # PNG encoding/decoding: layers are stored as indexed-color PNGs.
 png = "0.18"
 # The manifest is JSON. serde derives the (de)serialization code from structs.

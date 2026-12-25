@@ -150,6 +150,22 @@ describe("MinxelDocument", () => {
     expect(() => core.openDocument(bytes, { maxMemory: 100 })).toThrow("too large to open safely");
   });
 
+  it("paints brush strokes as one undo step", () => {
+    const doc = core.createDocument({ width: 64, height: 64, colors: [INK] });
+    const round = { tip: [{ x: 0, y: 0, radius: 0.5 }], size: 8 };
+    const pen = (x: number, y: number) => ({ x, y, pressure: 1, rotation: 0, time: 0 });
+    doc.beginStroke(round, 1);
+    doc.addSamples([pen(10, 10), pen(30, 10)]);
+    doc.addSamples([pen(50, 10)]);
+    expect(doc.endStroke()).toBe(true);
+    const alphaAt = (x: number, y: number) => doc.compositeRgba()[(y * 64 + x) * 4 + 3];
+    expect(alphaAt(30, 10)).toBe(255);
+    doc.undo();
+    expect(alphaAt(30, 10)).toBe(0);
+    expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
+    doc.dispose();
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

@@ -44,6 +44,10 @@ pub enum Error {
     /// Every layer id has been used. (Practically unreachable: ids are
     /// 32-bit, and only a file claiming to be near the limit gets here.)
     LayerIdsExhausted,
+    /// A brush description (or pen sample) with unusable values.
+    InvalidBrush(String),
+    /// Stroke input arrived with no stroke in progress.
+    NoStrokeInProgress,
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
@@ -77,6 +81,10 @@ impl fmt::Display for Error {
                 "layer name too long (the limit is {MAX_NAME_BYTES} bytes)"
             ),
             Error::LayerIdsExhausted => write!(f, "no more layer ids available"),
+            Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
+            Error::NoStrokeInProgress => {
+                write!(f, "no stroke in progress (call begin_stroke first)")
+            }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
             Error::SaveFailed(why) => write!(f, "saving failed: {why}"),
         }

@@ -218,6 +218,29 @@ impl Raster {
         self.mark_dirty(tile);
     }
 
+    /// Set a run of `len` pixels within one row of one tile, starting at
+    /// `offset`, to `value`. The caller keeps the run inside a single tile
+    /// row (see `Layer::fill_span`). Much faster than `set` per pixel: brush
+    /// stamps write whole rows at once.
+    pub(crate) fn fill_run(&mut self, tile: usize, offset: usize, len: usize, value: u8) {
+        match &mut self.tiles[tile] {
+            Some(t) => {
+                let run = &mut t[offset..offset + len];
+                if run.iter().all(|&v| v == value) {
+                    return; // nothing changes: don't mark the tile dirty
+                }
+                run.fill(value);
+            }
+            None if value == 0 => return,
+            empty @ None => {
+                let mut t = Box::new([0; TILE_AREA]);
+                t[offset..offset + len].fill(value);
+                *empty = Some(t);
+            }
+        }
+        self.mark_dirty(tile);
+    }
+
     /// Exchange a tile with `other`. Undo and redo are built on this.
     pub(crate) fn swap_tile(&mut self, index: usize, other: &mut TileSlot) {
         self.mark_dirty(index);
@@ -341,6 +364,20 @@ mod tests {
         let r = Raster::from_pixels(128, 64, &pixels);
         assert!(r.tile(0).is_some());
         assert!(r.tile(1).is_none());
+    }
+
+    #[test]
+    fn fill_run_writes_a_row_segment_and_marks_dirty_only_on_change() {
+        let mut r = Raster::new(128, 64);
+        r.fill_run(1, 64 * 3 + 10, 5, 7); // tile 1, row 3, columns 10..15
+        assert_eq!(r.get(64 + 10, 3), 7);
+        assert_eq!(r.get(64 + 14, 3), 7);
+        assert_eq!(r.get(64 + 15, 3), 0);
+        assert_eq!(r.take_dirty(), vec![1]);
+        r.fill_run(1, 64 * 3 + 10, 5, 7); // same again: no change
+        r.fill_run(0, 0, 64, 0); // transparency on an empty tile
+        assert!(r.take_dirty().is_empty());
+        assert!(r.tile(0).is_none());
     }
 
     #[test]

@@ -352,17 +352,19 @@ See `docs/note-taker-design.md` for the main consumer of this contract.
 
 ## 6. Roadmap
 
-Each item is one feature branch, following the workflow in `CLAUDE.md`.
+Each item is one or more feature branches, following the workflow in `CLAUDE.md`. Phase 3's
+remaining part (download/open `.minxel` files with optional flatten, indexed PNG export) was
+put after the brush engine on 2026-12-25.
 
-| Phase | Feature                                                                   | Status      |
-| ----- | ------------------------------------------------------------------------- | ----------- |
-| 0     | Toolchain and scaffold                                                    | done        |
-| 1     | Core document model: palette, layers, history chains                      | done (#1)   |
-| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | done (#2)   |
-| 3     | File format (`.minxel`) and autosave that survives tab discard            | in progress |
-| 4     | Brush engine: pressure, stamp shapes, deterministic, stroke records       | planned     |
-| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes | planned     |
-| 6     | Embedding API, packaging, Tauri desktop shell                             | planned     |
+| Phase | Feature                                                                    | Status      |
+| ----- | -------------------------------------------------------------------------- | ----------- |
+| 0     | Toolchain and scaffold                                                     | done        |
+| 1     | Core document model: palette, layers, history chains                       | done (#1)   |
+| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)          | done (#2)   |
+| 3     | File format (`.minxel`) and autosave (#3); file download/open + PNG export | partly done |
+| 4     | Brush engine (design: `docs/brush-engine.md`)                              | in progress |
+| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | planned     |
+| 6     | Embedding API, packaging, Tauri desktop shell                              | planned     |
 
 ### Requirements collected along the way
 

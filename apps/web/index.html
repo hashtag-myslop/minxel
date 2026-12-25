@@ -86,7 +86,14 @@
     .layer { display: flex; gap: 6px; align-items: center; }
     .layer button { flex: 1; text-align: left; }
     .layer.active button { background: #5b6ee1; border-color: #8a9af0; }
-    .row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+    #presets button.active { background: #5b6ee1; border-color: #8a9af0; }
+    #rotation-control {
+      bottom: max(8px, env(safe-area-inset-bottom));
+      right: max(8px, env(safe-area-inset-right));
+      display: flex; flex-direction: column; gap: 4px; align-items: stretch;
+    }
+    #rotation-control input { width: min(320px, 60vw); touch-action: none; }
   </style>
 </head>
 <body>
@@ -101,6 +108,11 @@
 
   <div id="panel" class="float">
     <button id="toggle-panel">hide panel</button>
+    <section>
+      <h2>Brush</h2>
+      <div class="row" id="presets"></div>
+      <label class="row">size <input type="range" id="size" min="1" max="120" value="12"> <span id="size-value"></span></label>
+    </section>
     <section>
       <h2>Palette</h2>
       <div class="swatches" id="palette"></div>
@@ -122,6 +134,14 @@
         <button id="rename-layer">rename</button>
       </div>
     </section>
+  </div>
+
+  <!-- Rotation, in right-thumb reach (the owner is left-handed). It's read on
+       every pen sample, so turning it mid-stroke rotates the brush along the
+       stroke. -->
+  <div id="rotation-control" class="float">
+    <label>rotation <span id="rotation-value">0°</span></label>
+    <input type="range" id="rotation" min="-180" max="180" value="0">
   </div>
 
   <div id="status" class="float"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>

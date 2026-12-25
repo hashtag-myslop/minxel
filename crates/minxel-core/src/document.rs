@@ -28,6 +28,8 @@
 //! need to be able to paint with colors that have since left the palette.
 //! Keeping removed colors out of the color picker is the UI's job.
 
+use crate::brush::stroke::{Canvas, Stroke};
+use crate::brush::{Brush, Sample};
 use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId};
@@ -129,6 +131,9 @@ pub struct Document {
     pub(crate) next_layer_id: u32,
     /// Bumped on every change worth saving. See "Change tracking".
     pub(crate) revision: u32,
+    /// The brush stroke in progress, if any (see `begin_stroke`). Boxed: it's
+    /// large, and most of the time there isn't one.
+    pub(crate) stroke: Option<Box<Stroke>>,
     /// Bumped whenever any palette slot changes (its color, or whether it's
     /// listed). See "Change tracking".
     pub(crate) palette_version: u32,
@@ -170,6 +175,7 @@ impl Document {
             palette_version: 0,
             layers_version: 0,
             revision: 0,
+            stroke: None,
         }
     }
 
@@ -210,6 +216,7 @@ impl Document {
             palette_version: 0,
             layers_version: 0,
             revision: 0,
+            stroke: None,
         })
     }
 
@@ -375,6 +382,7 @@ impl Document {
     /// no-op taps are common, and shouldn't redirect the next undo away from,
     /// say, a palette edit the user just made. (Owner decision, 2026-12-24.)
     pub fn end_edit(&mut self) -> Result<bool, Error> {
+        self.stroke = None; // a brush stroke ends with its edit
         let changed = self.active_mut().end_edit()?;
         let before = self.chain_before_edit.take();
         if changed {
@@ -392,11 +400,75 @@ impl Document {
     /// finger stroke followed by undo would undo a stroke instead of the
     /// palette edit the user had just made.)
     pub fn cancel_edit(&mut self) -> Result<(), Error> {
+        self.stroke = None;
         self.active_mut().cancel_edit()?;
         if let Some(chain) = self.chain_before_edit.take() {
             self.active_chain = chain;
         }
         Ok(())
+    }
+
+    // ----- brush strokes (active layer's chain) -----------------------------
+    //
+    // A stroke is an edit (one undo step) whose pixels come from the brush
+    // engine: `begin_stroke`, then `add_samples` as pen input arrives (in any
+    // batch sizes), then `end_stroke` (or `cancel_stroke`).
+
+    /// Start a brush stroke on the active layer, painting palette index
+    /// `color` (0 erases). The brush is copied: changing it mid-stroke has
+    /// no effect on this stroke.
+    pub fn begin_stroke(&mut self, brush: &Brush, color: u8) -> Result<(), Error> {
+        brush.validate()?;
+        self.check_pixel_color(color)?;
+        self.begin_edit()?;
+        let mut stroke = Box::new(Stroke::new(brush.clone()));
+        stroke.color = color;
+        self.stroke = Some(stroke);
+        Ok(())
+    }
+
+    /// Feed pen samples to the stroke in progress, painting what they settle.
+    pub fn add_samples(&mut self, samples: &[Sample]) -> Result<(), Error> {
+        let canvas = self.canvas();
+        let index = self.active_index();
+        // `self.stroke` and `self.layers` are separate fields, so both can be
+        // borrowed mutably at once.
+        let stroke = self
+            .stroke
+            .as_deref_mut()
+            .ok_or(Error::NoStrokeInProgress)?;
+        let layer = &mut self.layers[index];
+        let color = stroke.color;
+        let mut sink = |y: i32, x0: i32, x1: i32| layer.fill_span(y, x0, x1, color);
+        stroke.add(samples, canvas, &mut sink)
+    }
+
+    /// Finish the stroke: paint the rest of its path and record it as one
+    /// undo step. Returns whether any pixel changed.
+    pub fn end_stroke(&mut self) -> Result<bool, Error> {
+        let canvas = self.canvas();
+        let index = self.active_index();
+        let mut stroke = self.stroke.take().ok_or(Error::NoStrokeInProgress)?;
+        let layer = &mut self.layers[index];
+        let color = stroke.color;
+        let mut sink = |y: i32, x0: i32, x1: i32| layer.fill_span(y, x0, x1, color);
+        stroke.finish(canvas, &mut sink)?;
+        self.end_edit()
+    }
+
+    /// Abandon the stroke: its pixels are restored, nothing is recorded.
+    pub fn cancel_stroke(&mut self) -> Result<(), Error> {
+        if self.stroke.is_none() {
+            return Err(Error::NoStrokeInProgress);
+        }
+        self.cancel_edit()
+    }
+
+    fn canvas(&self) -> Canvas {
+        Canvas {
+            width: self.width as i32,
+            height: self.height as i32,
+        }
     }
 
     // ----- palette (palette chain) -----------------------------------------
@@ -1067,6 +1139,73 @@ mod tests {
         d.next_layer_id = u32::MAX;
         assert_eq!(d.add_layer(), Err(Error::LayerIdsExhausted));
         assert_eq!(d.layers().len(), 1); // nothing changed
+    }
+
+    fn round_brush(size: f64) -> Brush {
+        Brush::from_json(&format!(
+            r#"{{"tip":[{{"x":0,"y":0,"radius":0.5}}],"size":{size}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn pen(x: f64, y: f64) -> Sample {
+        Sample {
+            x,
+            y,
+            pressure: 1.0,
+            rotation: 0.0,
+            time: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_brush_stroke_is_one_undo_step() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        d.begin_stroke(&round_brush(6.0), 2).unwrap();
+        d.add_samples(&[pen(10.0, 10.0), pen(30.0, 12.0)]).unwrap();
+        d.add_samples(&[pen(50.0, 40.0)]).unwrap();
+        assert!(d.end_stroke().unwrap());
+        assert_eq!(pixel(&d, layer, 30, 12), 2);
+        assert_eq!(d.history_lens(Chain::Layer(layer)), Some((1, 0)));
+        d.undo().unwrap();
+        assert_eq!(pixel(&d, layer, 30, 12), 0);
+    }
+
+    #[test]
+    fn cancelling_a_stroke_leaves_no_trace() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        d.set_color(1, RED).unwrap(); // the palette chain is active
+        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        d.add_samples(&[pen(10.0, 10.0), pen(40.0, 10.0)]).unwrap();
+        d.cancel_stroke().unwrap();
+        assert_eq!(pixel(&d, layer, 20, 10), 0);
+        assert_eq!(d.active_chain(), Chain::Palette);
+        assert_eq!(
+            d.add_samples(&[pen(1.0, 1.0)]),
+            Err(Error::NoStrokeInProgress)
+        );
+    }
+
+    #[test]
+    fn strokes_follow_the_edit_rules() {
+        let mut d = doc();
+        assert_eq!(d.end_stroke(), Err(Error::NoStrokeInProgress));
+        assert_eq!(
+            d.begin_stroke(&round_brush(6.0), 9),
+            Err(Error::NoSuchColor(9))
+        );
+        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        assert_eq!(
+            d.begin_stroke(&round_brush(6.0), 1),
+            Err(Error::EditInProgress)
+        );
+        assert_eq!(d.to_bytes(), Err(Error::EditInProgress)); // no saving mid-stroke
+        // A stroke entirely off the canvas paints nothing and records nothing.
+        d.add_samples(&[pen(-500.0, -500.0)]).unwrap();
+        assert!(!d.end_stroke().unwrap());
+        assert!(!d.can_undo());
     }
 
     #[test]

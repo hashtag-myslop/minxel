@@ -17,3 +17,6 @@ packages/core/wasm/
 
 # Local Claude Code settings (machine-specific)
 .claude/settings.local.json
+
+# user scraps
+passing_notes/

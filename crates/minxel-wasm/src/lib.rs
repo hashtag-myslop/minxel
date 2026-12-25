@@ -25,6 +25,7 @@
 //!   cheaply. Listings come back in one call as packed arrays, and the
 //!   TypeScript wrapper (packages/core) assembles them into objects.
 
+use minxel_core::brush::{Brush, Sample};
 use minxel_core::{Chain, Document, Error, LayerId, Rgb};
 use wasm_bindgen::prelude::*;
 
@@ -309,6 +310,55 @@ impl WasmDocument {
     #[wasm_bindgen(js_name = cancelEdit)]
     pub fn cancel_edit(&mut self) -> Result<(), JsError> {
         self.inner.cancel_edit().map_err(js)
+    }
+
+    // ----- brush strokes ---------------------------------------------------
+
+    /// Start a brush stroke. `brush_json` is a brush description (see
+    /// `minxel_core::brush::Brush`), validated here.
+    #[wasm_bindgen(js_name = beginStroke)]
+    pub fn begin_stroke(&mut self, brush_json: &str, color: f64) -> Result<(), JsError> {
+        let brush = Brush::from_json(brush_json).map_err(js)?;
+        self.inner
+            .begin_stroke(&brush, int(color, "palette index")?)
+            .map_err(js)
+    }
+
+    /// Feed pen samples, packed five numbers each:
+    /// `[x, y, pressure, rotation, time, x, y, …]` (a `Float64Array`). One
+    /// call per batch keeps crossings into WebAssembly few.
+    #[wasm_bindgen(js_name = addSamples)]
+    pub fn add_samples(&mut self, packed: &[f64]) -> Result<(), JsError> {
+        if packed.len() % 5 != 0 {
+            return Err(JsError::new("samples must come in groups of five numbers"));
+        }
+        // `as_chunks` splits the slice into fixed-size arrays (plus a
+        // remainder, empty here: checked above), so each can be unpacked by
+        // pattern.
+        let (groups, _) = packed.as_chunks::<5>();
+        let samples: Vec<Sample> = groups
+            .iter()
+            .map(|&[x, y, pressure, rotation, time]| Sample {
+                x,
+                y,
+                pressure,
+                rotation,
+                time,
+            })
+            .collect();
+        self.inner.add_samples(&samples).map_err(js)
+    }
+
+    /// Finish the stroke (one undo step). Returns whether anything changed.
+    #[wasm_bindgen(js_name = endStroke)]
+    pub fn end_stroke(&mut self) -> Result<bool, JsError> {
+        self.inner.end_stroke().map_err(js)
+    }
+
+    /// Abandon the stroke: its pixels are restored, nothing is recorded.
+    #[wasm_bindgen(js_name = cancelStroke)]
+    pub fn cancel_stroke(&mut self) -> Result<(), JsError> {
+        self.inner.cancel_stroke().map_err(js)
     }
 
     #[wasm_bindgen(js_name = isEditing)]

@@ -18,6 +18,7 @@
  */
 import { loadCore, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
+import { PRESETS } from "./brushes";
 import {
   clearSession,
   loadSession,
@@ -82,6 +83,39 @@ async function main() {
   if (problem) $("notice").textContent = problem;
 
   const picker = $<HTMLInputElement>("picker");
+
+  // ----- brush ----------------------------------------------------------------
+
+  const rotationSlider = $<HTMLInputElement>("rotation");
+  const sizeSlider = $<HTMLInputElement>("size");
+  let preset = PRESETS[1] ?? PRESETS[0];
+  /** The selected preset, at the size slider's size. */
+  const currentBrush = () => ({
+    ...(preset?.brush ?? { tip: [], size: 1 }),
+    size: Number(sizeSlider.value),
+  });
+
+  function renderBrushControls() {
+    $("presets").replaceChildren(
+      ...PRESETS.map((p) => {
+        const b = document.createElement("button");
+        b.textContent = p.name;
+        b.className = p === preset ? "active" : "";
+        b.onclick = () => {
+          preset = p;
+          sizeSlider.value = String(p.brush.size);
+          renderBrushControls();
+        };
+        return b;
+      }),
+    );
+    $("size-value").textContent = `${sizeSlider.value}px`;
+    $("rotation-value").textContent = `${rotationSlider.value}°`;
+  }
+  sizeSlider.oninput = renderBrushControls;
+  rotationSlider.oninput = renderBrushControls;
+  sizeSlider.value = String(preset?.brush.size ?? 12);
+  renderBrushControls();
 
   // The only harness-side document state: which color the pencil uses (0 = eraser).
   let color = restored?.color ?? 8; // default: black, the last START_PALETTE entry
@@ -182,8 +216,8 @@ async function main() {
   //   A quick tap with two fingers undoes; with three fingers, redoes.
 
   let penSeen = false;
-  /** The pointer currently drawing, and the last pixel it reached. */
-  let stroke: { pointerId: number; last: Point; fromTouch: boolean } | null = null;
+  /** The pointer currently drawing, and when its stroke began. */
+  let stroke: { pointerId: number; startTime: number; fromTouch: boolean } | null = null;
   /** Fingers currently down (canvas-local positions), for navigation gestures. */
   const touches = new Map<number, Point>();
   /** Mouse pan in progress. */
@@ -216,18 +250,27 @@ async function main() {
     interruptedSnap: boolean;
   } | null = null;
 
-  /** The document pixel under a pointer (integer coordinates). */
-  const pixelAt = (e: PointerEvent): Point => {
+  /**
+   * A pen sample for the brush engine: the exact (fractional) document
+   * position, pressure (pens only; anything else counts as full pressure),
+   * the rotation slider's current value, and time since the stroke began.
+   */
+  const sampleOf = (e: PointerEvent, startTime: number) => {
     const p = renderer.screenToDoc(e.clientX, e.clientY);
-    return { x: Math.floor(p.x), y: Math.floor(p.y) };
+    return {
+      x: p.x,
+      y: p.y,
+      pressure: e.pointerType === "pen" ? e.pressure : 1,
+      rotation: Number(rotationSlider.value),
+      time: e.timeStamp - startTime,
+    };
   };
 
   function startStroke(e: PointerEvent, fromTouch: boolean) {
-    const p = pixelAt(e);
     act(() => {
-      doc.beginEdit();
-      doc.drawLine(p.x, p.y, p.x, p.y, color);
-      stroke = { pointerId: e.pointerId, last: p, fromTouch };
+      doc.beginStroke(currentBrush(), color);
+      doc.addSamples([sampleOf(e, e.timeStamp)]);
+      stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
     });
   }
 
@@ -264,7 +307,7 @@ async function main() {
       } else if (stroke?.fromTouch) {
         // A second finger arrived: the first one was starting a gesture, not
         // a stroke. Take the stroke back without leaving history behind.
-        act(() => doc.cancelEdit());
+        act(() => doc.cancelStroke());
         stroke = null;
       }
     }
@@ -273,12 +316,10 @@ async function main() {
   canvas.addEventListener("pointermove", (e) => {
     if (stroke && e.pointerId === stroke.pointerId) {
       // All samples since the last event, not just the latest (see the pen test spike).
-      const samples = e.getCoalescedEvents?.() ?? [];
-      for (const sample of samples.length > 0 ? samples : [e]) {
-        const p = pixelAt(sample);
-        doc.drawLine(stroke.last.x, stroke.last.y, p.x, p.y, color);
-        stroke.last = p;
-      }
+      const events = e.getCoalescedEvents?.() ?? [];
+      const start = stroke.startTime;
+      // One call into the engine for the whole batch.
+      doc.addSamples((events.length > 0 ? events : [e]).map((ev) => sampleOf(ev, start)));
       return;
     }
 
@@ -321,7 +362,7 @@ async function main() {
       stroke = null;
       // pointercancel means the browser took the pointer away mid-stroke
       // (e.g. a system gesture): abandon the stroke rather than keep half of it.
-      act(() => (e.type === "pointercancel" ? doc.cancelEdit() : doc.endEdit()));
+      act(() => (e.type === "pointercancel" ? doc.cancelStroke() : doc.endStroke()));
     }
   };
   /** The last finger lifted: was it a tap, or the end of a pinch? */
@@ -523,7 +564,7 @@ async function main() {
     // Mid-stroke? Keep what's drawn so far: finish the stroke, then save.
     if (stroke) {
       stroke = null;
-      act(() => doc.endEdit());
+      act(() => doc.endStroke());
     }
     saveNow();
   });
