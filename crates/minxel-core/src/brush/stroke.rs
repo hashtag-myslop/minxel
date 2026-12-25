@@ -26,7 +26,7 @@
 //! painted live is exactly what a recorded stroke will replay.
 
 use super::fill::{Filler, SpanSink, pixel_line};
-use super::geometry::{Affine, Vec2, flatten};
+use super::geometry::{Affine, Vec2, flatten, long_axis, narrowest_width, polygon_area};
 use super::{Brush, Sample, snap_position};
 use crate::error::Error;
 
@@ -51,14 +51,29 @@ pub(crate) struct Stroke {
     brush: Brush,
     /// Palette index the stroke paints (set by the document).
     pub color: u8,
-    /// The tip as a polygon in tip units, computed once for the stroke.
+    // Everything below about the tip's shape is in tip units, already
+    // through the cage (inner rotation, then squash), and computed once per
+    // stroke: per stamp, only rotation, size and position change, and those
+    // don't change the shape's proportions.
+    /// The tip as a polygon.
     outline: Vec<Vec2>,
-    /// How far, in tip units, the outline reaches from the stamp's center
-    /// once through the cage. Times the stamp's size, it bounds the stamp,
-    /// so stamps far off the canvas are skipped before any work.
+    /// How far the outline reaches from the stamp's center. Times the
+    /// stamp's size, it bounds the stamp, so stamps far off the canvas are
+    /// skipped before any work.
     reach: f64,
-    /// Inner rotation then squash: tip units → cage.
-    cage: Affine,
+    /// The tip's two farthest-apart points: the line a thin stamp is drawn
+    /// as (see `thin_line`).
+    axis: (Vec2, Vec2),
+    /// Mean width (area ÷ length). A stamp whose mean width is under a
+    /// pixel is "thin" and also gets drawn as a one-pixel line.
+    mean_width: f64,
+    /// Narrowest width: stamp spacing is a fraction of it.
+    narrowest: f64,
+    /// Whether the brush's rotation turns the stamp. A round tip centered
+    /// in its box, squashed evenly, looks the same at every angle, so it
+    /// isn't turned at all (turning the polygon that stands in for the
+    /// circle would only shuffle which pixels small stamps hit).
+    turns: bool,
     samples: Vec<Sample>,
     /// The next curve segment to draw: between `samples[next]` and `[next + 1]`.
     next_segment: usize,
@@ -90,16 +105,30 @@ impl Stroke {
             .after(Affine::rotation(brush.inner_rotation));
         // Curve detail for the tip: enough for the largest this stroke's
         // stamps can get.
-        let outline = flatten(&brush.tip, brush.max_px_per_unit());
-        // Rotation keeps distances from the center; squash stretches them
-        // by at most the bigger squash.
-        let reach = outline.iter().map(|p| p.length()).fold(0.0, f64::max) * brush.max_squash();
+        let outline: Vec<Vec2> = flatten(&brush.tip, brush.max_px_per_unit())
+            .into_iter()
+            .map(|p| cage.apply(p))
+            .collect();
+        let reach = outline.iter().map(|p| p.length()).fold(0.0, f64::max);
+        let axis = long_axis(&outline);
+        let length = axis.1.sub(axis.0).length();
+        let mean_width = if length > 0.0 {
+            polygon_area(&outline) / length
+        } else {
+            0.0
+        };
+        let narrowest = narrowest_width(&outline);
+        let centered_circle = matches!(brush.tip[..], [p] if p.x == 0.0 && p.y == 0.0);
+        let turns = !(centered_circle && brush.squash_x == brush.squash_y);
         Self {
             brush,
             color: 0,
             outline,
             reach,
-            cage,
+            axis,
+            mean_width,
+            narrowest,
+            turns,
             samples: Vec::new(),
             next_segment: 0,
             since_stamp: 0.0,
@@ -218,11 +247,15 @@ impl Stroke {
         Ok(())
     }
 
-    /// Distance to the next stamp at this pressure, in pixels.
+    /// Distance to the next stamp at this pressure, in pixels: the brush's
+    /// spacing is a fraction of the stamp's *narrowest* width (a round
+    /// tip's diameter, a square's side, a nib's thickness). Measuring
+    /// across the narrow side means a thin tip moving sideways still
+    /// overlaps itself; a line tip, with no width, gets the minimum.
     fn spacing(&self, pressure: f64) -> f64 {
         let size = self.brush.size * self.brush.pressure_size.apply(pressure);
         let density = self.brush.pressure_density.apply(pressure).max(0.01);
-        (self.brush.spacing * size / density).max(MIN_SPACING_PX)
+        (self.brush.spacing * size * self.narrowest / density).max(MIN_SPACING_PX)
     }
 
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
@@ -245,55 +278,53 @@ impl Stroke {
             return Ok(());
         }
 
+        let rotation = if self.turns { at.rotation } else { 0.0 };
         let transform = Affine::translation(center)
             .after(Affine::scaling(size, size))
-            .after(Affine::rotation(at.rotation))
-            .after(self.cage);
-        self.stamp_points.clear();
-        self.stamp_points
-            .extend(self.outline.iter().map(|&p| transform.apply(p)));
+            .after(Affine::rotation(rotation));
 
-        let covered = self
-            .filler
-            .fill(&self.stamp_points, 0..canvas.height, sink)?;
+        // A thin stamp (under a pixel wide on average: a line tip, a tiny
+        // or very squashed brush) would cover pixel centers only here and
+        // there, painting dots or a broken line. So it's drawn as a
+        // one-pixel line along its length instead. (The trade-off: a thin
+        // tip that is curved or V-shaped draws as a straight line. Under a
+        // pixel wide, its shape can't show anyway.)
+        let thin = self.mean_width * size < 1.0;
+        let covered = !thin && {
+            self.stamp_points.clear();
+            self.stamp_points
+                .extend(self.outline.iter().map(|&p| transform.apply(p)));
+            self.filler
+                .fill(&self.stamp_points, 0..canvas.height, sink)?
+        };
+        // A wider stamp that still covered no pixel center (a small shape
+        // between centers) gets the same line, so it never vanishes.
         if !covered {
-            // Too thin to cover any pixel center (a line tip, a tiny or
-            // very squashed brush, or a sliver of a shape): draw it as a
-            // one-pixel-wide line along its length instead, so it never
-            // vanishes and keeps its angle.
-            let (from, to) = self.thin_stamp_line();
+            let (from, to) = self.thin_line(transform);
             pixel_line(from, to, sink)?;
         }
         Ok(())
     }
 
-    /// The line a too-thin stamp is drawn as: along its length (between
-    /// its two farthest-apart points), pulled in by half a pixel at each
-    /// end. The pull-in matches the pixel-center rule: a stamp about one
-    /// pixel long paints exactly one pixel (the one under its middle), and
-    /// a longer one about one pixel per pixel of length, not one extra.
-    fn thin_stamp_line(&self) -> (Vec2, Vec2) {
-        // Farthest-apart points, approximately: the point farthest from
-        // the first, then the point farthest from that. Exact for lines and
-        // thin symmetric shapes, which is all that gets here; and cheap.
-        let farthest_from = |from: Vec2| {
-            let mut best = from;
-            for &p in &self.stamp_points {
-                if p.sub(from).length() > best.sub(from).length() {
-                    best = p;
-                }
-            }
-            best
-        };
-        let a = farthest_from(self.stamp_points[0]);
-        let b = farthest_from(a);
+    /// The line a thin stamp is drawn as: along its length (between its
+    /// two farthest-apart points), pulled in by half a pixel at each end.
+    /// The pull-in matches the pixel-center rule: a stamp up to a pixel long
+    /// paints exactly one pixel (the one under its middle), and a longer one
+    /// about one pixel per pixel of length, not one extra.
+    ///
+    /// The ends are rounded to the 1/16-pixel grid, like stamp centers: a
+    /// rotated outline carries float noise, and an end landing a rounding
+    /// error either side of a pixel edge would otherwise pick either pixel.
+    fn thin_line(&self, transform: Affine) -> (Vec2, Vec2) {
+        let snap = |p: Vec2| Vec2::new(snap_position(p.x), snap_position(p.y));
+        let (a, b) = (transform.apply(self.axis.0), transform.apply(self.axis.1));
         let length = b.sub(a).length();
-        let middle = a.add(b).scale(0.5);
         if length <= 1.0 {
+            let middle = snap(a.add(b).scale(0.5));
             return (middle, middle);
         }
         let inset = b.sub(a).scale(0.5 / length);
-        (a.add(inset), b.sub(inset))
+        (snap(a.add(inset)), snap(b.sub(inset)))
     }
 }
 
@@ -490,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_two_point_tip_draws_a_hairline() {
+    fn a_two_point_tip_draws_a_one_pixel_line() {
         let mut brush = round(20.0);
         brush.tip = vec![
             TipPoint {
@@ -506,6 +537,142 @@ mod tests {
         ];
         let grid = paint(brush, &[sample(32.0, 32.0)], 1);
         assert!((19..=21).contains(&count(&grid)), "{}", count(&grid));
+    }
+
+    fn line_tip(size: f64, radius: f64) -> Brush {
+        let end = |x: f64| TipPoint { x, y: 0.0, radius };
+        Brush {
+            tip: vec![end(-0.5), end(0.5)],
+            ..round(size)
+        }
+    }
+
+    fn at(x: f64, y: f64, rotation: f64) -> Sample {
+        Sample {
+            rotation,
+            ..sample(x, y)
+        }
+    }
+
+    #[test]
+    fn small_round_brushes_ignore_rotation() {
+        // These painted 2 pixels before (float noise in a rotated outline).
+        assert_eq!(count(&paint(round(1.0), &[at(21.0, 30.5, 20.5)], 1)), 1);
+        for rotation in [22.5, 45.0] {
+            let grid = paint(
+                round(1.0),
+                &[at(5.0, 10.0, rotation), at(50.0, 10.0, rotation)],
+                1,
+            );
+            for x in 6..50 {
+                let rows = (0..64).filter(|&y| grid[y * 64 + x]).count();
+                assert_eq!(rows, 1, "rotation {rotation}, column {x}");
+            }
+        }
+        // For round tips of any size, rotation changes nothing at all.
+        for size in [1.5, 2.0, 3.0, 4.0] {
+            for rotation in [7.0, 20.0, 40.0] {
+                let turned = paint(round(size), &[at(30.3, 30.7, rotation)], 1);
+                assert_eq!(turned, paint(round(size), &[at(30.3, 30.7, 0.0)], 1));
+            }
+        }
+    }
+
+    #[test]
+    fn line_tips_draw_whole_lines_at_any_angle() {
+        // A one-pixel line of length L at angle θ covers about
+        // L·max(|cos θ|, |sin θ|) pixels (one per step along its long axis).
+        let pixels = |length: f64, degrees: f64| {
+            let r = f64::to_radians(degrees);
+            length * libm::fabs(libm::cos(r)).max(libm::fabs(libm::sin(r)))
+        };
+        let about = |n: usize, expected: f64| (n as f64 - expected).abs() <= 1.5;
+        for i in 0..16 {
+            for k in 0..8 {
+                let rotation = k as f64 * 45.0;
+                let (x, y) = (30.0 + i as f64 / 16.0, 30.0 + (15 - i) as f64 / 16.0);
+                // A line tip 8 px long paints a line, never a dot (a
+                // rounding sliver used to "cover" one pixel center at 315°)...
+                let line = paint(line_tip(8.0, 0.0), &[at(x, y, rotation)], 1);
+                let n = count(&line);
+                assert!(about(n, pixels(8.0, rotation)), "{rotation}°: {n}");
+                // ...the same pixels as the same line turned 180°...
+                let turned = paint(line_tip(8.0, 0.0), &[at(x, y, rotation + 180.0)], 1);
+                assert_eq!(line, turned, "{rotation}° vs +180°");
+                // ...and so does a capsule much thinner than a pixel (it
+                // covers a few pixel centers, which used to be all it drew;
+                // and adding those to the line gave two lines side by side).
+                let capsule = paint(line_tip(12.0, 0.005), &[at(x, y, rotation)], 1);
+                let n = count(&capsule);
+                assert!(about(n, pixels(12.0, rotation)), "capsule {rotation}°: {n}");
+                // A line tip 1 px long paints exactly one pixel.
+                assert_eq!(
+                    count(&paint(line_tip(1.0, 0.0), &[at(x, y, rotation)], 1)),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thin_tips_leave_no_gaps() {
+        // A line tip moving sideways: every row it crosses gets paint (its
+        // spacing is based on its width, which is none).
+        let grid = paint(
+            line_tip(16.0, 0.0),
+            &[sample(30.0, 5.0), sample(30.0, 55.0)],
+            1,
+        );
+        for y in 5..55 {
+            assert!(grid[y * 64 + 30], "gap at row {y}");
+        }
+        // A light-pressure nib (4 × 0.8 px), moving along its own angle:
+        // one unbroken line, every column painted.
+        let mut nib = round(4.0);
+        nib.tip = vec![
+            TipPoint {
+                x: -0.5,
+                y: -0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: 0.5,
+                y: -0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: 0.5,
+                y: 0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: -0.5,
+                y: 0.5,
+                radius: 0.0,
+            },
+        ];
+        nib.squash_y = 0.2;
+        for angle in [20.0_f64, 30.0, 60.0] {
+            let (dx, dy) = (libm::cos(angle.to_radians()), libm::sin(angle.to_radians()));
+            let grid = paint(
+                nib.clone(),
+                &[
+                    at(10.0, 10.0, angle),
+                    at(10.0 + 40.0 * dx, 10.0 + 40.0 * dy, angle),
+                ],
+                1,
+            );
+            let (x_end, y_end) = ((10.0 + 40.0 * dx) as usize, (10.0 + 40.0 * dy) as usize);
+            for x in 11..x_end {
+                assert!(
+                    (0..64).any(|y| grid[y * 64 + x]),
+                    "{angle}°: column {x} empty"
+                );
+            }
+            for y in 11..y_end {
+                assert!((0..64).any(|x| grid[y * 64 + x]), "{angle}°: row {y} empty");
+            }
+        }
     }
 
     #[test]

@@ -147,7 +147,7 @@ const MAX_ARC_SEGMENTS: usize = 256;
 ///
 /// - one point: a circle of its radius;
 /// - two points: the outline around two circles (a line, capsule or
-///   teardrop); with zero radii, a zero-area line (drawn as a hairline);
+///   teardrop); with zero radii, a zero-area line (drawn one pixel wide);
 /// - three or more points: the polygon through them, each corner rounded by
 ///   its radius (a "fillet": an arc tangent to both edges). A radius on an
 ///   outward corner rounds it off; on an inward (concave) corner it fills
@@ -279,6 +279,62 @@ fn rounded_polygon(pts: &[Vec2], tip: &[TipPoint], px_per_unit: f64) -> Vec<Vec2
         out.extend(arc(center, r, start, sweep, px_per_unit));
     }
     out
+}
+
+/// The polygon's area (shoelace formula; always positive).
+pub(crate) fn polygon_area(points: &[Vec2]) -> f64 {
+    let n = points.len();
+    let doubled: f64 = (0..n).map(|i| points[i].cross(points[(i + 1) % n])).sum();
+    doubled.abs() / 2.0
+}
+
+/// Two points of the polygon that are (about) the farthest apart: the point
+/// farthest from the first point, then the point farthest from that. Exact
+/// for lines and for shapes symmetric along their length; close for others.
+/// Two linear passes.
+pub(crate) fn long_axis(points: &[Vec2]) -> (Vec2, Vec2) {
+    let farthest_from = |from: Vec2| {
+        let mut best = from;
+        for &p in points {
+            if p.sub(from).length() > best.sub(from).length() {
+                best = p;
+            }
+        }
+        best
+    };
+    let a = farthest_from(points[0]);
+    (a, farthest_from(a))
+}
+
+/// The polygon's narrowest width: the smallest gap between two parallel
+/// lines that hold it (across a capsule, its thickness; across a circle,
+/// its diameter). Zero for a line or a point.
+///
+/// "Rotating calipers": the narrowest width is always measured
+/// perpendicular to one of the convex hull's edges, and as we walk the
+/// edges in order, the hull point farthest from the current edge only ever
+/// moves forward. So one lap around the hull suffices.
+pub(crate) fn narrowest_width(points: &[Vec2]) -> f64 {
+    let hull = convex_hull(points.to_vec());
+    let n = hull.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut far = 1; // index of the hull point farthest from the current edge
+    let mut narrowest = f64::INFINITY;
+    for i in 0..n {
+        let (a, b) = (hull[i], hull[(i + 1) % n]);
+        let edge = b.sub(a);
+        let length = edge.length();
+        // Distance from the edge's line (positive inside: the hull is
+        // counter-clockwise, so the inside is to the edge's left).
+        let distance = |p: Vec2| edge.cross(p.sub(a)) / length;
+        while distance(hull[(far + 1) % n]) > distance(hull[far]) {
+            far = (far + 1) % n;
+        }
+        narrowest = narrowest.min(distance(hull[far]));
+    }
+    narrowest
 }
 
 /// Convex hull (Andrew's monotone chain), counter-clockwise in math axes.
@@ -451,6 +507,25 @@ mod tests {
         let radius_px = crate::brush::MAX_TIP_BOX_PX;
         let n = flatten(&[tp(0.0, 0.0, 1.0)], radius_px).len();
         assert!(n < MAX_ARC_SEGMENTS, "{n}");
+    }
+
+    #[test]
+    fn widths_and_axes_measure_the_shape() {
+        let v = Vec2::new;
+        // A 4 × 1 rectangle, turned 30°.
+        let turn = Affine::rotation(30.0);
+        let rect: Vec<Vec2> = [v(-2.0, -0.5), v(2.0, -0.5), v(2.0, 0.5), v(-2.0, 0.5)]
+            .iter()
+            .map(|&p| turn.apply(p))
+            .collect();
+        assert!(close(narrowest_width(&rect), 1.0));
+        assert!(close(polygon_area(&rect), 4.0));
+        let (a, b) = long_axis(&rect);
+        assert!(close(b.sub(a).length(), 17.0_f64.sqrt())); // the diagonal
+        // A circle's narrowest width is about its diameter; a line has none.
+        let circle = flatten(&[tp(0.0, 0.0, 0.5)], 400.0);
+        assert!((narrowest_width(&circle) - 1.0).abs() < 1e-3);
+        assert_eq!(narrowest_width(&[v(0.0, 0.0), v(3.0, 1.0)]), 0.0);
     }
 
     #[test]

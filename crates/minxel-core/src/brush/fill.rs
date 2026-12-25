@@ -32,14 +32,16 @@ pub(crate) type SpanSink<'a> = dyn FnMut(i32, i32, i32) -> Result<(), Error> + '
 
 /// One polygon edge that crosses at least one row center line.
 struct Edge {
-    /// The edge covers row centers `c` with `top <= c < bottom`. Half-open,
-    /// so a row passing exactly through a vertex counts it once.
-    top: f64,
-    bottom: f64,
-    /// The edge's ends, in the polygon's direction.
-    from: Vec2,
-    to: Vec2,
-    /// +1 for edges going down, −1 for edges going up.
+    /// The edge's ends, always stored top end first (whatever the polygon's
+    /// direction), so the same edge walked either way computes bit-identical
+    /// crossings. (Otherwise a zero-area shape, whose edges come in reversed
+    /// pairs, could get a sliver one rounding error wide that "covers" a
+    /// pixel center.) It covers row centers `c` with `top.y <= c <
+    /// bottom.y`: half-open, so a row passing exactly through a vertex
+    /// counts it once.
+    top: Vec2,
+    bottom: Vec2,
+    /// +1 for edges going down in the polygon's direction, −1 going up.
     winding: i32,
 }
 
@@ -58,7 +60,7 @@ impl Filler {
     ///
     /// Returns whether the polygon covers any pixel center *at all*, on
     /// those rows or off them. "No" means the shape is too thin to fill
-    /// (callers then draw it as a hairline). Rows off the canvas are only
+    /// (callers then draw it as a one-pixel line). Rows off the canvas are only
     /// examined when the visible ones painted nothing, and only until one
     /// covers a center.
     pub fn fill(
@@ -73,20 +75,23 @@ impl Filler {
             if from.y == to.y {
                 continue; // horizontal edges never cross a row's center line
             }
+            let (top, bottom, winding) = if to.y > from.y {
+                (from, to, 1)
+            } else {
+                (to, from, -1)
+            };
             self.edges.push(Edge {
-                top: from.y.min(to.y),
-                bottom: from.y.max(to.y),
-                from,
-                to,
-                winding: if to.y > from.y { 1 } else { -1 },
+                top,
+                bottom,
+                winding,
             });
         }
         if self.edges.is_empty() {
             return Ok(false);
         }
-        self.edges.sort_by(|a, b| a.top.total_cmp(&b.top));
-        let top = self.edges[0].top;
-        let bottom = self.edges.iter().map(|e| e.bottom).fold(top, f64::max);
+        self.edges.sort_by(|a, b| a.top.y.total_cmp(&b.top.y));
+        let top = self.edges[0].top.y;
+        let bottom = self.edges.iter().map(|e| e.bottom.y).fold(top, f64::max);
         // Rows whose centers (y + 0.5) lie in [top, bottom).
         let all = libm::ceil(top - 0.5) as i32..libm::ceil(bottom - 0.5) as i32;
         let visible = all.start.max(rows.start)..all.end.min(rows.end);
@@ -106,19 +111,21 @@ impl Filler {
         self.active.clear();
         for y in rows {
             let center = y as f64 + 0.5;
-            while next < self.edges.len() && self.edges[next].top <= center {
+            while next < self.edges.len() && self.edges[next].top.y <= center {
                 self.active.push(next);
                 next += 1;
             }
             let edges = &self.edges;
-            self.active.retain(|&e| edges[e].bottom > center);
+            self.active.retain(|&e| edges[e].bottom.y > center);
 
             self.crossings.clear();
             for &e in &self.active {
                 let Edge {
-                    from, to, winding, ..
+                    top,
+                    bottom,
+                    winding,
                 } = edges[e];
-                let x = from.x + (center - from.y) * (to.x - from.x) / (to.y - from.y);
+                let x = top.x + (center - top.y) * (bottom.x - top.x) / (bottom.y - top.y);
                 self.crossings.push((x, winding));
             }
             // Sort by position. Ties are broken by winding so the order,
@@ -159,10 +166,15 @@ impl Filler {
 /// belongs to the pixel left of (or above) it. So pixel `i` owns
 /// `(i, i + 1]`, and a tiny round stamp centered on a pixel edge paints the
 /// same pixel whether it's just big enough to be filled or drawn this way.
+///
+/// The result doesn't depend on which end is `from`: the ends are put in a
+/// fixed order first (Bresenham breaks ties differently in each direction,
+/// and a line tip turned 180° is the same shape).
 pub(crate) fn pixel_line(from: Vec2, to: Vec2, sink: &mut SpanSink) -> Result<(), Error> {
     let owner = |v: f64| libm::ceil(v) as i32 - 1;
-    let pixel = |p: Vec2| (owner(p.x), owner(p.y));
-    let ((x0, y0), (x1, y1)) = (pixel(from), pixel(to));
+    let pixel = |p: Vec2| (owner(p.y), owner(p.x)); // (row, column): sorts by row
+    let (a, b) = (pixel(from), pixel(to));
+    let ((y0, x0), (y1, x1)) = (a.min(b), a.max(b));
     bresenham(x0, y0, x1, y1, sink)
 }
 
@@ -275,7 +287,7 @@ mod tests {
     #[test]
     fn coverage_off_the_visible_rows_still_counts() {
         // A shape that only covers centers above row 0 paints nothing, but
-        // does cover pixels, so the caller mustn't treat it as a hairline.
+        // does cover pixels, so the caller mustn't treat it as too thin.
         let above = [v(0.0, -10.0), v(4.0, -10.0), v(4.0, 0.3), v(0.0, 0.3)];
         let mut painted = false;
         let mut sink = |_: i32, _: i32, _: i32| {

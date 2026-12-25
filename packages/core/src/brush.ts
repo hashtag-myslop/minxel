@@ -46,7 +46,10 @@ export interface Brush {
    * and the pressure → size multiplier.
    */
   readonly size: number;
-  /** Stamp spacing as a fraction of the current size (default 0.1). */
+  /**
+   * Stamp spacing as a fraction of the stamp's narrowest width: a round
+   * tip's diameter, a nib's thickness (default 0.1). Never under 0.5 px.
+   */
   readonly spacing?: number;
   /** Pressure → size multiplier (default: none). */
   readonly pressureSize?: PressureCurve;

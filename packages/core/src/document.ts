@@ -181,7 +181,10 @@ export class MinxelDocument {
   // ----- pixel edits --------------------------------------------------------
   // An edit is usually one stroke: beginEdit, then any number of setPixel or
   // drawLine calls, then endEdit. The whole edit is one undo step. Most other
-  // operations throw while an edit is open.
+  // operations throw while an edit is open. During a brush stroke, setPixel,
+  // drawLine and endEdit throw too: a stroke's pixels come only from its
+  // samples (so a recorded stroke replays exactly), and it ends with
+  // endStroke.
 
   beginEdit(): void {
     this.#wasm.beginEdit();

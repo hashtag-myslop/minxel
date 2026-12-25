@@ -1,10 +1,23 @@
 {
-  "about": "Golden brush output (engine version 1). Each brush paints this stroke, in batches of `batch` samples, on a fresh width×height document whose palette is [0x222034], color 1; `hash` is FNV-1a 64 over every brush's compositeRgba, in order. Checked natively (crates/minxel-core/tests/golden_strokes.rs) and through the WebAssembly build (packages/core/src/index.test.ts). If brush pixels change on purpose: bump ENGINE_VERSION and update the hash and engineVersion here.",
+  "about": "Golden brush output (engine version 1). Each brush paints this stroke, in batches of `batch` samples, on a fresh width×height document (palette [0x222034], color 1). `hashes[i]` is FNV-1a 64 over brush i's layer: its palette indices, row by row. Checked natively (crates/minxel-core/tests/golden_strokes.rs) and through the WebAssembly build (packages/core/src/index.test.ts). If brush pixels change on purpose: bump ENGINE_VERSION (once stroke records exist) and update the hashes and engineVersion here.",
   "engineVersion": 1,
   "width": 96,
   "height": 96,
   "batch": 7,
-  "hash": "1abd3b01a3ed629e",
+  "hashes": [
+    "1821ff673fc25ccd",
+    "3ae127c9045a71e8",
+    "cdef30a3fa56fcad",
+    "b6b7ed44b7efb3df",
+    "fb4a47042146756f",
+    "e2a0acceff136a86",
+    "1f62f908ce73780c",
+    "10d3c75d02b86d2e",
+    "9a37882945cc6680",
+    "1821ff673fc25ccd",
+    "6a40c34eb3d7a9f1",
+    "4211c6653e7fe0be"
+  ],
   "brushes": [
     {
       "tip": [
@@ -210,6 +223,21 @@
       ],
       "size": 20,
       "squashY": 0.02
+    },
+    {
+      "tip": [
+        {
+          "x": -0.5,
+          "y": 0,
+          "radius": 0.005
+        },
+        {
+          "x": 0.5,
+          "y": 0,
+          "radius": 0.005
+        }
+      ],
+      "size": 12
     }
   ],
   "samples": [

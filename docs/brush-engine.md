@@ -171,24 +171,41 @@ entry. That's a new format version (2). Version-1 files stay readable.
   `MinxelDocument`, with samples packed into one array per batch.
 - **Fill rule:** a pixel is painted when its center is inside the stamp
   polygon (nonzero winding). A stamp that covers no pixel center at all (a
-  two-point line tip, a tiny or very squashed brush, a sliver) is drawn as
-  a one-pixel-wide line along its length instead, pulled in half a pixel at
-  each end, so it never vanishes and keeps its angle. A 1-px round brush
-  therefore paints exactly the pixel under each stamp: one-pixel lines, at
-  any sub-pixel offset (tested). Small circles get at least 8 segments, so
-  rotating a small round brush changes nothing. A point exactly on a pixel
-  edge belongs to the pixel left of / above it, matching the fill (which
-  counts a shape's left and top edges as inside). Rows are scanned with an
-  active-edge list, and stamps are skipped before any work when their
-  bounding circle is off the canvas.
+  two-point line tip, a small shape between centers) is drawn as a
+  one-pixel-wide line along its length instead, so it never vanishes and
+  keeps its angle. So is any **thin** stamp, under a pixel wide on average
+  (area ÷ length: line tips, sub-pixel capsules, squashed nibs at light
+  pressure), which would otherwise cover centers only here and there and
+  paint dots or broken lines. The line runs between the tip's two
+  farthest-apart points, pulled in half a pixel at each end, ends on the
+  1/16 px grid. Trade-off: a sub-pixel-thin tip that is curved or V-shaped
+  draws as a straight line (its shape can't show at that width anyway).
+- **Small brushes:** a 1-px round brush paints exactly the pixel under each
+  stamp: one pixel per column (or row) of a horizontal (vertical) line at
+  any sub-pixel offset, and diagonals as a staircase of single pixels (with
+  some L-shaped corners; no "pixel-perfect" corner cleanup yet). Round tips
+  centered in their box, squashed evenly, ignore the brush's rotation
+  entirely (turning the polygon standing in for the circle would only
+  shuffle which pixels small stamps hit). Small circles get at least 8
+  segments. A point exactly on a pixel edge belongs to the pixel left of /
+  above it, matching the fill (which counts a shape's left and top edges as
+  inside), and line endpoints are put in a fixed order, so a line tip
+  turned 180° paints the same pixels.
+- **Spacing** is a fraction of the stamp's _narrowest_ width (a round tip's
+  diameter, a square's side, a nib's thickness), so thin tips moving
+  sideways still overlap; a line tip gets the 0.5 px minimum.
+- **Fill internals:** rows are scanned with an active-edge list; edges are
+  stored top end first, so a shape's reversed edge pairs give bit-identical
+  crossings; stamps are skipped before any work when their bounding circle
+  is off the canvas.
 - **Input is quantized on arrival** (owner decision, 2026-12-25): positions
   to 1/16 px (clamped to ±65536), pressure to 1/4096 (clamped to 0..1),
   rotation to 1/65536 of a turn (wrapped to 0..360°), time to whole
   milliseconds. This happens before painting, so live drawing and a replay
   of the recorded integers paint the same pixels. Stamp centers along the
-  path are rounded to the same 1/16 px grid, so float noise in the curve math
-  can't flip a small stamp between rows on a path that runs exactly along a
-  pixel edge. A batch holding NaN or
+  path are rounded to the same 1/16 px grid (as are thin-stamp line ends),
+  so float noise can't flip a small stamp between rows on a path that runs
+  exactly along a pixel edge. A batch holding NaN or
   infinity is refused whole, before anything paints. Tuned for hard pixels;
   listed in `architecture.md` §1 under "if we ever leave hard pixels".
 - **Brush JSON** carries a `version` (default 1). A newer brush is refused
@@ -219,11 +236,10 @@ entry. That's a new format version (2). Version-1 files stay readable.
   pixel.
 - **Speed (native, release):** a whole 1500 px stroke takes ~2 ms at 12 px,
   ~11 ms at 400 px, ~12 ms for a dense concave star at 100 px.
-- **Known limit, for later:** spacing is a fraction of the brush's size, not
-  of the stamp's extent along the direction of travel. A thin squashed nib
-  (say `squashY` 0.05) moving across its thin side can leave gaps (dashes)
-  unless spacing is lowered. A fix would measure the stamp's width along the
-  path; it changes pixels, so it needs an `ENGINE_VERSION` bump.
+- **Pixel changes are cheap until stroke records ship** (PR 2). Until
+  then, changing brush pixels only means updating the golden hashes. After,
+  every change needs an `ENGINE_VERSION` bump, with the old rules kept for
+  replaying old strokes.
 
 ## 11. Delivery plan (Proposed)
 

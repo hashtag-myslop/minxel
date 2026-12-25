@@ -179,7 +179,7 @@ describe("MinxelDocument", () => {
       width: number;
       height: number;
       batch: number;
-      hash: string;
+      hashes: string[];
       brushes: Brush[];
       samples: [number, number, number, number, number][];
     };
@@ -191,8 +191,12 @@ describe("MinxelDocument", () => {
       time,
     }));
     // FNV-1a, 64-bit, in BigInt (a 64-bit product doesn't fit a JS number).
-    let hash = 0xcbf29ce484222325n;
-    for (const brush of golden.brushes) {
+    const fnv1a = (bytes: Uint8Array) => {
+      let hash = 0xcbf29ce484222325n;
+      for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      return hash.toString(16).padStart(16, "0");
+    };
+    const hashes = golden.brushes.map((brush) => {
       const doc = core.createDocument({
         width: golden.width,
         height: golden.height,
@@ -203,12 +207,22 @@ describe("MinxelDocument", () => {
         doc.addSamples(samples.slice(i, i + golden.batch));
       }
       doc.endStroke();
-      for (const byte of doc.compositeRgba()) {
-        hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      // The layer's palette indices, row by row, gathered from its tiles
+      // (an empty tile has no view: all zeros).
+      const indices = new Uint8Array(golden.width * golden.height);
+      const tilesAcross = Math.ceil(golden.width / TILE_SIZE);
+      for (let y = 0; y < golden.height; y++) {
+        for (let x = 0; x < golden.width; x++) {
+          const tile = Math.floor(y / TILE_SIZE) * tilesAcross + Math.floor(x / TILE_SIZE);
+          const view = doc.tileView(doc.activeLayer, tile);
+          indices[y * golden.width + x] =
+            view?.[(y % TILE_SIZE) * TILE_SIZE + (x % TILE_SIZE)] ?? 0;
+        }
       }
       doc.dispose();
-    }
-    expect(hash.toString(16).padStart(16, "0")).toBe(golden.hash);
+      return fnv1a(indices);
+    });
+    expect(hashes).toEqual(golden.hashes);
   });
 
   it("throws engine errors as exceptions", () => {
