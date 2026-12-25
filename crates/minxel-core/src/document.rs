@@ -381,8 +381,13 @@ impl Document {
     /// entry, and the chain that was active before it comes back. Accidental
     /// no-op taps are common, and shouldn't redirect the next undo away from,
     /// say, a palette edit the user just made. (Owner decision, 2026-12-24.)
+    ///
+    /// During a brush stroke, use `end_stroke` instead: ending the edit here
+    /// would drop the stroke's unpainted last segment, so it's an error.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
-        self.stroke = None; // a brush stroke ends with its edit
+        if self.stroke.is_some() {
+            return Err(Error::StrokeInProgress);
+        }
         let changed = self.active_mut().end_edit()?;
         let before = self.chain_before_edit.take();
         if changed {
@@ -1202,6 +1207,7 @@ mod tests {
             Err(Error::EditInProgress)
         );
         assert_eq!(d.to_bytes(), Err(Error::EditInProgress)); // no saving mid-stroke
+        assert_eq!(d.end_edit(), Err(Error::StrokeInProgress)); // use end_stroke
         // A stroke entirely off the canvas paints nothing and records nothing.
         d.add_samples(&[pen(-500.0, -500.0)]).unwrap();
         assert!(!d.end_stroke().unwrap());

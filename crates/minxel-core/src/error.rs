@@ -44,10 +44,16 @@ pub enum Error {
     /// Every layer id has been used. (Practically unreachable: ids are
     /// 32-bit, and only a file claiming to be near the limit gets here.)
     LayerIdsExhausted,
-    /// A brush description (or pen sample) with unusable values.
+    /// A brush description with unusable values. The message says which.
     InvalidBrush(String),
+    /// A pen sample holding NaN or infinity. (Finite values out of range
+    /// are clamped instead.)
+    InvalidSample,
     /// Stroke input arrived with no stroke in progress.
     NoStrokeInProgress,
+    /// `end_edit` was called while a brush stroke is in progress: use
+    /// `end_stroke`, which paints the rest of the stroke first.
+    StrokeInProgress,
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
@@ -82,8 +88,15 @@ impl fmt::Display for Error {
             ),
             Error::LayerIdsExhausted => write!(f, "no more layer ids available"),
             Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
+            Error::InvalidSample => write!(f, "invalid pen sample (not a finite number)"),
             Error::NoStrokeInProgress => {
                 write!(f, "no stroke in progress (call begin_stroke first)")
+            }
+            Error::StrokeInProgress => {
+                write!(
+                    f,
+                    "a brush stroke is in progress (finish it with end_stroke)"
+                )
             }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
             Error::SaveFailed(why) => write!(f, "saving failed: {why}"),

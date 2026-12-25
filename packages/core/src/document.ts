@@ -220,9 +220,14 @@ export class MinxelDocument {
   addSamples(samples: readonly StrokeSample[]): void {
     // Packed five numbers per sample: one call into the engine per batch.
     const packed = new Float64Array(samples.length * 5);
-    samples.forEach((s, i) => {
-      packed.set([s.x, s.y, s.pressure, s.rotation, s.time], i * 5);
-    });
+    let i = 0;
+    for (const s of samples) {
+      packed[i++] = s.x;
+      packed[i++] = s.y;
+      packed[i++] = s.pressure;
+      packed[i++] = s.rotation;
+      packed[i++] = s.time;
+    }
     this.#wasm.addSamples(packed);
   }
 

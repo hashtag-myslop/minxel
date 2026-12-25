@@ -21,6 +21,9 @@
 //! all state that crosses a batch boundary (distance since the last stamp,
 //! the next segment to draw) is kept here, and nothing depends on where one
 //! batch ends and the next begins.
+//!
+//! **Input is quantized on arrival** (see `Sample::quantized`), so what is
+//! painted live is exactly what a recorded stroke will replay.
 
 use super::fill::{Filler, SpanSink, hairline};
 use super::geometry::{Affine, Vec2, flatten};
@@ -32,10 +35,6 @@ const STEP_PX: f64 = 0.5;
 /// Stamps are never closer than this, in pixels: closer stamps on hard
 /// pixels would only repaint the same pixels.
 const MIN_SPACING_PX: f64 = 0.5;
-/// Sample coordinates beyond ±this are refused: input that far off the
-/// canvas (which is at most 8192 px) can only be a bug, and would make the
-/// path walk very long.
-pub(crate) const MAX_SAMPLE_COORDINATE: f64 = 65_536.0;
 
 /// The canvas a stroke paints on, for clipping stamps.
 #[derive(Clone, Copy)]
@@ -51,8 +50,10 @@ pub(crate) struct Stroke {
     pub color: u8,
     /// The tip as a polygon in tip units, computed once for the stroke.
     outline: Vec<Vec2>,
-    /// The tip has no area (a line): draw it as a one-pixel line.
-    hairline: bool,
+    /// How far, in tip units, the outline reaches from the stamp's center
+    /// once through the cage. Times the stamp's size, it bounds the stamp,
+    /// so stamps far off the canvas are skipped before any work.
+    reach: f64,
     /// Inner rotation then squash: tip units → cage.
     cage: Affine,
     samples: Vec<Sample>,
@@ -63,6 +64,9 @@ pub(crate) struct Stroke {
     filler: Filler,
     /// Scratch space for each stamp's transformed outline.
     stamp_points: Vec<Vec2>,
+    /// Every stamp's center, in order, so tests can check where stamps land.
+    #[cfg(test)]
+    stamp_centers: Vec<Vec2>,
 }
 
 // Written by hand: the scratch buffers aren't worth printing, and `Filler`
@@ -79,42 +83,46 @@ impl std::fmt::Debug for Stroke {
 
 impl Stroke {
     pub fn new(brush: Brush) -> Self {
-        // Curve detail for the tip: enough for the largest this stroke's
-        // stamps can get (full size at whichever pressure is biggest, with
-        // the cage's stretch).
-        let pressure_max = brush.pressure_size.at_zero.max(brush.pressure_size.at_full);
         let cage = Affine::scaling(brush.squash_x, brush.squash_y)
             .after(Affine::rotation(brush.inner_rotation));
-        let px_per_unit = brush.size * pressure_max * cage.max_stretch();
-        let outline = flatten(&brush.tip, px_per_unit);
-        let hairline = outline.doubled_area().abs() < 1e-12;
+        // Curve detail for the tip: enough for the largest this stroke's
+        // stamps can get.
+        let outline = flatten(&brush.tip, brush.max_extent());
+        // Rotation keeps distances from the center; squash stretches them
+        // by at most the bigger squash.
+        let reach = outline.iter().map(|p| p.length()).fold(0.0, f64::max) * brush.max_squash();
         Self {
             brush,
             color: 0,
-            outline: outline.points,
-            hairline,
+            outline,
+            reach,
             cage,
             samples: Vec::new(),
             next_segment: 0,
             since_stamp: 0.0,
             filler: Filler::default(),
             stamp_points: Vec::new(),
+            #[cfg(test)]
+            stamp_centers: Vec::new(),
         }
     }
 
     /// Add samples and paint every stamp they settle.
+    ///
+    /// A batch holding any non-finite value is refused whole, before
+    /// anything is painted, so an error never leaves half a batch on the
+    /// canvas. Everything else is quantized and brought into range.
     pub fn add(
         &mut self,
         samples: &[Sample],
         canvas: Canvas,
         sink: &mut SpanSink,
     ) -> Result<(), Error> {
+        if !samples.iter().all(Sample::is_finite) {
+            return Err(Error::InvalidSample);
+        }
         for &sample in samples {
-            check_sample(&sample)?;
-            let sample = Sample {
-                pressure: sample.pressure.clamp(0.0, 1.0),
-                ..sample
-            };
+            let sample = sample.quantized();
             self.samples.push(sample);
             if self.samples.len() == 1 {
                 // The very first sample gets a stamp right away, so a tap
@@ -171,8 +179,13 @@ impl Stroke {
                 if self.since_stamp + distance < spacing {
                     break;
                 }
-                // The stamp lands this far along the sub-step.
-                let along = spacing - self.since_stamp;
+                // The stamp lands this far along the sub-step. Never behind
+                // its start: if the spacing just shrank (pressure rising)
+                // below the distance already walked, the stamp is overdue
+                // and lands right here. (Placing it further back would
+                // extrapolate along this sub-step's direction, off the
+                // curve.)
+                let along = (spacing - self.since_stamp).max(0.0);
                 let t = if distance > 0.0 {
                     along / distance
                 } else {
@@ -209,6 +222,21 @@ impl Stroke {
     fn stamp(&mut self, at: Sample, canvas: Canvas, sink: &mut SpanSink) -> Result<(), Error> {
         let size = self.brush.size * self.brush.pressure_size.apply(at.pressure);
         let center = Vec2::new(at.x, at.y);
+        #[cfg(test)]
+        self.stamp_centers.push(center);
+
+        // Skip stamps entirely off the canvas, before transforming anything.
+        // (A one-pixel margin, because a hairline paints the pixel a point
+        // is in, not just pixels whose centers are covered.)
+        let reach = self.reach * size;
+        if center.x + reach < -1.0
+            || center.y + reach < -1.0
+            || center.x - reach > canvas.width as f64 + 1.0
+            || center.y - reach > canvas.height as f64 + 1.0
+        {
+            return Ok(());
+        }
+
         let transform = Affine::translation(center)
             .after(Affine::scaling(size, size))
             .after(Affine::rotation(at.rotation))
@@ -217,51 +245,18 @@ impl Stroke {
         self.stamp_points
             .extend(self.outline.iter().map(|&p| transform.apply(p)));
 
-        // Skip stamps entirely off the canvas.
-        let (mut lo, mut hi) = (center, center);
-        for p in &self.stamp_points {
-            lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
-            hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
-        }
-        if hi.x < -1.0
-            || hi.y < -1.0
-            || lo.x > canvas.width as f64 + 1.0
-            || lo.y > canvas.height as f64 + 1.0
-        {
-            return Ok(());
-        }
-
-        let painted = if self.hairline {
-            let mut points = self.stamp_points.clone();
-            if points.len() > 2 {
-                points.push(points[0]); // close degenerate polygons
-            }
-            hairline(&points, sink)?;
-            true
-        } else {
-            self.filler
-                .fill(&self.stamp_points, 0..canvas.height, sink)?
-        };
-        if !painted {
-            // Too thin to cover any pixel center: paint the pixel under the
-            // stamp's center, so small brushes never vanish.
-            let (x, y) = (libm::floor(center.x) as i32, libm::floor(center.y) as i32);
-            sink(y, x, x + 1)?;
+        let covered = self
+            .filler
+            .fill(&self.stamp_points, 0..canvas.height, sink)?;
+        if !covered {
+            // Too thin to cover any pixel center (a line tip, a tiny or
+            // very squashed brush, or a sliver of a shape): trace its
+            // outline as a one-pixel line instead, so it never vanishes and
+            // keeps its shape and angle.
+            hairline(&self.stamp_points, true, sink)?;
         }
         Ok(())
     }
-}
-
-/// Refuse samples with impossible values (they can come from files).
-fn check_sample(s: &Sample) -> Result<(), Error> {
-    let fine = |v: f64, limit: f64| v.is_finite() && v.abs() <= limit;
-    if !fine(s.x, MAX_SAMPLE_COORDINATE) || !fine(s.y, MAX_SAMPLE_COORDINATE) {
-        return Err(Error::CoordinateOutOfRange);
-    }
-    if s.pressure.is_nan() || !fine(s.rotation, 1e6) || !s.time.is_finite() {
-        return Err(Error::InvalidBrush("invalid sample value".into()));
-    }
-    Ok(())
 }
 
 /// The turn from angle `a` to `b` (degrees) the short way round: −180..180.
@@ -320,6 +315,7 @@ mod tests {
 
     fn round(size: f64) -> Brush {
         Brush {
+            version: 1,
             tip: vec![TipPoint {
                 x: 0.0,
                 y: 0.0,
@@ -446,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn stamps_off_the_canvas_are_skipped_cheaply() {
+    fn strokes_entirely_off_the_canvas_paint_nothing() {
         let grid = paint(
             round(10.0),
             &[sample(-1000.0, -1000.0), sample(-900.0, -1000.0)],
@@ -475,12 +471,175 @@ mod tests {
     }
 
     #[test]
-    fn absurd_samples_are_refused() {
+    fn a_batch_with_a_bad_sample_is_refused_whole() {
         let mut stroke = Stroke::new(round(5.0));
-        let mut sink = |_: i32, _: i32, _: i32| Ok(());
-        let bad = sample(f64::NAN, 0.0);
-        assert!(stroke.add(&[bad], CANVAS, &mut sink).is_err());
-        let far = sample(1e9, 0.0);
-        assert!(stroke.add(&[far], CANVAS, &mut sink).is_err());
+        let mut spans = 0;
+        let mut sink = |_: i32, _: i32, _: i32| {
+            spans += 1;
+            Ok(())
+        };
+        let batch = [
+            sample(10.0, 10.0),
+            sample(20.0, 10.0),
+            sample(f64::NAN, 0.0),
+        ];
+        assert_eq!(
+            stroke.add(&batch, CANVAS, &mut sink),
+            Err(Error::InvalidSample)
+        );
+        // Far-off (but finite) samples are clamped, not refused.
+        assert!(stroke.add(&[sample(1e9, 0.0)], CANVAS, &mut sink).is_ok());
+        // Nothing from the refused batch was painted or kept.
+        assert_eq!(spans, 0);
+        assert_eq!(stroke.samples.len(), 1);
     }
+
+    #[test]
+    fn a_thin_tip_traces_its_outline() {
+        // A square tip squashed to 0.05 px tall covers no pixel centers;
+        // it is drawn as a line along its length instead of vanishing.
+        let mut brush = round(20.0);
+        brush.tip = vec![
+            TipPoint {
+                x: -0.5,
+                y: -0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: 0.5,
+                y: -0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: 0.5,
+                y: 0.5,
+                radius: 0.0,
+            },
+            TipPoint {
+                x: -0.5,
+                y: 0.5,
+                radius: 0.0,
+            },
+        ];
+        brush.squash_y = 0.0025;
+        let grid = paint(brush, &[sample(32.0, 32.2)], 1);
+        assert!((19..=23).contains(&count(&grid)), "{}", count(&grid));
+    }
+
+    #[test]
+    fn stamps_stay_on_the_curve_when_spacing_shrinks_suddenly() {
+        // A big brush with wide spacing, whose pressure drops to nothing
+        // within one segment of a tight arc: spacing collapses while the
+        // walk is mid-gap. Every stamp must still land on the path.
+        let mut brush = round(40.0);
+        brush.spacing = 1.0;
+        brush.pressure_size = PressureCurve {
+            at_zero: 0.02,
+            at_full: 1.0,
+            gamma: 1.0,
+        };
+        let (cx, cy, r) = (32.0, 32.0, 20.0);
+        let samples: Vec<Sample> = (0..36)
+            .map(|i| {
+                let a = (i as f64 * 10.0).to_radians();
+                Sample {
+                    pressure: if i < 12 { 1.0 } else { 0.0 },
+                    ..sample(cx + r * libm::cos(a), cy + r * libm::sin(a))
+                }
+            })
+            .collect();
+        let mut stroke = Stroke::new(brush);
+        let mut sink = |_: i32, _: i32, _: i32| Ok(());
+        stroke.add(&samples, CANVAS, &mut sink).unwrap();
+        stroke.finish(CANVAS, &mut sink).unwrap();
+        for c in &stroke.stamp_centers {
+            let off = (c.sub(Vec2::new(cx, cy)).length() - r).abs();
+            // Sample positions are quantized to 1/16 px, so allow for that.
+            assert!(off < 0.25, "stamp at {c:?} is {off} px off the path");
+        }
+    }
+
+    /// FNV-1a: a tiny, stable hash, for the golden test below.
+    fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+        bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// **Golden output.** Fixed brushes and fixed samples must paint exactly
+    /// these pixels, forever, under `ENGINE_VERSION` 1. If this test fails,
+    /// a change altered brush pixels: either undo it, or (deliberately) bump
+    /// `ENGINE_VERSION` and update the hash, knowing that strokes recorded
+    /// under the old version must still replay under the old rules.
+    #[test]
+    fn golden_output_is_unchanged() {
+        use crate::brush::ENGINE_VERSION;
+        let tp = |x: f64, y: f64, radius: f64| TipPoint { x, y, radius };
+        let star: Vec<TipPoint> = (0..10)
+            .map(|i| {
+                let a = (i as f64 * 36.0 - 90.0).to_radians();
+                let r = if i % 2 == 0 { 0.5 } else { 0.2 };
+                tp(r * libm::cos(a), r * libm::sin(a), 0.0)
+            })
+            .collect();
+        let mut brushes = vec![round(1.0), round(7.0), round(23.5)];
+        brushes.push(Brush {
+            tip: vec![
+                tp(-0.5, -0.5, 0.0),
+                tp(0.5, -0.5, 0.1),
+                tp(0.5, 0.5, 0.0),
+                tp(-0.5, 0.5, 0.3),
+            ],
+            inner_rotation: 30.0,
+            squash_y: 0.2,
+            ..round(16.0)
+        });
+        brushes.push(Brush {
+            tip: star,
+            spacing: 0.6,
+            ..round(19.0)
+        });
+        brushes.push(Brush {
+            tip: vec![tp(-0.5, 0.0, 0.0), tp(0.5, 0.0, 0.0)],
+            ..round(12.0)
+        });
+        brushes.push(Brush {
+            tip: vec![tp(-0.3, 0.0, 0.2), tp(0.4, 0.1, 0.05)],
+            spacing: 2.5,
+            pressure_size: PressureCurve {
+                at_zero: 0.2,
+                at_full: 1.0,
+                gamma: 0.7,
+            },
+            pressure_density: PressureCurve {
+                at_zero: 1.0,
+                at_full: 6.0,
+                gamma: 1.5,
+            },
+            ..round(9.0)
+        });
+        // One wavy path, with pressure and rotation changing along it, and
+        // positions that aren't on the 1/16 grid (they get quantized).
+        let samples: Vec<Sample> = (0..60)
+            .map(|i| {
+                let t = i as f64;
+                Sample {
+                    x: 8.0 + t * 0.81 + 0.013 * t * t,
+                    y: 32.0 + 18.0 * libm::sin(t * 0.21),
+                    pressure: 0.5 + 0.5 * libm::sin(t * 0.37),
+                    rotation: t * 7.3 - 40.0,
+                    time: t * 4.17,
+                }
+            })
+            .collect();
+        let mut hash_input = Vec::new();
+        for brush in brushes {
+            let grid = paint(brush, &samples, 7);
+            hash_input.extend(grid.iter().map(|&p| p as u8));
+        }
+        assert_eq!(ENGINE_VERSION, 1, "update the golden hash with the version");
+        assert_eq!(fnv1a(hash_input), GOLDEN_HASH, "brush pixels changed");
+    }
+
+    const GOLDEN_HASH: u64 = 13_880_419_114_973_445_385;
 }

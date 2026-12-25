@@ -16,7 +16,7 @@
  * Pointer input is deliberately simple. A proper input package (@minxel/input)
  * comes later, and this logic will move there.
  */
-import { loadCore, type MinxelCore, type MinxelDocument } from "@minxel/core";
+import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import { PRESETS } from "./brushes";
 import {
@@ -269,9 +269,27 @@ async function main() {
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     act(() => {
       doc.beginStroke(currentBrush(), color);
-      doc.addSamples([sampleOf(e, e.timeStamp)]);
       stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
     });
+    if (stroke) feedStroke([sampleOf(e, e.timeStamp)]);
+  }
+
+  /**
+   * Hand samples to the stroke in progress. If the engine refuses them
+   * (say, a broken pen reports NaN), abandon the stroke and show why,
+   * rather than leave it open: an open stroke blocks undo, saving and
+   * every other action.
+   */
+  function feedStroke(samples: StrokeSample[]) {
+    try {
+      doc.addSamples(samples);
+    } catch (error) {
+      stroke = null;
+      act(() => {
+        doc.cancelStroke();
+        throw error; // act() shows it
+      });
+    }
   }
 
   canvas.addEventListener("pointerdown", (e) => {
@@ -319,7 +337,7 @@ async function main() {
       const events = e.getCoalescedEvents?.() ?? [];
       const start = stroke.startTime;
       // One call into the engine for the whole batch.
-      doc.addSamples((events.length > 0 ? events : [e]).map((ev) => sampleOf(ev, start)));
+      feedStroke((events.length > 0 ? events : [e]).map((ev) => sampleOf(ev, start)));
       return;
     }
 

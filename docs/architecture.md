@@ -28,6 +28,17 @@ Future-proofing, not core:
   That would be a fork of the project, not a feature. We won't design for it
   beyond keeping the pixel format behind one module boundary.
 
+**If we ever leave hard pixels, revisit these** (each is tuned to hard
+pixels, where its precision is invisible):
+
+- the pixel format itself (above);
+- **pen sample quantization** (1/16 px positions, 1/4096 pressure, 1/65536
+  of a turn; `docs/brush-engine.md` §10b): soft edges would show finer
+  differences;
+- the brush fill rule (a pixel is painted when its center is inside) and the
+  ¼-pixel curve tolerance for tip outlines;
+- nearest-neighbor display at fractional zoom (§3, renderer).
+
 ## 2. Layers and history
 
 ### History chains (Decided 2026-12-24)
@@ -91,12 +102,17 @@ Instead we store what the pen reported:
 
 ```
 StrokeRecord {
-  brush:   BrushSnapshot   // shape, size, ratio, angle, spacing at stroke time
+  brush:   Brush JSON      // the whole brush as it was when the stroke began
   color:   u8              // palette index
   engine:  u16             // brush-engine version that rendered it
-  samples: { x, y, pressure, dt }[]   // quantized; ~8 bytes each before compression
+  samples: { x, y, pressure, rotation, dt }[]   // integers, already quantized
 }
 ```
+
+Samples are quantized the moment they enter the engine, before painting
+(owner decision, 2026-12-25), so recording them loses nothing: replay sees
+exactly what live drawing saw. Steps and encoding: `docs/brush-engine.md`
+§10b; the exact layout is settled in the stroke-records PR.
 
 A two-second stroke at 240 Hz is about 480 samples, roughly 4 KB raw and much
 less once compressed. A tile diff is up to 8 KB raw, but hard-pixel index data
@@ -138,11 +154,10 @@ still works. This is the tool for shrinking large working files.
 
 From the review of the core model (2026-12-24):
 
-- **Brush engine:** `Layer::set_pixel` looks up the edit's tile snapshot map on
-  every pixel. Fine for 1-pixel lines, but brush stamps write thousands of
-  pixels per stamp, mostly in one tile. Cache the last-touched tile (or keep a
-  per-tile "touched this edit" flag), still emitting a sorted entry at
-  `end_edit` for determinism.
+- **Brush engine (done in phase 4):** `Layer::set_pixel` looks up the edit's
+  tile snapshot map on every pixel, too slow for brush stamps. Brushes write
+  whole row spans through `Layer::fill_span` instead, which snapshots each
+  tile once per span.
 - **Compositing:** `composite_rgba` builds the whole image at once. Export and
   thumbnails at large sizes should composite by region instead (see
   `MAX_DIMENSION`).

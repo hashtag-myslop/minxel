@@ -170,9 +170,28 @@ entry. That's a new format version (2). Version-1 files stay readable.
   `add_samples` / `end_stroke` / `cancel_stroke`; TS mirrors them on
   `MinxelDocument`, with samples packed into one array per batch.
 - **Fill rule:** a pixel is painted when its center is inside the stamp
-  polygon (nonzero winding). Zero-area tips (two-point lines) draw as
-  one-pixel hairlines. A stamp too thin to cover any pixel center paints the
-  pixel under its center, so tiny brushes never vanish.
+  polygon (nonzero winding). A stamp that covers no pixel center at all (a
+  two-point line tip, a tiny or very squashed brush, a sliver) is traced as
+  a one-pixel line along its outline instead, so it never vanishes and keeps
+  its angle. Rows are scanned with an active-edge list, and stamps are
+  skipped before any work when their bounding circle is off the canvas.
+- **Input is quantized on arrival** (owner decision, 2026-12-25): positions
+  to 1/16 px (clamped to ±65536), pressure to 1/4096 (clamped to 0..1),
+  rotation to 1/65536 of a turn (wrapped to 0..360°), time to whole
+  milliseconds. This happens before painting, so live drawing and a replay
+  of the recorded integers paint the same pixels. A batch holding NaN or
+  infinity is refused whole, before anything paints. Tuned for hard pixels;
+  listed in `architecture.md` §1 under "if we ever leave hard pixels".
+- **Brush JSON** carries a `version` (default 1). A newer brush is refused
+  with a "made by a newer minxel" message; unknown fields are errors, so a
+  typo can't silently fall back to a default. A stamp may reach at most
+  2048 px (size × biggest pressure → size × bigger squash), which bounds the
+  cost of any one stamp.
+- **Determinism is tested:** `libm` is pinned to an exact version, JSON
+  numbers parse exactly (`float_roundtrip`), and a golden-output test hashes
+  the pixels of several fixed strokes. Any change to brush pixels fails it,
+  forcing a deliberate `ENGINE_VERSION` decision. Native and WebAssembly
+  builds were checked to save byte-identical files for the same strokes.
 - **Curve detail:** rounded corners are flattened once per stroke so no
   polygon edge strays more than ¼ pixel from the true curve at the stroke's
   largest stamp size.
@@ -185,6 +204,11 @@ entry. That's a new format version (2). Version-1 files stay readable.
   pixel.
 - **Speed (native, release):** a whole 1500 px stroke takes ~2 ms at 12 px,
   ~11 ms at 400 px, ~12 ms for a dense concave star at 100 px.
+- **Known limit, for later:** spacing is a fraction of the brush's size, not
+  of the stamp's extent along the direction of travel. A thin squashed nib
+  (say `squashY` 0.05) moving across its thin side can leave gaps (dashes)
+  unless spacing is lowered. A fix would measure the stamp's width along the
+  path; it changes pixels, so it needs an `ENGINE_VERSION` bump.
 
 ## 11. Delivery plan (Proposed)
 
@@ -196,8 +220,9 @@ Smaller PRs than the file-format one, each one feature branch:
    `addSamples` / `endStroke`). The debug page gets a real pressure-sensitive
    brush with a few presets (round, square, star, a squashed calligraphy nib)
    and a rotation slider on the right.
-2. **Stroke records**: samples + brush snapshot + engine version stored in
-   history and in the file format (version 2), and replay.
+2. **Stroke records**: samples (as the quantized integers) + brush snapshot +
+   engine version stored in history and in the file format (version 2), and
+   replay.
 3. **Tip editor** in the debug page.
 4. **Stamp textures**, rotation jitter and scatter (with pressure dynamics), a texture editor.
 5. **Tile textures**, square first, then hex and triangle.
@@ -207,3 +232,6 @@ Smaller PRs than the file-format one, each one feature branch:
 - **Jitter (2026-12-25):** texture _rotation jitter_ and _scatter_ (random
   stamp offsets from the path) are separate controls, each with its own
   pressure dynamics. Both arrive with stamp textures (PR 4).
+- **Sample precision (2026-12-25):** quantize pen samples on input (steps in
+  §10b) rather than keep full `f64`s. Revisit if minxel ever leaves hard
+  pixels.

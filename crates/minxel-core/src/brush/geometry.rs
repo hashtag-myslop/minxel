@@ -125,41 +125,19 @@ impl Affine {
             self.c * p.x + self.d * p.y + self.ty,
         )
     }
-
-    /// The largest factor by which this transform can stretch a length.
-    /// (For the rotation-and-scale transforms brushes use, the larger of the
-    /// column lengths is close enough: it's only used to pick curve detail.)
-    pub fn max_stretch(self) -> f64 {
-        let col1 = libm::sqrt(self.a * self.a + self.c * self.c);
-        let col2 = libm::sqrt(self.b * self.b + self.d * self.d);
-        col1.max(col2)
-    }
 }
 
 /// Largest distance, in pixels, a curve's polygon may stray from the true
 /// curve. A quarter pixel is invisible with hard pixels.
 const CURVE_TOLERANCE_PX: f64 = 0.25;
-/// Limits on segments per arc (full circle = 2π radians of arc).
+/// Limits on segments per arc (full circle = 2π radians of arc). The
+/// maximum is enough to hold the tolerance on a full circle of radius
+/// `MAX_STAMP_EXTENT` (about 200 segments); the limit only guards against
+/// runaway numbers.
 const MIN_ARC_SEGMENTS: usize = 2;
-const MAX_ARC_SEGMENTS: usize = 128;
+const MAX_ARC_SEGMENTS: usize = 256;
 
-/// A tip outline turned into straight edges, in tip units (see `Tip`).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Outline {
-    pub points: Vec<Vec2>,
-}
-
-impl Outline {
-    /// Twice the signed area (positive = counter-clockwise in math axes).
-    pub fn doubled_area(&self) -> f64 {
-        let n = self.points.len();
-        (0..n)
-            .map(|i| self.points[i].cross(self.points[(i + 1) % n]))
-            .sum()
-    }
-}
-
-/// Turn tip points (with corner radii) into a polygon.
+/// Turn tip points (with corner radii) into a polygon, in tip units.
 ///
 /// `px_per_unit` is the most screen pixels one tip unit will cover in this
 /// stroke: curves get enough segments to look smooth at that size.
@@ -171,26 +149,44 @@ impl Outline {
 ///   its radius (a "fillet": an arc tangent to both edges). A radius on an
 ///   outward corner rounds it off; on an inward (concave) corner it fills
 ///   the notch with a curve.
-pub(crate) fn flatten(points: &[TipPoint], px_per_unit: f64) -> Outline {
+///
+/// Repeated points (the same point twice in a row, or the last point
+/// repeating the first) are merged first, keeping the bigger radius. So a
+/// tip like [A, A, B] is the two-point tip [A, B], not a polygon with an
+/// empty edge.
+pub(crate) fn flatten(points: &[TipPoint], px_per_unit: f64) -> Vec<Vec2> {
+    let points = merge_repeats(points);
     let pts: Vec<Vec2> = points.iter().map(|p| Vec2::new(p.x, p.y)).collect();
     match points.len() {
-        0 => Outline { points: Vec::new() },
-        1 => Outline {
-            points: circle(pts[0], points[0].radius, px_per_unit),
-        },
-        2 => Outline {
-            points: two_circles(
-                pts[0],
-                points[0].radius,
-                pts[1],
-                points[1].radius,
-                px_per_unit,
-            ),
-        },
-        _ => Outline {
-            points: rounded_polygon(&pts, points, px_per_unit),
-        },
+        0 => Vec::new(),
+        1 => circle(pts[0], points[0].radius, px_per_unit),
+        2 => two_circles(
+            pts[0],
+            points[0].radius,
+            pts[1],
+            points[1].radius,
+            px_per_unit,
+        ),
+        _ => rounded_polygon(&pts, &points, px_per_unit),
     }
+}
+
+/// Merge consecutive identical points (the outline is closed, so the last
+/// and first count as consecutive), keeping the bigger radius.
+fn merge_repeats(points: &[TipPoint]) -> Vec<TipPoint> {
+    let same = |a: &TipPoint, b: &TipPoint| a.x == b.x && a.y == b.y;
+    let mut out: Vec<TipPoint> = Vec::with_capacity(points.len());
+    for &p in points {
+        match out.last_mut() {
+            Some(last) if same(last, &p) => last.radius = last.radius.max(p.radius),
+            _ => out.push(p),
+        }
+    }
+    if out.len() > 1 && same(&out[0], &out[out.len() - 1]) {
+        let last = out.pop().expect("more than one point");
+        out[0].radius = out[0].radius.max(last.radius);
+    }
+    out
 }
 
 /// How many straight segments an arc of `sweep` radians and radius
@@ -248,7 +244,7 @@ fn rounded_polygon(pts: &[Vec2], tip: &[TipPoint], px_per_unit: f64) -> Vec<Vec2
         let to_prev = prev.sub(here);
         let to_next = next.sub(here);
         let (Some(u), Some(w)) = (to_prev.normalized(), to_next.normalized()) else {
-            out.push(here); // a repeated point: nothing to round
+            out.push(here); // a (nearly) repeated point: nothing to round
             continue;
         };
         // φ is the angle between the two edges at this corner (0..π).
@@ -323,6 +319,12 @@ mod tests {
         (a - b).abs() < 1e-9
     }
 
+    /// Twice the signed area of a polygon (shoelace formula).
+    fn doubled_area(points: &[Vec2]) -> f64 {
+        let n = points.len();
+        (0..n).map(|i| points[i].cross(points[(i + 1) % n])).sum()
+    }
+
     #[test]
     fn transforms_compose_in_order() {
         // Rotate 90° then translate: (1, 0) → (0, 1) → (10, 1).
@@ -333,11 +335,11 @@ mod tests {
 
     #[test]
     fn a_circle_has_enough_segments_for_its_size() {
-        let small = flatten(&[tp(0.0, 0.0, 0.5)], 4.0).points.len();
-        let big = flatten(&[tp(0.0, 0.0, 0.5)], 400.0).points.len();
+        let small = flatten(&[tp(0.0, 0.0, 0.5)], 4.0).len();
+        let big = flatten(&[tp(0.0, 0.0, 0.5)], 400.0).len();
         assert!(small >= MIN_ARC_SEGMENTS && big > small, "{small} {big}");
         // Every point lies on the circle.
-        for p in flatten(&[tp(0.0, 0.0, 0.5)], 100.0).points {
+        for p in flatten(&[tp(0.0, 0.0, 0.5)], 100.0) {
             assert!(close(p.length(), 0.5));
         }
     }
@@ -345,16 +347,16 @@ mod tests {
     #[test]
     fn two_zero_radius_points_are_a_line() {
         let o = flatten(&[tp(-0.5, 0.0, 0.0), tp(0.5, 0.0, 0.0)], 50.0);
-        assert_eq!(o.points.len(), 2);
-        assert_eq!(o.doubled_area(), 0.0);
+        assert_eq!(o.len(), 2);
+        assert_eq!(doubled_area(&o), 0.0);
     }
 
     #[test]
     fn a_capsule_is_convex_and_spans_both_circles() {
         let o = flatten(&[tp(-0.4, 0.0, 0.1), tp(0.4, 0.0, 0.1)], 100.0);
-        let max_x = o.points.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        let max_x = o.iter().map(|p| p.x).fold(f64::MIN, f64::max);
         assert!(close(max_x, 0.5));
-        assert!(o.doubled_area().abs() > 0.0);
+        assert!(doubled_area(&o).abs() > 0.0);
     }
 
     #[test]
@@ -366,8 +368,8 @@ mod tests {
             tp(-0.5, 0.5, 0.0),
         ];
         let o = flatten(&square, 100.0);
-        assert_eq!(o.points.len(), 4);
-        assert!(close(o.doubled_area().abs(), 2.0)); // area 1
+        assert_eq!(o.len(), 4);
+        assert!(close(doubled_area(&o).abs(), 2.0)); // area 1
     }
 
     #[test]
@@ -380,8 +382,8 @@ mod tests {
         ];
         let mut round = sharp;
         round[2].radius = 0.2;
-        let a_sharp = flatten(&sharp, 100.0).doubled_area().abs();
-        let a_round = flatten(&round, 100.0).doubled_area().abs();
+        let a_sharp = doubled_area(&flatten(&sharp, 100.0)).abs();
+        let a_round = doubled_area(&flatten(&round, 100.0)).abs();
         // A fillet of radius r removes (1 − π/4)·r² from a right-angle corner.
         let expected = a_sharp - 2.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 0.04;
         assert!((a_round - expected).abs() < 0.01, "{a_round} vs {expected}");
@@ -399,8 +401,8 @@ mod tests {
         ];
         let mut filled = v;
         filled[1].radius = 0.2;
-        let a_v = flatten(&v, 100.0).doubled_area().abs();
-        let a_filled = flatten(&filled, 100.0).doubled_area().abs();
+        let a_v = doubled_area(&flatten(&v, 100.0)).abs();
+        let a_filled = doubled_area(&flatten(&filled, 100.0)).abs();
         assert!(a_filled > a_v, "{a_filled} should exceed {a_v}");
     }
 
@@ -409,10 +411,41 @@ mod tests {
         // A radius far bigger than the shape still yields a sane outline.
         let tri = [tp(0.0, -0.5, 5.0), tp(0.5, 0.5, 5.0), tp(-0.5, 0.5, 5.0)];
         let o = flatten(&tri, 100.0);
-        for p in &o.points {
+        for p in &o {
             assert!(p.x.abs() <= 0.5 + 1e-9 && p.y.abs() <= 0.5 + 1e-9, "{p:?}");
         }
-        assert!(o.doubled_area().abs() > 0.0);
+        assert!(doubled_area(&o).abs() > 0.0);
+    }
+
+    #[test]
+    fn repeated_points_are_merged() {
+        // [A, A, B] is the capsule [A, B], with A's bigger radius.
+        let repeated = flatten(
+            &[tp(-0.4, 0.0, 0.0), tp(-0.4, 0.0, 0.1), tp(0.4, 0.0, 0.1)],
+            100.0,
+        );
+        let capsule = flatten(&[tp(-0.4, 0.0, 0.1), tp(0.4, 0.0, 0.1)], 100.0);
+        assert_eq!(repeated, capsule);
+        // A closing point that repeats the first is dropped too.
+        let closed = flatten(
+            &[
+                tp(0.0, 0.0, 0.0),
+                tp(1.0, 0.0, 0.0),
+                tp(0.0, 1.0, 0.0),
+                tp(0.0, 0.0, 0.0),
+            ],
+            100.0,
+        );
+        assert_eq!(closed.len(), 3);
+    }
+
+    #[test]
+    fn the_biggest_circle_still_meets_the_tolerance() {
+        // Radius 1 (the largest a tip point allows) at the largest stamp
+        // extent: the segment cap must not be what limits the detail.
+        let radius_px = crate::brush::MAX_STAMP_EXTENT;
+        let n = flatten(&[tp(0.0, 0.0, 1.0)], radius_px).len();
+        assert!(n < MAX_ARC_SEGMENTS, "{n}");
     }
 
     #[test]

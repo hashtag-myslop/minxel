@@ -26,6 +26,11 @@ export interface PressureCurve {
 
 export interface Brush {
   /**
+   * Brush description version (default 1). A brush from a newer minxel is
+   * refused with a clear message; unknown fields are errors.
+   */
+  readonly version?: number;
+  /**
    * The tip outline, points in order around the shape. One point with a
    * radius is a round tip; two points a line or capsule; more, a polygon
    * (concave allowed) with optionally rounded corners.
@@ -36,7 +41,10 @@ export interface Brush {
   /** Cage width/height multipliers (default 1): squash the tip. */
   readonly squashX?: number;
   readonly squashY?: number;
-  /** Size at full pressure, in document pixels. */
+  /**
+   * Base size in document pixels: the width of the tip box before squash
+   * and the pressure → size multiplier.
+   */
   readonly size: number;
   /** Stamp spacing as a fraction of the current size (default 0.1). */
   readonly spacing?: number;
@@ -46,7 +54,11 @@ export interface Brush {
   readonly pressureDensity?: PressureCurve;
 }
 
-/** One pen reading, in document pixels. */
+/**
+ * One pen reading, in document pixels. The engine rounds each value to fixed
+ * steps on arrival (1/16 px, 1/4096 pressure, 1/65536 turn, whole ms), so a
+ * recorded stroke replays exactly. NaN or infinity refuses the whole batch.
+ */
 export interface StrokeSample {
   readonly x: number;
   readonly y: number;

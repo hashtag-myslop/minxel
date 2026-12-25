@@ -28,10 +28,44 @@ use crate::error::Error;
 /// replayed by the right rules (see docs/brush-engine.md §7).
 pub const ENGINE_VERSION: u32 = 1;
 
+/// Version of the brush *description* (the JSON below). Separate from
+/// [`ENGINE_VERSION`]: this one changes when fields are added or change
+/// meaning, that one when the pixels change. A brush from a newer minxel is
+/// refused with a clear message rather than misread.
+pub const BRUSH_FORMAT_VERSION: u32 = 1;
+
 /// Most points a tip outline may have.
 pub const MAX_TIP_POINTS: usize = 256;
 /// Largest brush size, in document pixels.
 pub const MAX_BRUSH_SIZE: f64 = 1024.0;
+/// Largest a stamp may get, in pixels: size × the biggest pressure → size
+/// multiplier × the bigger squash. Keeps the cost of one stamp bounded (and
+/// keeps curve detail within `geometry`'s segment limits), whatever
+/// combination of settings a brush file holds.
+pub const MAX_STAMP_EXTENT: f64 = 2048.0;
+
+// ----- sample quantization ----------------------------------------------
+//
+// Pen input is rounded to fixed steps the moment it enters the engine,
+// *before* anything is painted. Recorded strokes (coming next) store these
+// steps as integers, and replaying them must paint exactly what live drawing
+// painted, so live drawing has to see the same rounded values.
+//
+// The steps are fine enough to be invisible with hard pixels. (Owner
+// decision, 2026-12-25. Listed in docs/architecture.md under "if we leave
+// hard pixels": soft edges would want finer steps.)
+
+/// Positions are rounded to 1/16 pixel.
+pub const POSITION_STEPS_PER_PX: f64 = 16.0;
+/// Pressure is rounded to 1/4096 (12 bits; pens report less than that).
+pub const PRESSURE_STEPS: f64 = 4096.0;
+/// Rotation is rounded to 1/65536 of a turn (16 bits; under 0.006°), and
+/// wrapped into 0..360°.
+pub const ROTATION_STEPS_PER_TURN: f64 = 65536.0;
+/// Sample coordinates are clamped to ±this many pixels. The canvas is at
+/// most 8192 px, so this only matters for runaway input, where it keeps
+/// the path walk (and recorded integers) bounded.
+pub const MAX_SAMPLE_COORDINATE: f64 = 65_536.0;
 
 /// A brush. Field names are camelCase in JSON (`innerRotation`, …).
 ///
@@ -40,8 +74,15 @@ pub const MAX_BRUSH_SIZE: f64 = 1024.0;
 /// is `size` pixels across). The cage transforms then apply in order: inner
 /// rotation, squash, brush rotation (live, from each sample), size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+//
+// `deny_unknown_fields`: a misspelled field is an error, not silently
+// ignored (which would quietly paint with a default instead).
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Brush {
+    /// Brush description version (see [`BRUSH_FORMAT_VERSION`]). Optional
+    /// in JSON; written out by `to_json`.
+    #[serde(default = "format_version")]
+    pub version: u32,
     /// The tip outline: points in order around the shape (see `TipPoint`).
     pub tip: Vec<TipPoint>,
     /// Rotation of the tip inside the cage, in degrees (clockwise on screen).
@@ -53,7 +94,9 @@ pub struct Brush {
     pub squash_x: f64,
     #[serde(default = "one")]
     pub squash_y: f64,
-    /// Size at full pressure, in document pixels.
+    /// Base size, in document pixels: how wide the tip box (−0.5..0.5) is
+    /// before squash and before the pressure → size multiplier. With the
+    /// default (no pressure dynamics) it is simply the brush's size.
     pub size: f64,
     /// Distance between stamps, as a fraction of the current size (0.1 =
     /// a stamp every tenth of the brush's width). Never under half a pixel.
@@ -71,6 +114,10 @@ fn one() -> f64 {
     1.0
 }
 
+fn format_version() -> u32 {
+    BRUSH_FORMAT_VERSION
+}
+
 fn default_spacing() -> f64 {
     0.1
 }
@@ -79,6 +126,7 @@ fn default_spacing() -> f64 {
 /// rounded by (0 = sharp). See `geometry::flatten` for how one and two-point
 /// tips work.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TipPoint {
     pub x: f64,
     pub y: f64,
@@ -90,7 +138,7 @@ pub struct TipPoint {
 /// `at_zero + (at_full − at_zero) · pressure^gamma`.
 /// The default (1, 1) ignores pressure.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PressureCurve {
     pub at_zero: f64,
     pub at_full: f64,
@@ -131,11 +179,64 @@ pub struct Sample {
     pub time: f64,
 }
 
+impl Sample {
+    /// Every value is a real number (no NaN or infinity). Anything else is
+    /// refused rather than guessed at.
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.pressure, self.rotation, self.time]
+            .iter()
+            .all(|v| v.is_finite())
+    }
+
+    /// This sample rounded to the engine's fixed steps (see the constants
+    /// above), with each value brought into range. Call only on finite
+    /// samples.
+    ///
+    /// Every operation here is exact or correctly rounded IEEE arithmetic,
+    /// so the result is identical on every platform.
+    pub fn quantized(self) -> Sample {
+        let position = |v: f64| {
+            let v = v.clamp(-MAX_SAMPLE_COORDINATE, MAX_SAMPLE_COORDINATE);
+            libm::round(v * POSITION_STEPS_PER_PX) / POSITION_STEPS_PER_PX
+        };
+        let pressure = libm::round(self.pressure.clamp(0.0, 1.0) * PRESSURE_STEPS) / PRESSURE_STEPS;
+        // Wrap into 0..360 first (`fmod` is exact), then round to a step.
+        // A value that rounds up to a full turn wraps back to 0.
+        let turns = libm::fmod(self.rotation, 360.0) / 360.0;
+        let steps = libm::round(turns * ROTATION_STEPS_PER_TURN);
+        let steps = steps.rem_euclid(ROTATION_STEPS_PER_TURN);
+        // Whole milliseconds, never negative, within 32 bits (49 days).
+        let time = libm::round(self.time).clamp(0.0, u32::MAX as f64);
+        Sample {
+            x: position(self.x),
+            y: position(self.y),
+            pressure,
+            rotation: steps * (360.0 / ROTATION_STEPS_PER_TURN),
+            time,
+        }
+    }
+}
+
 impl Brush {
     /// Read a brush from JSON.
     pub fn from_json(json: &str) -> Result<Brush, Error> {
-        let brush: Brush =
-            serde_json::from_str(json).map_err(|e| Error::InvalidBrush(e.to_string()))?;
+        let invalid = |e: serde_json::Error| Error::InvalidBrush(e.to_string());
+        // Check the version first, leniently: a brush from a newer minxel
+        // may have fields this one doesn't know, and "made by a newer
+        // version" is a far more useful message than "unknown field".
+        #[derive(Deserialize)]
+        struct VersionOnly {
+            #[serde(default = "format_version")]
+            version: u32,
+        }
+        let VersionOnly { version } = serde_json::from_str(json).map_err(invalid)?;
+        if version > BRUSH_FORMAT_VERSION {
+            return Err(Error::InvalidBrush(format!(
+                "made by a newer minxel (brush version {version}; this one reads up to {BRUSH_FORMAT_VERSION})"
+            )));
+        }
+        // Then strictly: unknown fields are errors.
+        let brush: Brush = serde_json::from_str(json).map_err(invalid)?;
         brush.validate()?;
         Ok(brush)
     }
@@ -144,11 +245,27 @@ impl Brush {
         serde_json::to_string(self).expect("brushes always serialize")
     }
 
+    /// The biggest the cage can stretch the tip: rotation doesn't stretch,
+    /// so it's the bigger squash.
+    pub(crate) fn max_squash(&self) -> f64 {
+        self.squash_x.max(self.squash_y)
+    }
+
+    /// The most pixels one tip unit covers in any stamp of this brush: base
+    /// size, at whichever pressure makes it biggest, with the cage's stretch.
+    pub(crate) fn max_extent(&self) -> f64 {
+        let pressure_max = self.pressure_size.at_zero.max(self.pressure_size.at_full);
+        self.size * pressure_max * self.max_squash()
+    }
+
     /// Check every value is usable. Brushes can come from files and other
     /// people, so nothing is assumed.
     pub fn validate(&self) -> Result<(), Error> {
         let bad = |what: &str| Err(Error::InvalidBrush(what.to_string()));
         let within = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
+        if !(1..=BRUSH_FORMAT_VERSION).contains(&self.version) {
+            return bad("unknown brush version");
+        }
         if self.tip.is_empty() || self.tip.len() > MAX_TIP_POINTS {
             return bad("a tip needs 1 to 256 points");
         }
@@ -177,6 +294,9 @@ impl Brush {
                 return bad("pressure curves need values from 0 to 10 and gamma from 0.1 to 10");
             }
         }
+        if self.max_extent() > MAX_STAMP_EXTENT {
+            return bad("too big: size × pressure → size × squash must stay within 2048 pixels");
+        }
         Ok(())
     }
 }
@@ -187,6 +307,7 @@ mod tests {
 
     fn round() -> Brush {
         Brush {
+            version: 1,
             tip: vec![TipPoint {
                 x: 0.0,
                 y: 0.0,
@@ -226,6 +347,52 @@ mod tests {
         b.tip[0].x = 5.0;
         assert!(b.validate().is_err());
         assert!(Brush::from_json("not json").is_err());
+    }
+
+    #[test]
+    fn json_is_strict_but_newer_versions_get_a_clear_message() {
+        // A misspelled field is an error, not a silent default.
+        let typo = r#"{"tip":[{"x":0,"y":0,"radius":0.5}],"size":10,"spaceing":2}"#;
+        assert!(Brush::from_json(typo).is_err());
+        // A newer brush (with fields we don't know) says so.
+        let newer = r#"{"version":2,"tip":[{"x":0,"y":0}],"size":10,"glitter":true}"#;
+        match Brush::from_json(newer) {
+            Err(Error::InvalidBrush(why)) => assert!(why.contains("newer"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn oversized_stamps_are_refused() {
+        let mut b = round();
+        b.size = 1000.0;
+        b.squash_x = 3.0; // 3000 px wide
+        assert!(b.validate().is_err());
+    }
+
+    #[test]
+    fn samples_are_quantized_exactly() {
+        let s = Sample {
+            x: 10.03,
+            y: -1e9, // clamped
+            pressure: 1.7,
+            rotation: -90.0,
+            time: 12.6,
+        }
+        .quantized();
+        assert_eq!(s.x, 10.0); // 10.03 → the nearest 1/16
+        assert_eq!(s.y, -MAX_SAMPLE_COORDINATE);
+        assert_eq!(s.pressure, 1.0);
+        assert_eq!(s.rotation, 270.0);
+        assert_eq!(s.time, 13.0);
+        // Rounding up to a full turn wraps to 0.
+        let almost = Sample {
+            rotation: 359.9999,
+            ..s
+        };
+        assert_eq!(almost.quantized().rotation, 0.0);
+        // Quantizing twice changes nothing.
+        assert_eq!(s.quantized(), s);
     }
 
     #[test]
