@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { tileSize } from "../wasm/minxel_wasm.js";
-import { loadCore, type MinxelCore, TILE_SIZE } from "./index";
+import { type Brush, loadCore, type MinxelCore, TILE_SIZE } from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
@@ -148,6 +148,85 @@ describe("MinxelDocument", () => {
     expect(() => core.openDocument(new Uint8Array([1, 2, 3]))).toThrow("not a .minxel file");
     const bytes = newDoc().save();
     expect(() => core.openDocument(bytes, { maxMemory: 100 })).toThrow("too large to open safely");
+  });
+
+  it("paints brush strokes as one undo step", () => {
+    const doc = core.createDocument({ width: 64, height: 64, colors: [INK] });
+    const round = { tip: [{ x: 0, y: 0, radius: 0.5 }], size: 8 };
+    const pen = (x: number, y: number) => ({ x, y, pressure: 1, rotation: 0, time: 0 });
+    doc.beginStroke(round, 1);
+    doc.addSamples([pen(10, 10), pen(30, 10)]);
+    doc.addSamples([pen(50, 10)]);
+    expect(doc.endStroke()).toBe(true);
+    const alphaAt = (x: number, y: number) => doc.compositeRgba()[(y * 64 + x) * 4 + 3];
+    expect(alphaAt(30, 10)).toBe(255);
+    doc.undo();
+    expect(alphaAt(30, 10)).toBe(0);
+    expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
+    doc.dispose();
+  });
+
+  it("paints the golden strokes exactly as the native build does", () => {
+    // The same fixture the Rust test crates/minxel-core/tests/golden_strokes.rs
+    // checks natively. Equal hashes prove the WebAssembly build paints
+    // bit-identical pixels (brush determinism, docs/brush-engine.md §7).
+    const golden = JSON.parse(
+      readFileSync(
+        new URL("../../../crates/minxel-core/tests/golden-strokes.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      width: number;
+      height: number;
+      batch: number;
+      hashes: string[];
+      brushes: Brush[];
+      samples: [number, number, number, number, number][];
+    };
+    const samples = golden.samples.map(([x, y, pressure, rotation, time]) => ({
+      x,
+      y,
+      pressure,
+      rotation,
+      time,
+    }));
+    // FNV-1a, 64-bit, in BigInt (a 64-bit product doesn't fit a JS number).
+    const fnv1a = (bytes: Uint8Array) => {
+      let hash = 0xcbf29ce484222325n;
+      for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      return hash.toString(16).padStart(16, "0");
+    };
+    const hashes = golden.brushes.map((brush) => {
+      const doc = core.createDocument({
+        width: golden.width,
+        height: golden.height,
+        colors: [INK],
+      });
+      doc.beginStroke(brush, 1);
+      for (let i = 0; i < samples.length; i += golden.batch) {
+        doc.addSamples(samples.slice(i, i + golden.batch));
+      }
+      doc.endStroke();
+      // The layer's palette indices, row by row, copied out of its tiles
+      // (an empty tile has no view: all zeros).
+      const indices = new Uint8Array(golden.width * golden.height);
+      const tilesAcross = Math.ceil(golden.width / TILE_SIZE);
+      const tilesDown = Math.ceil(golden.height / TILE_SIZE);
+      for (let tile = 0; tile < tilesAcross * tilesDown; tile++) {
+        const view = doc.tileView(doc.activeLayer, tile);
+        if (!view) continue;
+        const left = (tile % tilesAcross) * TILE_SIZE;
+        const top = Math.floor(tile / tilesAcross) * TILE_SIZE;
+        for (let y = top; y < Math.min(top + TILE_SIZE, golden.height); y++) {
+          for (let x = left; x < Math.min(left + TILE_SIZE, golden.width); x++) {
+            indices[y * golden.width + x] = view[(y - top) * TILE_SIZE + (x - left)] ?? 0;
+          }
+        }
+      }
+      doc.dispose();
+      return fnv1a(indices);
+    });
+    expect(hashes).toEqual(golden.hashes);
   });
 
   it("throws engine errors as exceptions", () => {

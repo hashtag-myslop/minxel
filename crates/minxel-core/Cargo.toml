@@ -14,11 +14,22 @@ repository.workspace = true
 # the zip container minxel reads and writes itself (see format/container.rs).
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1.5"
+# Math functions (sin, cos, sqrt, …) implemented in pure Rust: identical
+# results on every platform, which deterministic brush strokes need. (The
+# standard library's versions can call the system's math library, whose
+# results differ slightly between platforms.)
+# Pinned to an exact version: a libm update could change a function's last
+# bit, which would change brush pixels. Update it deliberately, with the
+# golden-output test (tests/golden_strokes.rs) and ENGINE_VERSION in mind.
+libm = "=0.2.16"
 # PNG encoding/decoding: layers are stored as indexed-color PNGs.
 png = "0.18"
 # The manifest is JSON. serde derives the (de)serialization code from structs.
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: parse numbers to exactly the float they were written
+# from. (The default parser is faster but can be off by one bit, and brush
+# values must read back exactly for strokes to replay identically.)
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 # A standard zip library, used only by tests: to prove our files open in an

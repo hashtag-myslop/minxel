@@ -18,6 +18,7 @@
 //!
 //! ## Map of the crate
 //!
+//! - [`brush`]: the brush engine: pen samples → stamps → pixels.
 //! - [`document`]: the entry point. A [`Document`] holds the palette, the layers
 //!   and the history chains, and decides which chain undo acts on.
 //! - [`layer`]: one layer's pixels, its history chain, and pixel edits.
@@ -29,6 +30,7 @@
 
 // Each `mod` line includes the file of the same name (e.g. src/raster.rs).
 // `pub` makes the module visible to users of this crate.
+pub mod brush;
 pub mod document;
 pub mod error;
 pub mod format;
