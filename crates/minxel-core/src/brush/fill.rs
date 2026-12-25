@@ -171,11 +171,20 @@ impl Filler {
 /// fixed order first (Bresenham breaks ties differently in each direction,
 /// and a line tip turned 180° is the same shape).
 pub(crate) fn pixel_line(from: Vec2, to: Vec2, sink: &mut SpanSink) -> Result<(), Error> {
-    let owner = |v: f64| libm::ceil(v) as i32 - 1;
-    let pixel = |p: Vec2| (owner(p.y), owner(p.x)); // (row, column): sorts by row
-    let (a, b) = (pixel(from), pixel(to));
+    let row_first = |p: Vec2| {
+        let (x, y) = pixel_of(p);
+        (y, x) // (row, column): sorts by row
+    };
+    let (a, b) = (row_first(from), row_first(to));
     let ((y0, x0), (y1, x1)) = (a.min(b), a.max(b));
     bresenham(x0, y0, x1, y1, sink)
+}
+
+/// The pixel `(x, y)` a point belongs to (see `pixel_line`): pixel `i` owns
+/// `(i, i + 1]`.
+pub(crate) fn pixel_of(p: Vec2) -> (i32, i32) {
+    let owner = |v: f64| libm::ceil(v) as i32 - 1;
+    (owner(p.x), owner(p.y))
 }
 
 fn bresenham(x0: i32, y0: i32, x1: i32, y1: i32, sink: &mut SpanSink) -> Result<(), Error> {

@@ -193,8 +193,8 @@ entry. That's a new format version (2). Version-1 files stay readable.
   middle, so it never vanishes.
 - **Small brushes:** a 1-px round brush paints exactly the pixel under each
   stamp: one pixel per column (or row) of a horizontal (vertical) line at
-  any sub-pixel offset, and diagonals as a staircase of single pixels (with
-  some L-shaped corners; no "pixel-perfect" corner cleanup yet). Round tips
+  any sub-pixel offset, and diagonals and curves as clean single-pixel steps
+  (pixel perfect, below). Round tips
   centered in their box ignore the inner rotation, and, squashed evenly,
   the live rotation too (turning the polygon standing in for the circle
   would only shuffle which pixels small stamps hit). Circles are polygons of at least
@@ -204,13 +204,34 @@ entry. That's a new format version (2). Version-1 files stay readable.
   above it, matching the fill (which counts a shape's left and top edges as
   inside), and line endpoints are put in a fixed order, so a line tip
   turned 180° paints the same pixels.
-- **Known limit, for later:** a thin tip drawn along its own direction at
-  a slant comes out up to about 2 px thick (each stamp's one-pixel line
-  lands at a slightly different sub-pixel phase, and their union widens).
-  Most visible on a calligraphy nib's hairline strokes; a 1-px round brush
-  is about 1.2 px. Same family as the L-shaped corners above. Fix with a
-  "pixel-perfect" cleanup pass, or by drawing a thin stroke as one line
-  rather than stamps. Pixel-changing, so best before stroke records ship.
+- **Pixel perfect** (owner request, 2026-12-25; brush field `pixelPerfect`,
+  default on). Stamps that paint a single pixel join a path of pixels, each
+  touching the last. That's decided by what a stamp paints, not its size:
+  every stamp of the 1-px brush, and stamps up to 2 px across that happen
+  to come to one pixel: rounds of about 1.1–1.4 px, short line tips, and
+  tapering tails passing through those sizes. (From about 1.5 px, stamps
+  mostly paint two or more pixels.) Such small stamps' spans are
+  held back to check before they're painted. Where it turns, it tends to leave an
+  "L": a pixel side-on to both neighbours, which touch diagonally. Pixel
+  artists remove those (Aseprite's "pixel perfect"), and so does the
+  engine: each new path pixel is painted at once (no lag), but if the next
+  one makes it an L's corner, it is put back to the value it had just
+  before. That keeps it painted if the stroke had crossed it earlier, which
+  is why the brush engine's view of the layer (`stroke::Target`) can read
+  pixels as well as set them. Pixels that don't touch (dotted brushes with
+  wide spacing) never form an L, so they stay. Stamps painting more than
+  one pixel aren't affected and break the path, so a brush around 1.5 px
+  and up, whose stamps mostly paint two or more pixels, draws as before.
+  With it off, single-pixel stamps paint as before (pinned by the golden
+  fixture).
+- **Known limit, for later:** a thin tip longer than a pixel (a line tip,
+  a nib at light pressure) drawn along its own direction at a slant comes
+  out up to about 2 px thick: each stamp's one-pixel line lands at a
+  slightly different sub-pixel phase, and their union widens. Most visible
+  on a calligraphy nib's hairlines. Pixel perfect doesn't cover it (those
+  stamps are lines, not single pixels); the fix would be to draw a thin
+  stroke as one line rather than stamps. Pixel-changing, so best before
+  stroke records ship.
 - **Spacing** is a fraction of the stamp's narrowest width (its band: a
   round tip's diameter, a square's side, a nib's thickness), but at least of
   one pixel, the width thin stamps are drawn at; never under 0.5 px. So a
@@ -242,7 +263,7 @@ entry. That's a new format version (2). Version-1 files stay readable.
   a 4096² canvas. A floor on spacing could cap that if it ever matters.
 - **Determinism is tested:** `libm` is pinned to an exact version, JSON
   numbers parse exactly (`float_roundtrip`), and a golden-output test hashes
-  the pixels of thirteen fixed brushes painting one fixed stroke
+  the pixels of fifteen fixed brushes painting one fixed stroke
   (`crates/minxel-core/tests/golden-strokes.json`). Any change to brush
   pixels fails it, forcing a deliberate `ENGINE_VERSION` decision. The same
   fixture is checked natively (`cargo test`) and through the WebAssembly
@@ -269,12 +290,15 @@ entry. That's a new format version (2). Version-1 files stay readable.
 
 Smaller PRs than the file-format one, each one feature branch:
 
-1. **Brush core** (implemented, in review): deterministic math, the universal tip model, the cage,
+1. **Brush core** (done, #4): deterministic math, the universal tip model, the cage,
    scanline stamp rasterization, smoothing and spacing, pressure → size and
    → density, per-sample rotation, the stroke input API (`beginStroke` /
    `addSamples` / `endStroke`). The debug page gets a real pressure-sensitive
    brush with a few presets (round, square, star, a squashed calligraphy nib)
    and a rotation slider on the right.
+   1b. **Pixel perfect + pixel grid** (owner request, inserted before stroke
+   records because it changes pixels): clean one-pixel strokes, and a
+   guide grid in the renderer at high zoom.
 2. **Stroke records**: samples (as the quantized integers) + brush snapshot +
    engine version stored in history and in the file format (version 2), and
    replay.

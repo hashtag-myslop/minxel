@@ -75,7 +75,18 @@ export interface RenderSource {
 export interface RendererOptions {
   /** Color around the document, as CSS-style 0–1 RGB. */
   workspace?: readonly [number, number, number];
+  /** Show the pixel grid when zoomed in far (default true). See `Renderer.grid`. */
+  grid?: boolean;
 }
+
+/**
+ * The pixel grid fades in between these zoom levels (screen pixels per
+ * document pixel): invisible below the first, full strength from the second.
+ * Below about 6×, lines one pixel apart would crowd the drawing.
+ */
+const GRID_FADE_IN: readonly [number, number] = [6, 10];
+/** The grid's opacity at full strength: present but quiet. */
+const GRID_OPACITY = 0.35;
 
 // ----- shaders ---------------------------------------------------------------
 // GLSL ES 3.00: the shading language of WebGL2. A vertex shader runs once per
@@ -137,6 +148,51 @@ void main() {
   color = dark ? vec4(0.78, 0.78, 0.78, 1.0) : vec4(0.92, 0.92, 0.92, 1.0);
 }`;
 
+/**
+ * Drawn over the layers at high zoom: a line along every document pixel
+ * edge, for pixel art, one screen pixel wide.
+ *
+ * Each screen pixel works out how far it lies past the last document pixel
+ * edge (to its left, and above), in screen pixels: its position within the
+ * document pixel times the zoom (screen pixels per document pixel, passed
+ * in exactly, per axis). The screen pixel whose center lies in a window one
+ * pixel wide past the edge draws. Because the view is a similarity
+ * transform (zoom, turn, move), that distance doesn't depend on rotation.
+ *
+ * **Why the window starts 0.1 px past the edge.** Screen pixel centers sit
+ * exactly one pixel apart, so a window exactly one pixel wide can have a
+ * center on *both* ends, and then rounding decides: the line doubles or
+ * vanishes. That happens when edges fall on whole or half screen pixels,
+ * which is exactly what whole-number zooms and fit-to-view produce. Shifted
+ * by an odd fraction (0.1 px), the window's ends land on centers only for
+ * edges at .4 or .6 of a screen pixel, which those views don't produce.
+ * The shift is invisible.
+ *
+ * The document's right and bottom edges have no pixel past them, so their
+ * lines are drawn from the inside (0.1 to 1.1 px in). The color is a mid-
+ * gray at partial opacity: visible over light and dark colors, faint over
+ * mid-tones.
+ */
+const GRID_SHADER = `#version 300 es
+precision highp float;
+uniform float u_opacity;
+uniform vec2 u_pxPerDoc;  // screen (device) pixels per document pixel, x and y
+uniform vec2 u_docSize;
+in vec2 v_doc;
+out vec4 color;
+
+const float SHIFT = 0.1;  // screen pixels; see above
+
+void main() {
+  vec2 past = fract(v_doc - SHIFT / u_pxPerDoc) * u_pxPerDoc;
+  vec2 toEnd = (u_docSize - v_doc) * u_pxPerDoc;
+  bool inner = min(past.x, past.y) < 1.0;
+  bool rightEdge = toEnd.x > SHIFT && toEnd.x <= 1.0 + SHIFT;
+  bool bottomEdge = toEnd.y > SHIFT && toEnd.y <= 1.0 + SHIFT;
+  if (!(inner || rightEdge || bottomEdge)) discard;
+  color = vec4(0.5, 0.5, 0.5, u_opacity);
+}`;
+
 /** Uploaded for tiles that have become empty: 4096 zeros. */
 const EMPTY_TILE = new Uint8Array(TILE_SIZE * TILE_SIZE);
 
@@ -158,6 +214,9 @@ export class Renderer {
   // GPU resources. Recreated if the browser loses the WebGL context.
   #layerProgram!: Program;
   #checkerProgram!: Program;
+  #gridProgram!: Program;
+  #gridOpacity: WebGLUniformLocation | null = null;
+  #gridPxPerDoc: WebGLUniformLocation | null = null;
   #paletteTexture!: WebGLTexture;
   #layerTextures = new Map<number, WebGLTexture>();
 
@@ -171,6 +230,7 @@ export class Renderer {
   #dirty = true;
   #contextLost = false;
   #animation: ViewAnimation | null = null;
+  #grid: boolean;
   #vertexArray!: WebGLVertexArrayObject;
   #disposed = false;
 
@@ -186,6 +246,7 @@ export class Renderer {
     this.#source = source;
     this.#gl = gl;
     this.#workspace = options.workspace ?? [0.13, 0.13, 0.15];
+    this.#grid = options.grid ?? true;
 
     // Each layer is one texture the size of the whole document. WebGL2 only
     // guarantees textures up to 2048 px, and some GPUs stop at 4096, below
@@ -347,6 +408,19 @@ export class Renderer {
     }
   }
 
+  /**
+   * Whether the pixel grid shows when zoomed in far (it fades in from 6×
+   * to 10×). A display aid only: it never touches the document.
+   */
+  get grid(): boolean {
+    return this.#grid;
+  }
+
+  set grid(on: boolean) {
+    if (on !== this.#grid) this.#dirty = true;
+    this.#grid = on;
+  }
+
   /** Release GPU resources and listeners. The renderer is unusable afterwards. */
   dispose(): void {
     this.#disposed = true;
@@ -480,6 +554,27 @@ export class Renderer {
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
+
+    // The grid last, blended over everything, once zoomed in far enough.
+    const [start, full] = GRID_FADE_IN;
+    const fade = Math.min(1, Math.max(0, (this.viewport.scale - start) / (full - start)));
+    if (this.#grid && fade > 0) {
+      this.#useProgram(this.#gridProgram, matrix, docSize);
+      gl.uniform1f(this.#gridOpacity, GRID_OPACITY * fade);
+      // The zoom in device pixels: the canvas's own pixels per CSS pixel,
+      // times the view's CSS zoom. Per axis, because #resizeIfNeeded rounds
+      // the canvas's width and height separately.
+      const scale = this.viewport.scale;
+      gl.uniform2f(
+        this.#gridPxPerDoc,
+        scale * (this.#canvas.width / Math.max(1, clientWidth)),
+        scale * (this.#canvas.height / Math.max(1, clientHeight)),
+      );
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.BLEND);
+    }
   }
 
   #useProgram(p: Program, matrix: Float32Array, docSize: readonly [number, number]): void {
@@ -507,6 +602,9 @@ export class Renderer {
     const gl = this.#gl;
     this.#layerProgram = this.#createProgram(LAYER_SHADER);
     this.#checkerProgram = this.#createProgram(CHECKER_SHADER);
+    this.#gridProgram = this.#createProgram(GRID_SHADER);
+    this.#gridOpacity = gl.getUniformLocation(this.#gridProgram.program, "u_opacity");
+    this.#gridPxPerDoc = gl.getUniformLocation(this.#gridProgram.program, "u_pxPerDoc");
     // Texture units: the layer always on unit 0, the palette on unit 1.
     gl.useProgram(this.#layerProgram.program);
     gl.uniform1i(gl.getUniformLocation(this.#layerProgram.program, "u_indices"), 0);
@@ -536,6 +634,7 @@ export class Renderer {
     gl.deleteTexture(this.#paletteTexture);
     gl.deleteProgram(this.#layerProgram.program);
     gl.deleteProgram(this.#checkerProgram.program);
+    gl.deleteProgram(this.#gridProgram.program);
     gl.deleteVertexArray(this.#vertexArray);
   }
 

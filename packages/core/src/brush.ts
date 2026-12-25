@@ -56,6 +56,11 @@ export interface Brush {
   readonly pressureSize?: PressureCurve;
   /** Pressure → stamp density multiplier (default: none). */
   readonly pressureDensity?: PressureCurve;
+  /**
+   * Pixel perfect (default true): where stamps are single pixels, draw the
+   * stroke as a clean pixel path with L-shaped corners removed.
+   */
+  readonly pixelPerfect?: boolean;
 }
 
 /**

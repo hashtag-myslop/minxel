@@ -5,7 +5,7 @@
   "height": 96,
   "batch": 7,
   "hashes": [
-    "1821ff673fc25ccd",
+    "3befa0f50b6ca551",
     "dc7ea316f071b3d6",
     "7919f5e5b403a962",
     "e668d5ea9235ef9f",
@@ -14,10 +14,12 @@
     "1f62f908ce73780c",
     "1cf4d2d915f0e754",
     "e7144c21e2ef72d7",
-    "265338a62e6f4f6e",
+    "5c2e3d18036dba57",
     "3b1db6c15266a1e5",
     "7099741554c3a8ce",
-    "0f4415447f6411c2"
+    "0f4415447f6411c2",
+    "1821ff673fc25ccd",
+    "0aa8e2c0bb49e2cb"
   ],
   "brushes": [
     {
@@ -263,6 +265,31 @@
       "squashY": 0.2,
       "pressureSize": {
         "atZero": 0.2,
+        "atFull": 1
+      }
+    },
+    {
+      "tip": [
+        {
+          "x": 0,
+          "y": 0,
+          "radius": 0.5
+        }
+      ],
+      "size": 1,
+      "pixelPerfect": false
+    },
+    {
+      "tip": [
+        {
+          "x": 0,
+          "y": 0,
+          "radius": 0.5
+        }
+      ],
+      "size": 5,
+      "pressureSize": {
+        "atZero": 0.1,
         "atFull": 1
       }
     }
