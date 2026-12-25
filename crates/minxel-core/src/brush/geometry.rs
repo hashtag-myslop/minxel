@@ -294,8 +294,8 @@ fn rounded_polygon(pts: &[Vec2], tip: &[TipPoint], px_per_unit: f64) -> Vec<Vec2
     out
 }
 
-/// Hull points closer than this (in tip units, about a millionth of a
-/// millionth of the tip box) are treated as one.
+/// Hull points closer than this (in tip units, after the cage: about a
+/// billionth of the tip box) are treated as one.
 const MERGE_DISTANCE: f64 = 1e-9;
 
 /// The narrowest band (strip between two parallel lines) a shape fits in.

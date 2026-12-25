@@ -182,8 +182,9 @@ entry. That's a new format version (2). Version-1 files stay readable.
   pixel at each end, ends on the 1/16 px grid. Concave and self-crossing
   tips are judged by their hull, so a V or a bowtie is only "thin" when it
   really fits in a one-pixel strip. Each thin stamp is its own line, so
-  when consecutive thin stamps are close (middles within a pixel), the strip
-  between their lines is filled too; otherwise a thin tip moving sideways
+  when thin stamps are spaced at most a pixel apart (by the brush's spacing,
+  not the measured distance, which rounding varies), the strip between
+  consecutive lines is filled too; otherwise a thin tip moving sideways
   at an angle would leave a checkerboard of holes. Farther apart (a line
   tip with wide spacing: hatching), the gaps stay.
 - **Tiny stamps:** a stamp over a pixel wide every way can still miss every
@@ -194,9 +195,9 @@ entry. That's a new format version (2). Version-1 files stay readable.
   stamp: one pixel per column (or row) of a horizontal (vertical) line at
   any sub-pixel offset, and diagonals as a staircase of single pixels (with
   some L-shaped corners; no "pixel-perfect" corner cleanup yet). Round tips
-  centered in their box, squashed evenly, ignore both the live rotation and
-  the inner rotation (turning the polygon standing in for the circle would only
-  shuffle which pixels small stamps hit). Circles are polygons of at least
+  centered in their box ignore the inner rotation, and, squashed evenly,
+  the live rotation too (turning the polygon standing in for the circle
+  would only shuffle which pixels small stamps hit). Circles are polygons of at least
   8 segments, a multiple of 4, with vertices half a step off the axes, so
   they're symmetric both ways and a squashed one's band runs exactly along
   its axis. A point exactly on a pixel edge belongs to the pixel left of /

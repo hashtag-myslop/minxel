@@ -66,14 +66,15 @@ pub(crate) struct Stroke {
     /// skipped before any work.
     reach: f64,
     /// The narrowest band the tip fits in. Its width sets stamp spacing;
-    /// a stamp whose band is under a pixel wide is "thin" and drawn as a
+    /// a stamp whose band is at most a pixel wide is "thin" and drawn as a
     /// one-pixel line along the band's center line.
     band: Band,
-    /// Whether the brush's rotation turns the stamp. A round tip centered
-    /// in its box, squashed evenly, looks the same at every angle, so it
-    /// isn't turned at all, by the live rotation or the inner rotation
-    /// (turning the polygon that stands in for the circle would only shuffle
-    /// which pixels small stamps hit).
+    /// Whether the brush's live rotation turns the stamp. A round tip
+    /// centered in its box, squashed evenly, looks the same at every angle,
+    /// so it isn't turned (turning the polygon that stands in for the
+    /// circle would only shuffle which pixels small stamps hit). Squashed
+    /// unevenly it's an ellipse, which the live rotation does turn. (The
+    /// inner rotation never turns a centered circle: see `new`.)
     turns: bool,
     /// The previous stamp's one-pixel line, if it was thin (see `stamp`).
     last_thin: Option<(Vec2, Vec2)>,
@@ -109,7 +110,14 @@ impl Stroke {
         let centered_circle =
             matches!(merge_repeats(&brush.tip)[..], [p] if p.x == 0.0 && p.y == 0.0);
         let turns = !(centered_circle && brush.squash_x == brush.squash_y);
-        let inner_rotation = if turns { brush.inner_rotation } else { 0.0 };
+        // Inner rotation turns the tip *before* squash, and a centered
+        // circle turned is the same circle: so it's skipped, which keeps
+        // the circle polygon's symmetry (and a squashed one's band level).
+        let inner_rotation = if centered_circle {
+            0.0
+        } else {
+            brush.inner_rotation
+        };
         let cage =
             Affine::scaling(brush.squash_x, brush.squash_y).after(Affine::rotation(inner_rotation));
         // Curve detail for the tip: enough for the largest this stroke's
@@ -286,7 +294,7 @@ impl Stroke {
             .after(Affine::scaling(size, size))
             .after(Affine::rotation(rotation));
 
-        // A thin stamp, one whose narrowest band is under a pixel wide (a
+        // A thin stamp, one whose narrowest band is at most a pixel wide (a
         // line tip, a sub-pixel capsule, a nib at light pressure), would
         // cover pixel centers only here and there: dots or a broken line.
         // It fits within a one-pixel band, so it's drawn as a one-pixel line
@@ -296,13 +304,21 @@ impl Stroke {
             // Each thin stamp is its own one-pixel line. Moving sideways at
             // an angle, two consecutive lines can sit diagonally apart,
             // leaving pixels between them unpainted (a checkerboard at
-            // 45°). So when the previous stamp's line is close (middles
-            // within a pixel), the strip between the two lines is filled
-            // too. Farther apart (a line tip with wide spacing: hatching),
-            // the gap is meant to be there.
+            // 45°). So when stamps are meant to be at most a pixel apart
+            // (the brush's spacing at this pressure), the strip between the
+            // two lines is filled too. Farther apart (a line tip with wide
+            // spacing: hatching), the gap is meant to be there.
+            //
+            // The decision uses the nominal spacing, which is the same for
+            // every pair, not the measured distance: snapped positions vary
+            // that by up to ~0.09 px, and near 1 px apart some pairs would
+            // pass and others not, giving patchy strokes. The distance check
+            // is only a guard (e.g. against a pair split by an off-canvas
+            // stretch, which resets `last_thin` anyway).
             if let Some((last_from, last_to)) = self.last_thin {
                 let middle = |a: Vec2, b: Vec2| a.add(b).scale(0.5);
-                if middle(last_from, last_to).sub(middle(from, to)).length() <= 1.0 {
+                let distance = middle(last_from, last_to).sub(middle(from, to)).length();
+                if self.spacing(at.pressure) <= 1.0 && distance <= 1.5 {
                     let strip = [last_from, last_to, to, from];
                     self.filler.fill(&strip, 0..canvas.height, sink)?;
                 }
@@ -823,7 +839,18 @@ mod tests {
         let mut nib = round(8.0);
         nib.tip = tip(&SQUARE);
         nib.squash_y = 0.1;
-        for (brush, half_length) in [(line_tip(16.0, 0.0), 8.0), (nib, 4.0)] {
+        // Also at spacings near one pixel, where gaps used to be filled
+        // for some stamp pairs and not others.
+        let spaced = |spacing: f64| Brush {
+            spacing,
+            ..line_tip(16.0, 0.0)
+        };
+        for (brush, half_length) in [
+            (line_tip(16.0, 0.0), 8.0),
+            (nib, 4.0),
+            (spaced(0.95), 8.0),
+            (spaced(1.0), 8.0),
+        ] {
             for angle in [10.0_f64, 22.5, 30.0, 45.0, 60.0, 67.5] {
                 let r = angle.to_radians();
                 let (along, across) = ((libm::cos(r), libm::sin(r)), (-libm::sin(r), libm::cos(r)));
@@ -844,6 +871,31 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn squashed_round_tips_stay_level_whatever_their_inner_rotation() {
+        // A thin ellipse (8 × 0.8 px): inner rotation turns a circle before
+        // it's squashed, which changes nothing, so it must not tilt the
+        // line the thin stamp is drawn as. Every tap is one row.
+        for inner_rotation in [0.0, 10.0, 45.0] {
+            let brush = Brush {
+                squash_y: 0.1,
+                inner_rotation,
+                ..round(8.0)
+            };
+            for j in 0..16 {
+                let grid = paint(
+                    brush.clone(),
+                    &[sample(30.0 + 3.0 / 16.0, 30.0 + j as f64 / 16.0)],
+                    1,
+                );
+                let rows = (0..64)
+                    .filter(|&r| (0..64).any(|x| grid[r * 64 + x]))
+                    .count();
+                assert_eq!(rows, 1, "inner rotation {inner_rotation}, y offset {j}/16");
             }
         }
     }
