@@ -265,14 +265,76 @@ Conclusions:
 
 ## 4. File format
 
-**Proposed: `.minxel` = a zip container**, similar in spirit to OpenRaster (`.ora`).
+**Decided (version 1, 2026-12-24): `.minxel` = a zip container**, similar in
+spirit to OpenRaster (`.ora`). **Full specification: `docs/file-format.md`.**
 
 ```
-manifest.json         // format version, canvas size, palette, layer order/names/visibility
-layers/<id>.png       // 8-bit indexed PNG: palette indices + the palette (lossless; any viewer shows real colors)
-history/<id>.bin      // optional per-layer history (absent once flattened)
-thumbnail.png         // flattened RGBA preview, for file browsers and note embeds
+mimetype              // "application/x-minxel", first and uncompressed
+manifest.json         // format version, canvas size, palette, layers, active layer/chain
+layers/<id>.png       // 8-bit indexed PNG: palette indices + the palette (any viewer shows real colors)
+history.bin           // every history chain, binary; deleted layers live inside it
 ```
+
+- **Implemented in the engine** (`minxel-core/src/format/`), so every host
+  reads and writes identical files. `Document::to_bytes` / `from_bytes`.
+- **One format for autosave and real files.** Autosave keeps full history
+  (owner decision). A "flatten history" save option comes with manual save.
+- **Deterministic:** the same document always produces the same bytes (fixed
+  zip timestamps, fixed entry order), which helps diffing and sync.
+- **Loading trusts nothing:** every structure is validated (sizes, ids,
+  palette indices, tile indices, a replay of the layers chain) before a
+  document is built, so loaded documents keep the same invariants as new
+  ones. Fuzz-style tests flip bytes and truncate files to check this.
+- **Our own zip container (decided 2026-12-25, after five review rounds).**
+  General-purpose zip libraries are lenient by design, and their internal
+  memory use follows whatever a file _claims_ (entry counts, comments,
+  zip64 records) before the caller can check anything. Each round found a
+  new few-KB file that made the library allocate hundreds of MB, and
+  workarounds from outside caused regressions. minxel now reads and writes a
+  strict zip subset itself (`format/container.rs`, specified in
+  docs/file-format.md): one end record at the very end, no zip64, no
+  encryption, stored/deflate only, at most 4096 entries, no overlaps or
+  duplicate names, every size checked before allocating, CRC-32 verified.
+  Files remain ordinary zips: `unzip`, Python's `zipfile` and Finder open
+  them, and re-zipping a file's _contents_ (with `zip`, `bsdtar`, Python, or
+  macOS `ditto`, including its `__MACOSX/` entries) still loads. Compressing
+  the _folder_ instead (Finder "Compress <folder>", Windows "Send to
+  compressed folder") prefixes every name with the folder's, which isn't a
+  minxel layout and is refused ("missing mimetype"); accepting a single
+  common prefix is a possible later convenience. Dropping the zip library also removed a stray
+  `crypto.getRandomValues` import and cut the WebAssembly to ~220 KB
+  gzipped. The standard zip library remains a test-only dependency, used to
+  prove interoperability both ways.
+- **Memory budget on load:** in WebAssembly, running out of memory aborts
+  the engine instead of returning an error, and a few KB of crafted zip can
+  describe gigabytes. Every file-controlled allocation is charged at its
+  real size before it's made (the zip entry index, entry contents, painted
+  tiles, lists as they grow including the copy, decoded pixels, the parsed
+  manifest), and temporary buffers are released once freed, so the budget
+  bounds the load's _peak_ memory, give or take ~48 KB of decoder working
+  state. The default is 1 GiB; hosts pick their own via
+  `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a phone
+  may want less. Over budget is a clean "too large to open safely" error. A
+  test sweeps budgets in fine steps over engine-made documents and every
+  crafted shape from the reviews, measuring real allocation with a counting
+  allocator. Documents are limited to 1000 layers and 256-byte layer names,
+  which bounds manifest size (~1.6 MiB) and keeps history validation fast.
+- **Load time isn't budgeted (follow-up).** Every layer's PNG is decoded and
+  scanned once, so a document with many large layers is slow to open even
+  when mostly empty (reviewers measured ~0.1 s per empty 8192² layer
+  natively). Options: skip storing PNGs for empty layers, store layers as
+  tiles, or decode lazily.
+- **Streaming save:** history is written straight into the zip compressor in
+  64 KiB chunks, so saving never holds the whole uncompressed history in
+  memory at once.
+- **Cost:** the PNG, JSON and DEFLATE libraries grew the engine's
+  WebAssembly from ~25 KB to ~220 KB gzipped.
+- **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
+  browsers) arrives with export in the next PR. Every autosave re-encodes the
+  whole document and history on the main thread (reviewers measured ~60 ms
+  for 33 MiB of history, ~600 ms for 300 MiB). For multi-hour sessions,
+  measure first; the likely fix is incremental storage (saving only changed
+  chains or tiles), since a Web Worker alone wouldn't reduce memory use.
 
 Export: a flattened **8-bit indexed PNG** by default (see §6, "Long-term
 readable exports"). Other formats (lossless WebP, GIF) can come later.
@@ -296,8 +358,8 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
 | ----- | ------------------------------------------------------------------------- | ----------- |
 | 0     | Toolchain and scaffold                                                    | done        |
 | 1     | Core document model: palette, layers, history chains                      | done (#1)   |
-| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | in progress |
-| 3     | File format (`.minxel`) and autosave that survives tab discard            | next        |
+| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)         | done (#2)   |
+| 3     | File format (`.minxel`) and autosave that survives tab discard            | in progress |
 | 4     | Brush engine: pressure, stamp shapes, deterministic, stroke records       | planned     |
 | 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes | planned     |
 | 6     | Embedding API, packaging, Tauri desktop shell                             | planned     |
@@ -311,7 +373,12 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   WebGL context loss, which the renderer already recovers from. It depends on
   the file format, so it lands in phase 3. (Moved ahead of the brush engine
   on 2026-12-24: losing multi-layer test setups to tab sleep was getting in
-  the way of testing.)
+  the way of testing.) **Implemented in the phase-3 harness:** saves to
+  IndexedDB about 1 s after changes stop, and immediately on
+  `visibilitychange` → hidden (the moment iOS may discard the tab); restores
+  the document, history, view and selected color on load. A session that
+  fails to open is set aside under an `unreadable-<date>` key, never
+  deleted. Storage is host code (`apps/web/src/session-store.ts`), per §5.
 - **Document navigator window (owner).** A small overview of the whole
   document, with zoom in/out buttons that step through **whole-number zoom
   levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are
@@ -343,14 +410,12 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   tap restores the view, undoing the nudge the fingers gave it. Implemented in
   the phase-2 harness; it moves to `@minxel/input` with the rest of the gesture
   handling.
-- **Autosave needs a "pixels changed" signal (to do in phase 3; review,
-  2026-12-24).** `paletteVersion`/`layersVersion` don't move on pixel edits,
-  and `takeDirtyTiles()` is drained by the renderer, so autosave can't learn
-  "changed since last save" today. Add e.g. a document-wide edit generation
-  (bumped on every change, pixel or not) as part of the autosave design. The
-  same need arises for a second view of one document (the navigator), which
-  may also call for per-tile generation counters instead of the single
-  consumer dirty-tile drain (§3).
+- **Autosave needs a "pixels changed" signal (done in phase 3).**
+  `Document::revision()` is bumped on every change worth saving (finished
+  strokes, undo/redo, palette, layers, active layer/chain). Reading it
+  consumes nothing, so any number of watchers can use it. A second _view_ of
+  one document (the navigator) still needs per-tile change tracking beyond
+  the renderer's single-consumer dirty-tile drain (§3).
 - **Autosave keeps full history (owner, decided).** Once minxel is complete
   enough for multi-hour sessions, measure how large saved history gets. If
   needed, especially on lightweight devices, add automatic history trimming
@@ -366,6 +431,11 @@ Each item is one feature branch, following the workflow in `CLAUDE.md`.
   pixel model exactly: a flattened document exports losslessly as an 8-bit
   indexed PNG, small and readable everywhere, with the palette preserved.
   Other formats (lossless WebP, GIF) can come later if wanted.
+- **Multi-tab and multi-document storage (future; review, 2026-12-24).** The
+  harness keeps one session under one key. Two tabs overwrite each other
+  (last writer wins), and set-aside `unreadable-*` sessions accumulate. The
+  real host (the notes app) needs per-document keys, an ownership or locking
+  rule, and cleanup.
 - **UX passes (owner).** Both small-screen (phones, including small phones)
   and large-screen UX need dedicated design passes. The current page is a
   debug harness, not a UI.

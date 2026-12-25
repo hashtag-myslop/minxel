@@ -38,7 +38,7 @@ pub struct LayerId(pub u32);
 /// layer's current ones, which turns it into the matching redo entry.
 #[derive(Debug)]
 pub(crate) struct TileEdit {
-    tiles: Vec<(usize, TileSlot)>,
+    pub(crate) tiles: Vec<(usize, TileSlot)>,
 }
 
 impl Revert<Raster> for TileEdit {
@@ -63,6 +63,24 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Rebuild a layer from saved parts (see the `format` module).
+    pub(crate) fn restore(
+        id: LayerId,
+        name: String,
+        visible: bool,
+        raster: Raster,
+        history: History<TileEdit>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            visible,
+            raster,
+            history,
+            pending: None,
+        }
+    }
+
     pub(crate) fn new(id: LayerId, name: String, width: u32, height: u32) -> Self {
         Self {
             id,

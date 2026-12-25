@@ -1,0 +1,822 @@
+//! Tests for the `.minxel` format. They live in their own file because there
+//! are many; `#[cfg(test)] mod tests;` in mod.rs includes it.
+
+use std::io::{Cursor, Read, Write};
+
+// The standard zip library (a dev-dependency), for inspecting and repacking
+// files in tests.
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use super::*;
+use crate::layer::TileEdit;
+use crate::raster::TILE_AREA;
+use crate::test_alloc::peak_during;
+
+const MIB: usize = 1 << 20;
+
+const INK: Rgb = Rgb::new(34, 32, 52);
+const RED: Rgb = Rgb::new(190, 50, 40);
+const GOLD: Rgb = Rgb::new(245, 200, 110);
+
+fn stroke(d: &mut Document, from: (i32, i32), to: (i32, i32), color: u8) {
+    d.begin_edit().unwrap();
+    d.draw_line(from, to, color).unwrap();
+    d.end_edit().unwrap();
+}
+
+/// A document exercising every kind of state the format must carry:
+/// several layers, a hidden one, a renamed and moved one, a deleted layer
+/// with its own history (inside the layers chain), an undone add (an Insert
+/// on the redo stack), palette adds/recolors/removals, and redo entries on a
+/// layer chain.
+fn messy_document() -> Document {
+    let mut d = Document::new(150, 90, &[INK, RED]).unwrap(); // 3×2 tiles, partial edges
+    let bottom = d.active_layer();
+    stroke(&mut d, (0, 0), (149, 89), 1);
+    stroke(&mut d, (0, 89), (149, 0), 2);
+
+    let gold = d.add_color(GOLD).unwrap();
+    d.set_color(2, Rgb::new(10, 200, 30)).unwrap();
+    d.remove_color(1).unwrap(); // ink unlisted, but still used by pixels
+
+    let middle = d.add_layer().unwrap();
+    stroke(&mut d, (5, 5), (5, 80), gold);
+    stroke(&mut d, (140, 5), (140, 80), 2);
+    d.undo().unwrap(); // redo entry on the middle layer's chain
+
+    let doomed = d.add_layer().unwrap();
+    stroke(&mut d, (70, 0), (70, 89), gold);
+    stroke(&mut d, (0, 45), (149, 45), 2);
+    d.delete_layer(doomed).unwrap(); // whole layer + history now in the layers chain
+
+    let ghost = d.add_layer().unwrap();
+    d.undo().unwrap(); // the add, undone: an Insert on the layers redo stack
+    assert!(d.layer(ghost).is_none());
+
+    d.rename_layer(bottom, "sky".into()).unwrap();
+    d.move_layer(middle, 0).unwrap();
+    d.set_layer_visible(bottom, false).unwrap();
+    d.select_layer(middle).unwrap();
+    d
+}
+
+fn round_trip(d: &Document) -> Document {
+    Document::from_bytes(&d.to_bytes().unwrap()).unwrap()
+}
+
+/// Everything observable must match.
+fn assert_same(a: &Document, b: &Document) {
+    assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+    assert_eq!(a.palette().slots(), b.palette().slots());
+    let summary = |d: &Document| {
+        d.layers()
+            .iter()
+            .map(|l| {
+                (
+                    l.id(),
+                    l.name().to_string(),
+                    l.visible(),
+                    l.raster().to_pixels(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(summary(a), summary(b));
+    assert_eq!(a.active_layer(), b.active_layer());
+    assert_eq!(a.active_chain(), b.active_chain());
+    assert_eq!(a.composite_rgba(), b.composite_rgba());
+    for chain in [Chain::Palette, Chain::Layers] {
+        assert_eq!(a.history_lens(chain), b.history_lens(chain));
+    }
+    for layer in a.layers() {
+        let chain = Chain::Layer(layer.id());
+        assert_eq!(a.history_lens(chain), b.history_lens(chain));
+    }
+}
+
+#[test]
+fn round_trip_preserves_everything() {
+    let original = messy_document();
+    let loaded = round_trip(&original);
+    assert_same(&original, &loaded);
+    assert_eq!(loaded.next_layer_id, original.next_layer_id);
+}
+
+/// The strongest check: history must *behave* identically after loading.
+/// Walk every chain all the way back with undo, then forward with redo,
+/// comparing both documents after every single step.
+#[test]
+fn loaded_history_replays_identically() {
+    let mut a = messy_document();
+    let mut b = round_trip(&a);
+    let mut chains = vec![Chain::Palette, Chain::Layers];
+    chains.extend(a.layers().iter().map(|l| Chain::Layer(l.id())));
+    for chain in chains {
+        // Tests are inside the crate, so they can set the private field
+        // directly instead of performing an action to switch chains. (By the
+        // time the per-layer chains run, the layers chain has been walked back
+        // and forth, so the same layers exist again.)
+        a.active_chain = chain;
+        b.active_chain = chain;
+        while a.undo().unwrap() {
+            assert!(b.undo().unwrap());
+            assert_same(&a, &b);
+        }
+        assert!(!b.undo().unwrap());
+        while a.redo().unwrap() {
+            assert!(b.redo().unwrap());
+            assert_same(&a, &b);
+        }
+        assert!(!b.redo().unwrap());
+    }
+}
+
+#[test]
+fn saving_is_deterministic_and_stable() {
+    let d = messy_document();
+    let first = d.to_bytes().unwrap();
+    assert_eq!(first, d.to_bytes().unwrap()); // same document → same bytes
+    // Load and save again: byte-for-byte the same file.
+    assert_eq!(first, round_trip(&d).to_bytes().unwrap());
+}
+
+#[test]
+fn cannot_save_mid_stroke() {
+    let mut d = messy_document();
+    d.begin_edit().unwrap();
+    assert_eq!(d.to_bytes(), Err(Error::EditInProgress));
+}
+
+#[test]
+fn loaded_document_can_keep_working() {
+    let mut d = round_trip(&messy_document());
+    // New layers must not reuse ids, including those of deleted layers.
+    let ids_before: Vec<_> = d.layers().iter().map(|l| l.id().0).collect();
+    let new = d.add_layer().unwrap();
+    assert!(new.0 >= messy_document().next_layer_id);
+    assert!(!ids_before.contains(&new.0));
+    stroke(&mut d, (1, 1), (20, 20), 2);
+    assert!(d.undo().unwrap());
+}
+
+#[test]
+fn layer_pngs_open_in_ordinary_decoders() {
+    let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
+    stroke(&mut d, (0, 0), (0, 0), 2);
+    let bytes = d.to_bytes().unwrap();
+    let png_bytes = entry(&bytes, "layers/1.png");
+    // Decode the way any image viewer would: expand the palette to colors.
+    let mut decoder = png::Decoder::new(Cursor::new(&png_bytes[..]));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    assert_eq!(&buf[0..4], &[190, 50, 40, 255]); // red, opaque
+    assert_eq!(buf[7], 0); // the next pixel: transparent (alpha 0)
+}
+
+// ----- rejecting bad files ----------------------------------------------------
+
+/// Read one entry out of a .minxel archive.
+fn entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = Vec::new();
+    zip.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+    out
+}
+
+/// Rebuild an archive, letting `change` replace (or drop, with `None`) entries.
+fn repack(bytes: &[u8], change: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>) -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if let Some(data) = change(&name, data) {
+            out.start_file(name, SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// Replace a manifest field via JSON.
+fn with_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
+    repack(bytes, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        edit(&mut json);
+        Some(serde_json::to_vec(&json).unwrap())
+    })
+}
+
+fn load_error(bytes: &[u8]) -> String {
+    match Document::from_bytes(bytes) {
+        Err(Error::InvalidFile(why)) => why,
+        other => panic!("expected InvalidFile, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_non_minxel_input() {
+    assert!(load_error(b"").contains("not a .minxel file"));
+    assert!(load_error(b"definitely not a zip").contains("not a .minxel file"));
+    let good = messy_document().to_bytes().unwrap();
+    let no_history = repack(&good, |name, data| (name != "history.bin").then_some(data));
+    assert!(load_error(&no_history).contains("missing history.bin"));
+}
+
+#[test]
+fn truncated_files_fail_cleanly() {
+    let bytes = messy_document().to_bytes().unwrap();
+    // Every prefix must be refused with an error, never a panic.
+    let step = (bytes.len() / 300).max(1);
+    for len in (0..bytes.len()).step_by(step) {
+        assert!(Document::from_bytes(&bytes[..len]).is_err(), "prefix {len}");
+    }
+}
+
+#[test]
+fn corrupted_history_fails_cleanly() {
+    let good = messy_document().to_bytes().unwrap();
+    let history = entry(&good, "history.bin");
+    // Flip bytes throughout history.bin (re-zipped, so the zip checksum is
+    // valid and the history decoder itself has to cope). Any outcome is
+    // fine except a panic, which would fail the test.
+    let step = (history.len() / 400).max(1);
+    for i in (0..history.len()).step_by(step) {
+        let bad = repack(&good, |name, mut data| {
+            if name == "history.bin" {
+                data[i] ^= 0xa5;
+            }
+            Some(data)
+        });
+        let _ = Document::from_bytes(&bad);
+    }
+    // And cut short, by one byte.
+    let short = repack(&good, |name, mut data| {
+        if name == "history.bin" {
+            data.pop();
+        }
+        Some(data)
+    });
+    assert!(Document::from_bytes(&short).is_err());
+}
+
+#[test]
+fn rejects_newer_format_versions() {
+    let good = messy_document().to_bytes().unwrap();
+    let newer = with_manifest(&good, |m| m["version"] = (FORMAT_VERSION + 1).into());
+    assert!(load_error(&newer).contains("newer minxel"));
+}
+
+#[test]
+fn rejects_inconsistent_manifests() {
+    let good = messy_document().to_bytes().unwrap();
+    // A test case: the error text expected, and how to break the manifest.
+    type Case = (&'static str, Box<dyn Fn(&mut serde_json::Value)>);
+    let cases: Vec<Case> = vec![
+        ("active layer", Box::new(|m| m["activeLayer"] = 999.into())),
+        ("canvas size", Box::new(|m| m["width"] = 0.into())),
+        (
+            "color",
+            Box::new(|m| m["palette"][0]["color"] = "red".into()),
+        ),
+        ("nextLayerId", Box::new(|m| m["nextLayerId"] = 1.into())),
+        // A valid-looking id whose PNG is absent.
+        (
+            "missing",
+            Box::new(|m| {
+                m["layers"][1]["id"] = 77.into();
+                m["nextLayerId"] = 100.into();
+            }),
+        ),
+        ("positive", Box::new(|m| m["layers"][1]["id"] = 0.into())),
+        (
+            "duplicate layer id",
+            Box::new(|m| m["layers"][1]["id"] = m["layers"][0]["id"].clone()),
+        ),
+        (
+            "invalid color",
+            Box::new(|m| m["palette"][0]["color"] = "#+fffff".into()),
+        ),
+        (
+            "longer than 256 bytes",
+            Box::new(|m| m["layers"][0]["name"] = "x".repeat(257).into()),
+        ),
+    ];
+    for (expected, edit) in cases {
+        let bad = with_manifest(&good, edit);
+        let why = load_error(&bad);
+        assert!(why.contains(expected), "{expected:?} not in {why:?}");
+    }
+}
+
+#[test]
+fn rejects_impossible_layer_history() {
+    // A layers-chain entry pointing past the end of the layer list would make
+    // undo panic. Loading must catch it.
+    let mut d = messy_document();
+    d.layers_history = History::from_stacks(vec![LayerOp::Remove { index: 99 }], vec![]);
+    let why = load_error(&d.to_bytes().unwrap());
+    assert!(why.contains("layers undo history"), "{why}");
+}
+
+#[test]
+fn manifest_problems_are_caught_before_decoding_pixels() {
+    // One 8192² layer listed many times under the same id: must be refused
+    // from the manifest alone, without decoding that layer even once. With a
+    // budget too small for a single layer, any decoding would fail with
+    // "too large" instead of "duplicate".
+    let d = Document::new(8192, 8192, &[INK]).unwrap();
+    let bad = with_manifest(&d.to_bytes().unwrap(), |m| {
+        let layer = m["layers"][0].clone();
+        m["layers"] = serde_json::Value::Array(vec![layer; 50]);
+    });
+    match Document::from_bytes_with_budget(&bad, 1 << 20) {
+        Err(Error::InvalidFile(why)) => assert!(why.contains("duplicate"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn oversized_documents_are_refused_not_crashed() {
+    let bytes = messy_document().to_bytes().unwrap();
+    // The same file opens with the default budget...
+    assert!(Document::from_bytes(&bytes).is_ok());
+    // ...but not with a tiny one: a clean error, no matter how it's exceeded.
+    for budget in [0, 100, 10_000, 100_000] {
+        let why = match Document::from_bytes_with_budget(&bytes, budget) {
+            Err(Error::InvalidFile(why)) => why,
+            other => panic!("budget {budget}: {other:?}"),
+        };
+        assert!(why.contains("too large to open safely"), "{why}");
+    }
+}
+
+#[test]
+fn forged_counts_dont_reserve_memory_up_front() {
+    // A history claiming millions of layers-chain entries: the count is
+    // plausible for the bytes that follow, but every entry is garbage. It
+    // must fail fast without reserving room for all of them up front.
+    let good = messy_document().to_bytes().unwrap();
+    let forged = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0]; // empty palette chain
+        h.extend([0x80, 0xad, 0xe2, 0x04]); // varint 10,000,000: layers undo count
+        h.extend(std::iter::repeat_n(0xff, 10_000_000)); // 0xff isn't a valid tag
+        Some(h)
+    });
+    // Measured with the counting allocator: about the 10 MB history buffer,
+    // nothing like the ~320 MB that reserving 10M entries up front would take.
+    let (result, peak) = peak_during(|| Document::from_bytes(&forged));
+    assert!(result.is_err());
+    assert!(peak < 20 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn thin_layers_cant_exceed_the_budget() {
+    // A 1×8192 canvas: every painted pixel needs its own 4 KB tile, so pixel
+    // count badly underestimates memory. 100 fully painted layers ≈ 50 MiB of
+    // tiles. Under an 8 MiB budget: refused, without ever using much more.
+    let mut d = Document::new(1, 8192, &[INK]).unwrap();
+    for i in 0..100 {
+        if i > 0 {
+            d.add_layer().unwrap();
+        }
+        stroke(&mut d, (0, 0), (0, 8191), 1);
+    }
+    let bytes = d.to_bytes().unwrap();
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 8 * MIB));
+    assert!(result.is_err());
+    assert!(peak < 12 * MIB, "peak {} MiB", peak / MIB);
+    // And with room, the same file opens, using roughly what it says.
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 128 * MIB));
+    assert!(result.is_ok());
+    assert!(peak < 128 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn empty_layers_on_a_big_canvas_reopen() {
+    // Eight empty 2048² layers cost almost nothing in memory. Charging every
+    // pixel of every layer (2 × 4 MiB × 8 = 64 MiB) instead of painted tiles
+    // and transient buffers would wrongly refuse this under a 32 MiB budget.
+    let mut d = Document::new(2048, 2048, &[INK]).unwrap();
+    for _ in 0..7 {
+        d.add_layer().unwrap();
+    }
+    let bytes = d.to_bytes().unwrap();
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&bytes, 32 * MIB));
+    assert_eq!(result.unwrap().layers().len(), 8);
+    // Decoding one layer at a time: one 4 MiB pixel buffer at once, not eight.
+    assert!(peak < 16 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn many_tiny_history_entries_stay_within_budget() {
+    // 5 million empty tile edits: a few KB of file, ~120 MB of entries.
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let crafted = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0, 0, 0, 1]; // palette & layers chains empty; 1 layer
+        h.extend([0xc0, 0x96, 0xb1, 0x02]); // varint 5,000,000: undo entries
+        h.extend(std::iter::repeat_n(0, 5_000_000)); // each: an edit of 0 tiles
+        h.push(0); // redo: empty
+        Some(h)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&crafted, 64 * MIB));
+    assert!(result.is_err());
+    // List growth is charged in full (old and new block during the copy), so
+    // the peak stays near the budget: never the ~300 MB this used to reach.
+    assert!(peak < 72 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn oversized_manifests_are_refused_before_parsing() {
+    let good = messy_document().to_bytes().unwrap();
+    let huge = repack(&good, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut padded = data;
+        padded.extend(std::iter::repeat_n(b' ', 20 * MIB)); // JSON allows trailing spaces
+        Some(padded)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes(&huge));
+    assert!(load_error_of(result).contains("manifest.json is too large"));
+    assert!(peak < 4 * MIB, "peak {} MiB", peak / MIB);
+}
+
+fn load_error_of(result: Result<Document, Error>) -> String {
+    match result {
+        Err(Error::InvalidFile(why)) => why,
+        other => panic!("expected InvalidFile, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_largest_possible_manifest_still_reopens() {
+    // 1000 layers, each with a maximum-length name of characters JSON must
+    // escape (6 bytes each): the biggest manifest the engine can produce. It
+    // must fit under the manifest cap, so engine-made files always reopen.
+    let mut d = Document::new(8, 8, &[INK]).unwrap();
+    for _ in 1..crate::document::MAX_LAYERS {
+        d.add_layer().unwrap();
+    }
+    let ids: Vec<_> = d.layers().iter().map(|l| l.id()).collect();
+    for id in ids {
+        d.rename_layer(id, "\u{1}".repeat(crate::document::MAX_NAME_BYTES))
+            .unwrap();
+    }
+    let bytes = d.to_bytes().unwrap();
+    assert!(entry(&bytes, "manifest.json").len() > MIB); // genuinely big
+    assert_eq!(Document::from_bytes(&bytes).unwrap().layers().len(), 1000);
+}
+
+#[test]
+fn parsing_a_crafted_manifest_stays_within_budget() {
+    // ~150k palette slots written as compact JSON arrays: each ~9 bytes of
+    // text becomes a ~32-byte struct when parsed.
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let crafted = with_manifest(&good, |m| {
+        m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 150_000]);
+    });
+    for budget in [4 * MIB, 32 * MIB] {
+        let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&crafted, budget));
+        assert!(result.is_err()); // too large to parse, or too many colors once parsed
+        assert!(
+            peak <= budget,
+            "budget {} MiB: peak {} MiB",
+            budget / MIB,
+            peak / MIB
+        );
+    }
+}
+
+#[test]
+fn zips_with_thousands_of_entries_are_refused_before_indexing() {
+    let good = messy_document().to_bytes().unwrap();
+    let mut input = ZipArchive::new(Cursor::new(&good[..])).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        out.start_file(name, SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    for i in 0..5000 {
+        out.start_file(format!("junk/{i}"), SimpleFileOptions::default())
+            .unwrap();
+    }
+    let stuffed = out.finish().unwrap().into_inner();
+    let (result, peak) = peak_during(|| Document::from_bytes(&stuffed));
+    assert!(load_error_of(result).contains("too many entries"));
+    assert!(peak < MIB, "peak {} KiB", peak / 1024);
+}
+
+/// The budget's documented exclusion: fixed working state no file controls,
+/// mainly a DEFLATE decoder (~48 KB natively: its 32 KB window plus state).
+/// This is the allowance the sweep below checks against.
+const FIXED_OVERHEAD: usize = 64 * 1024;
+
+/// Budgets to try: every 16 KiB up to 1 MiB (fine steps catch the moment
+/// one stage's charge just fits and the next allocation overshoots), then
+/// 25% steps up to 64 MiB.
+fn budgets() -> Vec<usize> {
+    let mut list: Vec<usize> = (1..=64).map(|k| k * 16 * 1024).collect();
+    let mut b = MIB;
+    while b < 64 * MIB {
+        b += b / 4;
+        list.push(b);
+    }
+    list
+}
+
+/// Load `bytes` under every budget in `budgets()`; return the worst amount
+/// by which peak memory exceeded the budget (0 if it never did).
+fn worst_overshoot(bytes: &[u8]) -> usize {
+    budgets()
+        .into_iter()
+        .map(|budget| {
+            let (_, peak) = peak_during(|| Document::from_bytes_with_budget(bytes, budget));
+            peak.saturating_sub(budget)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Every kind of file the reviews used, plus big engine-made documents.
+fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
+    let small = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let mut inputs = vec![("messy document", messy_document().to_bytes().unwrap())];
+
+    let mut many = Document::new(1, 1, &[INK]).unwrap();
+    for _ in 1..crate::document::MAX_LAYERS {
+        many.add_layer().unwrap();
+    }
+    inputs.push(("1000 tiny layers", many.to_bytes().unwrap()));
+    let ids: Vec<_> = many.layers().iter().map(|l| l.id()).collect();
+    for id in ids {
+        many.rename_layer(id, "\u{1}".repeat(crate::document::MAX_NAME_BYTES))
+            .unwrap();
+    }
+    inputs.push(("largest manifest", many.to_bytes().unwrap()));
+
+    let mut thin = Document::new(1, 8192, &[INK]).unwrap();
+    for i in 0..40 {
+        if i > 0 {
+            thin.add_layer().unwrap();
+        }
+        stroke(&mut thin, (0, 0), (0, 8191), 1);
+    }
+    inputs.push(("thin painted layers", thin.to_bytes().unwrap()));
+
+    let mut deleted = Document::new(300, 200, &[INK]).unwrap();
+    for _ in 0..300 {
+        let id = deleted.add_layer().unwrap();
+        stroke(&mut deleted, (0, 0), (299, 199), 1);
+        deleted.delete_layer(id).unwrap();
+    }
+    inputs.push(("300 deleted layers", deleted.to_bytes().unwrap()));
+
+    inputs.push((
+        "manifest: huge unknown field",
+        with_manifest(&small, |m| {
+            m["activeChain"]["x"] = serde_json::Value::Array(vec![0.into(); 500_000]);
+        }),
+    ));
+    inputs.push((
+        "manifest: palette as arrays",
+        with_manifest(&small, |m| {
+            m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 140_000]);
+        }),
+    ));
+    inputs.push((
+        "manifest: layers as arrays",
+        with_manifest(&small, |m| {
+            m["layers"] = serde_json::Value::Array(vec![serde_json::json!([1, "", true]); 120_000]);
+        }),
+    ));
+    inputs.push((
+        "manifest: long escaped key",
+        with_manifest(&small, |m| {
+            m[format!("{}\n", "a".repeat(1_300_000))] = 1.into();
+        }),
+    ));
+    inputs.push(("4000 extra zip entries", stuffed_zip(4000)));
+    inputs.push((
+        "history: 500k tiny edits",
+        repack(&small, |name, data| {
+            if name != "history.bin" {
+                return Some(data);
+            }
+            let mut h = vec![0, 0, 0, 0, 1, 0xa0, 0xc2, 0x1e]; // 500,000 undo entries
+            h.extend(std::iter::repeat_n(0, 500_000));
+            h.push(0);
+            Some(h)
+        }),
+    ));
+    inputs.push(("history inflating past its declared size", lying_history()));
+    inputs
+}
+
+/// A document whose `history.bin` (~127 KB) decompresses to one byte more
+/// than its directory record says. Reading it must not grow the buffer past
+/// what was charged on the way to noticing.
+fn lying_history() -> Vec<u8> {
+    let mut d = Document::new(64, 64, &[INK]).unwrap();
+    for i in 0..2000 {
+        stroke(&mut d, (i % 64, 0), (i % 64, 63), (i % 2) as u8);
+    }
+    let bytes = d.to_bytes().unwrap();
+    let declared = entry(&bytes, "history.bin").len() - 1;
+    set_declared_size(&bytes, "history.bin", declared)
+}
+
+/// Rewrite the uncompressed size recorded for `name` in the central
+/// directory (the one minxel trusts), leaving the data alone: a file that
+/// lies about how big an entry is.
+fn set_declared_size(bytes: &[u8], name: &str, size: usize) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let n = out.len();
+    let directory = u32::from_le_bytes(out[n - 6..n - 2].try_into().unwrap()) as usize;
+    let mut pos = directory;
+    loop {
+        let name_len = u16::from_le_bytes([out[pos + 28], out[pos + 29]]) as usize;
+        let extra = u16::from_le_bytes([out[pos + 30], out[pos + 31]]) as usize;
+        let comment = u16::from_le_bytes([out[pos + 32], out[pos + 33]]) as usize;
+        if &out[pos + 46..pos + 46 + name_len] == name.as_bytes() {
+            out[pos + 24..pos + 28].copy_from_slice(&(size as u32).to_le_bytes());
+            return out;
+        }
+        pos += 46 + name_len + extra + comment;
+    }
+}
+
+#[test]
+fn an_entry_lying_about_its_size_is_refused() {
+    assert!(load_error_of(Document::from_bytes(&lying_history())).contains("size doesn't match"));
+}
+
+#[test]
+fn nothing_ever_exceeds_the_budget() {
+    // The budget's whole contract: whatever the file and whatever the
+    // budget, peak memory stays within it, give or take the fixed overhead.
+    for (what, bytes) in budget_test_inputs() {
+        let over = worst_overshoot(&bytes);
+        eprintln!("{what}: worst overshoot {over} bytes");
+        assert!(over <= FIXED_OVERHEAD, "{what}: over by {over} bytes");
+    }
+}
+
+#[test]
+fn tiny_inputs_never_panic() {
+    // Short inputs that start like zip records once crashed the entry check.
+    for prefix in [&b"PK\x05\x06"[..], b"PK\x01\x02", b"PK\x03\x04", b"PK"] {
+        for len in 0..40 {
+            let mut bytes = prefix.to_vec();
+            bytes.resize(len.max(prefix.len()), 0);
+            bytes.truncate(len);
+            assert!(
+                Document::from_bytes(&bytes).is_err(),
+                "{prefix:?} len {len}"
+            );
+        }
+    }
+}
+
+/// A valid document plus `extra` empty zip entries.
+fn stuffed_zip(extra: usize) -> Vec<u8> {
+    let good = messy_document().to_bytes().unwrap();
+    let mut input = ZipArchive::new(Cursor::new(&good[..])).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        out.start_file(name, SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    for i in 0..extra {
+        out.start_file(format!("junk/{i}"), SimpleFileOptions::default())
+            .unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn the_entry_count_check_cant_be_fooled_by_decoy_records() {
+    let stuffed = stuffed_zip(6000);
+    // (a) A decoy end-of-directory record appended after the real one,
+    // claiming 1 entry (and multi-disk, so the zip library skips it).
+    let mut decoy = stuffed.clone();
+    decoy.extend([0x50, 0x4b, 0x05, 0x06, 1, 0, 1, 0, 1, 0, 1, 0]);
+    decoy.extend([0u8; 10]);
+    // (b) Padding after the real record, pushing it out of a naive search.
+    let mut padded = stuffed.clone();
+    padded.extend(vec![0u8; 65_540]);
+    for bytes in [stuffed, decoy, padded] {
+        // Each is refused (too many entries, a split-archive record, or no
+        // end record at the very end), all cheaply.
+        let (result, peak) = peak_during(|| Document::from_bytes(&bytes));
+        assert!(result.is_err());
+        assert!(peak < MIB, "peak {} KiB", peak / 1024);
+    }
+}
+
+#[test]
+fn long_names_are_refused_before_being_copied() {
+    // A Rename entry claiming a 10 MiB name: refused from its length alone.
+    let good = messy_document().to_bytes().unwrap();
+    let crafted = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0]; // empty palette chain
+        h.extend([1, 3, 0]); // layers undo: 1 entry, Rename at position 0
+        h.extend([0x80, 0x80, 0x80, 0x05]); // varint 10 MiB: the name's length
+        h.extend(std::iter::repeat_n(b'a', 10 * MIB));
+        h.extend([0, 2, 0, 0, 0, 0]); // redo empty; 2 layer chains, both empty
+        Some(h)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes(&crafted));
+    assert!(load_error_of(result).contains("longer than 256 bytes"));
+    // The ~10 MiB history buffer itself, but no second copy of the name.
+    assert!(peak < 12 * MIB, "peak {} MiB", peak / MIB);
+}
+
+#[test]
+fn rejects_more_layers_than_the_limit() {
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let bad = with_manifest(&good, |m| {
+        let layers: Vec<_> = (1..=1001)
+            .map(|id| serde_json::json!({ "id": id, "name": "x", "visible": true }))
+            .collect();
+        m["layers"] = layers.into();
+        m["nextLayerId"] = 2000.into();
+    });
+    assert!(load_error(&bad).contains("more than 1000 layers"));
+}
+
+#[test]
+fn tile_padding_past_the_canvas_is_zeroed() {
+    // 100 wide: the right-hand tile only has 36 real columns.
+    let mut d = Document::new(100, 64, &[INK]).unwrap();
+    let layer = d.layers.remove(0);
+    let full = Some(Box::new([1u8; TILE_AREA])); // padding included
+    let history = History::from_stacks(
+        vec![TileEdit {
+            tiles: vec![(1, full)],
+        }],
+        vec![],
+    );
+    d.layers.push(Layer::restore(
+        layer.id(),
+        "x".into(),
+        true,
+        Raster::new(100, 64),
+        history,
+    ));
+    let mut loaded = round_trip(&d);
+    loaded.active_chain = Chain::Layer(layer.id());
+    loaded.undo().unwrap(); // swap the history tile into the layer
+    let raster = loaded.layers()[0].raster();
+    let tile = raster.tile(1).unwrap();
+    assert_eq!(tile[35], 1); // column 99: on the canvas
+    assert_eq!(tile[36], 0); // column 100: padding, zeroed
+}
+
+#[test]
+fn rejects_pixels_outside_the_palette() {
+    // A history tile using palette index 200, in a 2-color palette.
+    let mut d = Document::new(64, 64, &[INK, RED]).unwrap();
+    let layer = d.layers.remove(0);
+    let bad_tile = Some(Box::new([200u8; TILE_AREA]));
+    let history = History::from_stacks(
+        vec![TileEdit {
+            tiles: vec![(0, bad_tile)],
+        }],
+        vec![],
+    );
+    d.layers.push(Layer::restore(
+        layer.id(),
+        "x".into(),
+        true,
+        Raster::new(64, 64),
+        history,
+    ));
+    let why = load_error(&d.to_bytes().unwrap());
+    assert!(why.contains("missing palette slot"), "{why}");
+}

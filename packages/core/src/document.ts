@@ -252,6 +252,28 @@ export class MinxelDocument {
     return this.#wasm.redo();
   }
 
+  // ----- saving -------------------------------------------------------------
+
+  /**
+   * The whole document as `.minxel` file bytes (a zip: manifest, one indexed
+   * PNG per layer, and every history chain). See docs/file-format.md.
+   * Throws during a stroke: end or cancel the edit first.
+   */
+  save(): Uint8Array<ArrayBuffer> {
+    // A fresh copy out of engine memory (see compositeRgba).
+    return this.#wasm.toBytes() as Uint8Array<ArrayBuffer>;
+  }
+
+  /**
+   * Increases on every change worth saving: finished strokes, undo/redo,
+   * palette and layer changes, the active layer. An autosaver remembers the
+   * value it last saved and saves again when it differs. Reading it consumes
+   * nothing, unlike `takeDirtyTiles`.
+   */
+  get revision(): number {
+    return this.#wasm.revision();
+  }
+
   // ----- change tracking (for renderers) ------------------------------------
   // A renderer keeps a GPU copy of the document and needs to know what to
   // update. Versions say "the palette / the layer list changed"; dirty tiles

@@ -107,6 +107,11 @@ impl Palette {
         (index as usize) < self.slots.len()
     }
 
+    /// All slots, index 0 (the reserved placeholder) first.
+    pub(crate) fn slots(&self) -> &[Slot] {
+        &self.slots
+    }
+
     /// Append a new slot and return its index, or `None` if the palette is full.
     /// Not recorded in history by itself. See `Document::add_color`.
     pub(crate) fn push(&mut self, slot: Slot) -> Option<u8> {

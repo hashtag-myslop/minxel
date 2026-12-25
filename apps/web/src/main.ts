@@ -16,8 +16,19 @@
  * Pointer input is deliberately simple. A proper input package (@minxel/input)
  * comes later, and this logic will move there.
  */
-import { loadCore, type MinxelDocument } from "@minxel/core";
-import { type Point, Renderer, type ViewState } from "@minxel/render";
+import { loadCore, type MinxelCore, type MinxelDocument } from "@minxel/core";
+import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
+import {
+  clearSession,
+  loadSession,
+  requestPersistence,
+  type Session,
+  saveSession,
+  setAsideSession,
+} from "./session-store";
+
+/** Autosave this long after the document stops changing. */
+const AUTOSAVE_DELAY_MS = 1000;
 
 /** A touch gesture counts as a tap if it ends within this time... */
 const TAP_MAX_MS = 350;
@@ -42,15 +53,38 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 
 async function main() {
   const core = await loadCore();
-  const doc = core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+  requestPersistence();
+  const { doc, restored, problem, autosaveOff } = await openSession(core);
   const canvas = $<HTMLCanvasElement>("canvas");
   const renderer = new Renderer(canvas, doc);
-  renderer.fitToView(true);
+  // A damaged record could hold NaN or missing view fields. Only use a view
+  // whose every number is real, or fitting it would inherit the damage (e.g.
+  // fit keeps the current rotation's quarter turn).
+  const view = restored?.view;
+  const usable =
+    view != null && // `!=` (not `!==`) also catches a stored null
+    [view.scale, view.rotation, view.x, view.y].every(Number.isFinite) &&
+    view.scale >= MIN_SCALE &&
+    view.scale <= MAX_SCALE;
+  if (usable) {
+    renderer.viewport.setState(view);
+    // The window may have changed size or orientation since the save. If
+    // the document's center would now be off-screen, fit it instead.
+    const c = renderer.viewport.toScreen({ x: doc.width / 2, y: doc.height / 2 });
+    if (c.x < 0 || c.y < 0 || c.x > canvas.clientWidth || c.y > canvas.clientHeight) {
+      renderer.fitToView(true);
+    }
+  } else {
+    renderer.fitToView(true);
+  }
+  // Startup and autosave problems go in #notice, which (unlike #error)
+  // isn't cleared by the next successful action.
+  if (problem) $("notice").textContent = problem;
 
   const picker = $<HTMLInputElement>("picker");
 
   // The only harness-side document state: which color the pencil uses (0 = eraser).
-  let color = 8; // black, the last START_PALETTE entry
+  let color = restored?.color ?? 8; // default: black, the last START_PALETTE entry
 
   // ----- panel actions ------------------------------------------------------
 
@@ -69,6 +103,19 @@ async function main() {
 
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
+  $("new-doc").onclick = async () => {
+    if (!confirm("Start a new document? The current one will be discarded.")) return;
+    discarding = true; // no autosave may resurrect it on the way out
+    try {
+      await clearSession();
+      location.reload();
+    } catch (error) {
+      // Still on the old document: back to however autosave was before
+      // (which stays off if the saved session couldn't be read).
+      discarding = autosaveOff;
+      $("notice").textContent = `couldn't start a new document: ${message(error)}`;
+    }
+  };
   $("toggle-panel").onclick = (e) => {
     const hidden = $("panel").classList.toggle("hidden");
     (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";
@@ -344,6 +391,13 @@ async function main() {
   let shownViewVersion = -1;
   function tick() {
     renderer.frame();
+    // Autosave: restart the countdown whenever the document changes, so the
+    // save happens once things have been quiet for a moment.
+    if (doc.revision !== seenRevision) {
+      seenRevision = doc.revision;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveNow, AUTOSAVE_DELAY_MS);
+    }
     const v = renderer.viewport;
     if (v.version !== shownViewVersion) {
       shownViewVersion = v.version;
@@ -417,9 +471,118 @@ async function main() {
     );
   }
 
-  picker.value = hex(START_PALETTE[START_PALETTE.length - 1] ?? 0);
+  // ----- autosave -------------------------------------------------------------
+  // Saves (a) about a second after the document stops changing (see tick),
+  // and (b) immediately when the page is hidden: switching apps or tabs,
+  // locking the screen. (b) is the one that matters on iOS, which may discard
+  // a hidden tab at any moment without further warning.
+
+  let seenRevision = doc.revision;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  // Never write while discarding the document, or if the saved session
+  // couldn't even be read (it might still be there; overwriting it with this
+  // blank document could destroy it).
+  let discarding = autosaveOff;
+  // The last saved bytes and the revision they captured. Hiding the page
+  // saves the view and color even when the document hasn't changed, and can
+  // reuse these instead of re-encoding the whole document.
+  // (This keeps one compressed copy of the document in memory for the life
+  // of the page: fine for the harness, worth revisiting for long sessions.)
+  let lastSaved: { revision: number; bytes: Uint8Array } | undefined;
+
+  function saveNow() {
+    clearTimeout(saveTimer);
+    if (discarding || doc.isEditing) return; // a stroke's end triggers a save anyway
+    let bytes: Uint8Array;
+    try {
+      bytes = lastSaved?.revision === doc.revision ? lastSaved.bytes : doc.save();
+      lastSaved = { revision: doc.revision, bytes };
+    } catch (error) {
+      $("notice").textContent = `autosave failed: ${message(error)}`;
+      return;
+    }
+    const session: Session = {
+      bytes,
+      view: renderer.viewport.state,
+      color,
+      savedAt: Date.now(),
+    };
+    saveSession(session).then(
+      () => {
+        const kb = Math.round(bytes.length / 1024);
+        $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
+      },
+      (error: unknown) => {
+        $("notice").textContent = `autosave failed: ${message(error)}`;
+      },
+    );
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") return;
+    // Mid-stroke? Keep what's drawn so far: finish the stroke, then save.
+    if (stroke) {
+      stroke = null;
+      act(() => doc.endEdit());
+    }
+    saveNow();
+  });
+  // Backup for browsers that unload without a visibility change.
+  window.addEventListener("pagehide", saveNow);
+
+  picker.value = hex(doc.palette().find((c) => c.index === color)?.color ?? 0);
   renderPanels();
   tick();
+}
+
+/**
+ * Open the autosaved document, or create a new one if there's none. A saved
+ * session that can't be opened is set aside (never deleted) and reported.
+ */
+async function openSession(core: MinxelCore): Promise<{
+  doc: MinxelDocument;
+  restored?: Session;
+  problem?: string;
+  /** True if autosave must stay off: the saved session couldn't be read. */
+  autosaveOff: boolean;
+}> {
+  const fresh = () => core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+  let saved: Session | undefined;
+  try {
+    saved = await loadSession();
+  } catch (error) {
+    // The storage itself failed. A saved session may well still be there, so
+    // start blank but don't autosave over it.
+    return {
+      doc: fresh(),
+      problem: `couldn't read the autosave (${message(error)}); autosave is off for this visit`,
+      autosaveOff: true,
+    };
+  }
+  if (!saved) return { doc: fresh(), autosaveOff: false };
+  try {
+    return { doc: core.openDocument(saved.bytes), restored: saved, autosaveOff: false };
+  } catch (error) {
+    // The engine refused the file. Keep it under another key, then start fresh.
+    try {
+      const key = await setAsideSession(saved);
+      return {
+        doc: fresh(),
+        problem: `couldn't restore autosave (${message(error)}); kept it as "${key}"`,
+        autosaveOff: false,
+      };
+    } catch (setAsideError) {
+      return {
+        doc: fresh(),
+        problem: `couldn't restore or set aside the autosave (${message(setAsideError)}); autosave is off`,
+        autosaveOff: true,
+      };
+    }
+  }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Move the active layer one step up (+1) or down (-1) the stack. */

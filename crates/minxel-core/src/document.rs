@@ -43,6 +43,15 @@ use crate::raster::TILE_SIZE;
 /// renderer, could allow raising it later.
 pub const MAX_DIMENSION: u32 = 8192;
 
+/// Most layers a document may have. Far beyond what drawing needs, but a
+/// firm limit keeps loading checks fast and bounded: a file can't describe a
+/// layer history that's quadratically slow to validate.
+pub const MAX_LAYERS: usize = 1000;
+
+/// Longest layer name, in bytes of UTF-8 (256: plenty for a name, and a
+/// firm bound on how large a saved file's manifest can get).
+pub const MAX_NAME_BYTES: usize = 256;
+
 /// Which history chain undo and redo currently act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chain {
@@ -56,7 +65,7 @@ pub enum Chain {
 /// A layers-chain history entry. Positions are indices into the layer list,
 /// with 0 at the bottom.
 #[derive(Debug)]
-enum LayerOp {
+pub(crate) enum LayerOp {
     /// Insert this layer at `index`. Applying it turns it into `Remove`.
     Insert { index: usize, layer: Box<Layer> },
     /// Remove the layer at `index`. Applying it turns it into `Insert`, which
@@ -101,29 +110,69 @@ impl Revert<Vec<Layer>> for LayerOp {
 }
 
 #[derive(Debug)]
+// Fields are `pub(crate)` so the `format` module can save and rebuild
+// documents. Everything outside the crate goes through the methods below.
 pub struct Document {
-    width: u32,
-    height: u32,
-    palette: Palette,
-    palette_history: History<SlotChange>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) palette: Palette,
+    pub(crate) palette_history: History<SlotChange>,
     /// Bottom layer first.
-    layers: Vec<Layer>,
-    layers_history: History<LayerOp>,
-    active_layer: LayerId,
-    active_chain: Chain,
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) layers_history: History<LayerOp>,
+    pub(crate) active_layer: LayerId,
+    pub(crate) active_chain: Chain,
     /// While an edit is open: the chain that was active before it began, so
     /// cancelling the edit can put it back (see `cancel_edit`).
-    chain_before_edit: Option<Chain>,
+    pub(crate) chain_before_edit: Option<Chain>,
     /// Next id to hand out. Ids are never reused within a document.
-    next_layer_id: u32,
+    pub(crate) next_layer_id: u32,
+    /// Bumped on every change worth saving. See "Change tracking".
+    pub(crate) revision: u32,
     /// Bumped whenever any palette slot changes (its color, or whether it's
     /// listed). See "Change tracking".
-    palette_version: u32,
+    pub(crate) palette_version: u32,
     /// Bumped whenever the layer list or a layer's properties change.
-    layers_version: u32,
+    pub(crate) layers_version: u32,
+}
+
+/// Everything a saved document consists of: what the `format` module reads
+/// from a file and hands to `Document::from_parts`. Change-tracking counters
+/// aren't part of it; a rebuilt document starts them fresh.
+pub(crate) struct Parts {
+    pub width: u32,
+    pub height: u32,
+    pub palette: Palette,
+    pub palette_history: History<SlotChange>,
+    pub layers: Vec<Layer>,
+    pub layers_history: History<LayerOp>,
+    pub active_layer: LayerId,
+    pub active_chain: Chain,
+    pub next_layer_id: u32,
 }
 
 impl Document {
+    /// Rebuild a document from validated parts. This is how the format
+    /// module builds documents, so it never touches the change-tracking
+    /// counters or edit state: those always start fresh here.
+    pub(crate) fn from_parts(p: Parts) -> Self {
+        Self {
+            width: p.width,
+            height: p.height,
+            palette: p.palette,
+            palette_history: p.palette_history,
+            layers: p.layers,
+            layers_history: p.layers_history,
+            active_layer: p.active_layer,
+            active_chain: p.active_chain,
+            chain_before_edit: None,
+            next_layer_id: p.next_layer_id,
+            palette_version: 0,
+            layers_version: 0,
+            revision: 0,
+        }
+    }
+
     /// A new document with one empty layer and the given starting colors.
     /// The starting colors aren't recorded in history, since there's nothing
     /// before them to undo back to.
@@ -160,6 +209,7 @@ impl Document {
             next_layer_id: 2,
             palette_version: 0,
             layers_version: 0,
+            revision: 0,
         })
     }
 
@@ -242,7 +292,11 @@ impl Document {
                 // mutably, so we can't also read `self` inside the brackets.
                 let index = self.index_of(id)?;
                 let layer = &mut self.layers[index];
-                if undo { layer.undo() } else { layer.redo() }
+                let changed = if undo { layer.undo() } else { layer.redo() };
+                if changed {
+                    self.touched();
+                }
+                changed
             }
             Chain::Palette => {
                 let (h, p) = (&mut self.palette_history, &mut self.palette);
@@ -272,8 +326,11 @@ impl Document {
     pub fn select_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         self.index_of(id)?;
-        self.active_layer = id;
-        self.active_chain = Chain::Layer(id);
+        if self.active_layer != id {
+            self.active_layer = id;
+            self.touched(); // the active layer is saved with the document
+        }
+        self.set_chain(Chain::Layer(id));
         Ok(())
     }
 
@@ -320,7 +377,9 @@ impl Document {
     pub fn end_edit(&mut self) -> Result<bool, Error> {
         let changed = self.active_mut().end_edit()?;
         let before = self.chain_before_edit.take();
-        if let (false, Some(chain)) = (changed, before) {
+        if changed {
+            self.touched();
+        } else if let Some(chain) = before {
             self.active_chain = chain;
         }
         Ok(changed)
@@ -387,7 +446,17 @@ impl Document {
                 .perform(SlotChange { index, slot }, &mut self.palette);
             self.palette_changed();
         }
-        self.active_chain = Chain::Palette;
+        self.set_chain(Chain::Palette);
+    }
+
+    /// Make `chain` active. Counts as a saveable change only if it differs:
+    /// the active chain is saved with the document, but re-selecting the
+    /// current one changes nothing.
+    fn set_chain(&mut self, chain: Chain) {
+        if self.active_chain != chain {
+            self.active_chain = chain;
+            self.touched();
+        }
     }
 
     fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
@@ -402,8 +471,17 @@ impl Document {
     /// Add an empty layer just above the active one and make it active.
     pub fn add_layer(&mut self) -> Result<LayerId, Error> {
         self.ensure_idle()?;
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
         let id = LayerId(self.next_layer_id);
-        self.next_layer_id += 1;
+        // `checked_add` returns None instead of wrapping around past u32::MAX,
+        // which would hand out ids that are already taken. (Unreachable by
+        // adding layers, but a file could start near the limit.)
+        self.next_layer_id = self
+            .next_layer_id
+            .checked_add(1)
+            .ok_or(Error::LayerIdsExhausted)?;
         let layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
         let index = self.active_index() + 1;
         self.perform_layer_op(LayerOp::Insert {
@@ -437,18 +515,21 @@ impl Document {
         if from != to {
             self.perform_layer_op(LayerOp::Move { from, to });
         } else {
-            self.active_chain = Chain::Layers;
+            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
 
     pub fn rename_layer(&mut self, id: LayerId, name: String) -> Result<(), Error> {
         self.ensure_idle()?;
+        if name.len() > MAX_NAME_BYTES {
+            return Err(Error::NameTooLong);
+        }
         let index = self.index_of(id)?;
         if self.layers[index].name() != name {
             self.perform_layer_op(LayerOp::Rename { index, name });
         } else {
-            self.active_chain = Chain::Layers;
+            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
@@ -494,6 +575,19 @@ impl Document {
         self.layers_version
     }
 
+    /// Bumped on every change worth saving: pixels (finished edits, undo,
+    /// redo), palette, layers, and the active layer/chain, all of which a
+    /// saved file records. An autosaver remembers the revision it last saved
+    /// and saves again when it differs. Unlike `take_dirty_tiles`, reading it
+    /// consumes nothing, so any number of consumers can watch it.
+    pub fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    fn touched(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// `(layer, tile index)` for every tile whose pixels changed since the
     /// last call, across all current layers.
     ///
@@ -511,10 +605,12 @@ impl Document {
 
     fn palette_changed(&mut self) {
         self.palette_version = self.palette_version.wrapping_add(1);
+        self.touched();
     }
 
     fn layers_changed(&mut self) {
         self.layers_version = self.layers_version.wrapping_add(1);
+        self.touched();
     }
 
     // ----- output ----------------------------------------------------------
@@ -908,6 +1004,69 @@ mod tests {
         assert_eq!(d.layers_version(), l);
         d.set_layer_visible(id, false).unwrap();
         assert_ne!(d.layers_version(), l);
+    }
+
+    #[test]
+    fn revision_moves_on_saveable_changes_only() {
+        let mut d = doc();
+        let r0 = d.revision();
+        d.begin_edit().unwrap();
+        d.set_pixel(0, 0, 1).unwrap();
+        assert_eq!(d.revision(), r0); // mid-stroke: nothing to save yet
+        d.end_edit().unwrap();
+        let r1 = d.revision();
+        assert_ne!(r1, r0);
+
+        d.begin_edit().unwrap();
+        d.set_pixel(0, 0, 1).unwrap(); // same color: a no-op stroke
+        d.end_edit().unwrap();
+        assert_eq!(d.revision(), r1);
+
+        d.undo().unwrap();
+        assert_ne!(d.revision(), r1);
+        let r2 = d.revision();
+        d.set_color(2, INK).unwrap();
+        assert_ne!(d.revision(), r2);
+    }
+
+    #[test]
+    fn reselecting_the_active_layer_is_not_a_change() {
+        let mut d = doc();
+        let id = d.active_layer();
+        let r = d.revision();
+        d.select_layer(id).unwrap(); // already active, chain already its own
+        assert_eq!(d.revision(), r);
+        d.rename_layer(id, "Layer 1".into()).unwrap(); // same name: only the chain moves
+        assert_ne!(d.revision(), r);
+        let r = d.revision();
+        d.rename_layer(id, "Layer 1".into()).unwrap(); // and now not even that
+        assert_eq!(d.revision(), r);
+    }
+
+    #[test]
+    fn layer_names_are_length_limited() {
+        let mut d = doc();
+        let id = d.active_layer();
+        assert!(d.rename_layer(id, "é".repeat(128)).is_ok()); // 256 bytes
+        assert_eq!(d.rename_layer(id, "x".repeat(257)), Err(Error::NameTooLong));
+    }
+
+    #[test]
+    fn layer_count_is_capped() {
+        let mut d = Document::new(8, 8, &[INK]).unwrap();
+        for _ in 1..MAX_LAYERS {
+            d.add_layer().unwrap();
+        }
+        assert_eq!(d.add_layer(), Err(Error::TooManyLayers));
+        assert_eq!(d.layers().len(), MAX_LAYERS);
+    }
+
+    #[test]
+    fn layer_ids_never_wrap_around() {
+        let mut d = doc();
+        d.next_layer_id = u32::MAX;
+        assert_eq!(d.add_layer(), Err(Error::LayerIdsExhausted));
+        assert_eq!(d.layers().len(), 1); // nothing changed
     }
 
     #[test]

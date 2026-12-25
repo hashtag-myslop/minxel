@@ -93,6 +93,7 @@
   <canvas id="canvas"></canvas>
 
   <div id="toolbar" class="float">
+    <button id="new-doc" title="Discard this document and start a new one">new</button>
     <button id="undo">undo</button>
     <button id="redo">redo</button>
     <span>chain: <span id="chain">–</span></span>
@@ -123,7 +124,7 @@
     </section>
   </div>
 
-  <div id="status" class="float"><span id="view"></span> <span id="error" class="error"></span></div>
+  <div id="status" class="float"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

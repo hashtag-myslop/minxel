@@ -121,6 +121,40 @@ impl WasmDocument {
         Ok(Self { inner })
     }
 
+    /// Open a document from `.minxel` bytes (a `Uint8Array`). Throws with a
+    /// readable reason if the file is damaged, not a minxel file, or from a
+    /// newer version.
+    ///
+    /// `max_bytes` limits how much memory opening may use (default 1 GiB).
+    /// Past it, the file is refused with an error instead of exhausting
+    /// memory, which in WebAssembly would crash the engine.
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8], max_bytes: Option<f64>) -> Result<WasmDocument, JsError> {
+        let inner = match max_bytes {
+            // Limits beyond what this platform can address (4 GiB on wasm32)
+            // just mean "no extra limit": clamp rather than reject them.
+            Some(limit) if limit >= usize::MAX as f64 => {
+                Document::from_bytes_with_budget(bytes, usize::MAX)
+            }
+            Some(limit) => Document::from_bytes_with_budget(bytes, int(limit, "memory limit")?),
+            None => Document::from_bytes(bytes),
+        }
+        .map_err(js)?;
+        Ok(Self { inner })
+    }
+
+    /// Save the whole document, history included, as `.minxel` bytes.
+    /// Throws during a stroke (end or cancel it first).
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Result<Vec<u8>, JsError> {
+        self.inner.to_bytes().map_err(js)
+    }
+
+    /// Bumped on every change worth saving. See `Document::revision`.
+    pub fn revision(&self) -> u32 {
+        self.inner.revision()
+    }
+
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> u32 {
         self.inner.width()
