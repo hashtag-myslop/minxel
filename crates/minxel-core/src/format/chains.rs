@@ -248,12 +248,8 @@ fn push_charged<T>(list: &mut Vec<T>, item: T, budget: &mut Budget) -> Result<()
 /// the (charged) input, so the copy is bounded; charging it keeps the budget
 /// honest once the input buffer is released.
 fn read_name(r: &mut Reader, budget: &mut Budget) -> Result<String, Error> {
-    let name = r.str()?;
-    if name.len() > MAX_NAME_BYTES {
-        return Err(Error::InvalidFile(format!(
-            "history: a layer name is longer than {MAX_NAME_BYTES} bytes"
-        )));
-    }
+    // The length limit is checked before the name is copied out.
+    let name = r.str(MAX_NAME_BYTES)?;
     budget.charge(name.len(), "history")?;
     Ok(name)
 }

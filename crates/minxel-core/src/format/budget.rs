@@ -13,15 +13,18 @@
 //! load's *peak* memory. Going over is an ordinary `InvalidFile` error ("too
 //! large to open safely"), never a crash.
 //!
-//! Also charged: the parsed manifest (at 8× its text, generously; the
-//! manifest is capped at ~1.6 MiB, the most the engine can ever write), and
+//! Also charged: the parsed manifest (at twice its text plus a fixed amount;
+//! the manifest is capped at ~1.6 MiB, the most the engine can ever write, and
+//! is parsed without buffering, with its lists cut off at their limits), and
 //! growing lists in full while they're copied to a bigger block. The zip
-//! library's index of entries isn't charged, but the entry count is capped
-//! (2,006) before it's built.
+//! library's index of entries isn't charged; instead the number of entries
+//! is capped (4096, counted straight from the file's bytes) before it's built.
+//! Names in history are length-checked before they're copied.
 //!
-//! What remains uncounted: small fixed overheads and allocator rounding.
-//! Tests measure real peak memory with a counting allocator to keep this
-//! honest. Note the budget limits memory, not time: a document with many
+//! What remains uncounted: a few KB of fixed overhead (small structs, the zip
+//! index of a valid file) and allocator rounding. Tests measure real peak
+//! memory with a counting allocator under budgets from 1 to 64 MiB to keep
+//! this honest. Note the budget limits memory, not time: a document with many
 //! large layers still takes a while to decode.
 
 use crate::error::Error;

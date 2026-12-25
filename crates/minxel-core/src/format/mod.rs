@@ -63,16 +63,21 @@ pub const MIME_TYPE: &str = "application/x-minxel";
 const MAX_MANIFEST_BYTES: usize =
     MAX_LAYERS * (6 * MAX_NAME_BYTES + 128) + MAX_SLOTS * 64 + 64 * 1024;
 
-/// Parsed JSON can take several times the memory of its text (each layer
-/// becomes a struct, lists grow by doubling), so parsing is charged at this
-/// multiple of the manifest's size, generously.
-const MANIFEST_PARSE_FACTOR: usize = 8;
+/// What parsing the manifest is charged: twice its text (strings are copied
+/// out of the text, and the JSON parser may use a scratch buffer as long as
+/// the longest string) plus a fixed amount for the structs. That bound holds
+/// because the manifest types are parsed without buffering (no internally
+/// tagged enums; unknown fields are skipped, not stored) and the layer and
+/// palette lists stop growing at their limits (see `bounded_list`).
+fn manifest_parse_cost(manifest_len: usize) -> usize {
+    2 * manifest_len + 128 * 1024
+}
 
-/// Most zip entries accepted: one per possible layer plus our three fixed
-/// entries, doubled as slack for archive tools that add folder entries
-/// (e.g. `layers/`) when re-zipping. Checked before the zip index is built,
-/// since that index costs memory in proportion to the entry count.
-const MAX_ZIP_ENTRIES: usize = 2 * (MAX_LAYERS + 3);
+/// Most zip entries accepted: 4096, room for 1000 layers plus the folder and
+/// metadata entries archive tools may add when re-zipping (e.g. macOS adds a
+/// `._` file per entry). Checked before the zip index is built, since that
+/// index costs memory (~200 bytes) per entry.
+const MAX_ZIP_ENTRIES: usize = 4096;
 
 // ----- manifest ---------------------------------------------------------------
 // `#[derive(Serialize, Deserialize)]` makes serde generate the JSON conversion.
@@ -88,8 +93,10 @@ struct Manifest {
     width: u32,
     height: u32,
     /// Palette slots 1, 2, 3… in order. Index 0 (transparent) is implied.
+    #[serde(deserialize_with = "palette_list")]
     palette: Vec<ManifestSlot>,
     /// Bottom layer first.
+    #[serde(deserialize_with = "layer_list")]
     layers: Vec<ManifestLayer>,
     active_layer: u32,
     active_chain: ManifestChain,
@@ -111,12 +118,92 @@ struct ManifestLayer {
 }
 
 /// `{"kind": "layer", "layer": 3}`, `{"kind": "palette"}` or `{"kind": "layers"}`.
+///
+/// A plain struct rather than serde's "internally tagged" enum: to find the
+/// tag, serde would buffer the *whole* object first, unknown fields included,
+/// letting a crafted manifest balloon in memory. A struct skips unknown
+/// fields as it reads. `to_chain` / `from_chain` convert by hand.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum ManifestChain {
-    Layer { layer: u32 },
-    Palette,
-    Layers,
+struct ManifestChain {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer: Option<u32>,
+}
+
+impl ManifestChain {
+    fn from_chain(chain: Chain) -> Self {
+        let (kind, layer) = match chain {
+            Chain::Layer(id) => ("layer", Some(id.0)),
+            Chain::Palette => ("palette", None),
+            Chain::Layers => ("layers", None),
+        };
+        Self {
+            kind: kind.into(),
+            layer,
+        }
+    }
+
+    /// The chain, if well formed and (for a layer chain) naming a live layer.
+    fn to_chain(&self, live: &[u32]) -> Result<Chain, Error> {
+        match (self.kind.as_str(), self.layer) {
+            ("layer", Some(id)) if live.contains(&id) => Ok(Chain::Layer(LayerId(id))),
+            ("layer", _) => Err(invalid(
+                "manifest: active history chain's layer doesn't exist",
+            )),
+            ("palette", _) => Ok(Chain::Palette),
+            ("layers", _) => Ok(Chain::Layers),
+            (other, _) => Err(invalid(format!(
+                "manifest: unknown history chain kind {other:?}"
+            ))),
+        }
+    }
+}
+
+/// Deserialize a JSON list, refusing it as soon as it passes `max` entries,
+/// so a crafted manifest can't build an enormous list before the size check.
+/// (A serde "visitor" receives the list's items one at a time.)
+fn bounded_list<'de, D, T>(d: D, max: usize, what: &'static str) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Bounded<T> {
+        max: usize,
+        what: &'static str,
+        item: std::marker::PhantomData<T>,
+    }
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Bounded<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "a list of at most {} {}", self.max, self.what)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                if items.len() == self.max {
+                    return Err(serde::de::Error::custom(format!(
+                        "more than {} {}",
+                        self.max, self.what
+                    )));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+    d.deserialize_seq(Bounded {
+        max,
+        what,
+        item: std::marker::PhantomData,
+    })
+}
+
+fn palette_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ManifestSlot>, D::Error> {
+    bounded_list(d, MAX_SLOTS - 1, "palette colors")
+}
+
+fn layer_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ManifestLayer>, D::Error> {
+    bounded_list(d, MAX_LAYERS, "layers")
 }
 
 impl Document {
@@ -173,11 +260,7 @@ fn save(doc: &Document) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
             })
             .collect(),
         active_layer: doc.active_layer.0,
-        active_chain: match doc.active_chain {
-            Chain::Layer(id) => ManifestChain::Layer { layer: id.0 },
-            Chain::Palette => ManifestChain::Palette,
-            Chain::Layers => ManifestChain::Layers,
-        },
+        active_chain: ManifestChain::from_chain(doc.active_chain),
         next_layer_id: doc.next_layer_id,
     };
 
@@ -256,7 +339,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget, MAX_MANIFEST_BYTES)?;
     // Charged for the parsed form, and kept charged: the parsed manifest
     // lives until the document is built.
-    budget.charge(MANIFEST_PARSE_FACTOR * manifest_bytes.len(), "manifest")?;
+    budget.charge(manifest_parse_cost(manifest_bytes.len()), "manifest")?;
     let manifest: Manifest =
         serde_json::from_slice(&manifest_bytes).map_err(|e| invalid(format!("manifest: {e}")))?;
     release(&mut budget, manifest_bytes);
@@ -315,16 +398,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if !live.contains(&manifest.active_layer) {
         return Err(invalid("manifest: active layer doesn't exist"));
     }
-    let active_chain = match manifest.active_chain {
-        ManifestChain::Layer { layer } if live.contains(&layer) => Chain::Layer(LayerId(layer)),
-        ManifestChain::Layer { .. } => {
-            return Err(invalid(
-                "manifest: active history chain's layer doesn't exist",
-            ));
-        }
-        ManifestChain::Palette => Chain::Palette,
-        ManifestChain::Layers => Chain::Layers,
-    };
+    let active_chain = manifest.active_chain.to_chain(&live)?;
 
     // ---- Step 2: history (budgeted), then its structural checks.
     let bounds = chains::Bounds {
@@ -429,35 +503,29 @@ fn read_entry(
     Ok(data)
 }
 
-/// Refuse zips with more entries than a minxel file could need, by reading
-/// the count from the end-of-central-directory record ourselves, *before*
-/// the zip library builds its index (which costs memory per entry).
+/// Refuse zips with more entries than a minxel file could need, before the
+/// zip library builds its index (which costs memory per entry).
 ///
-/// The record sits at the very end of the file, followed only by an optional
-/// comment of up to 65535 bytes, so we search the last ~64 KiB backwards for
-/// its signature, as zip readers do. If it isn't found, the zip library will
-/// produce the proper error. The zip64 format (marked by a count of 0xFFFF)
-/// is only needed for archives far larger than any minxel file, so it's
-/// refused.
+/// Rather than finding the end-of-directory record and trusting its count
+/// (zip files can hold several candidate records, and the library may pick a
+/// different one, or use the zip64 variant), this counts the signature that
+/// starts every central-directory entry, `PK\x01\x02`, across the whole
+/// file. Every entry the library could index starts with one, so the count
+/// is an upper bound however the file is laid out. It can only overcount, by
+/// chance matches inside compressed data, which are vanishingly rare (one in
+/// four billion per byte). The scan is a single fast pass.
 fn check_zip_entry_count(bytes: &[u8]) -> Result<(), Error> {
-    const SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x05, 0x06]; // "PK\x05\x06"
-    const RECORD_LEN: usize = 22;
-    let search_from = bytes.len().saturating_sub(RECORD_LEN + 0xffff);
-    let Some(start) = (search_from..=bytes.len().saturating_sub(RECORD_LEN))
-        .rev()
-        .find(|&i| bytes[i..].starts_with(&SIGNATURE))
-    else {
-        return Ok(()); // not a zip (or damaged): ZipArchive::new will say so
-    };
-    // Bytes 10..12 of the record: total number of entries (little-endian).
-    let count = u16::from_le_bytes([bytes[start + 10], bytes[start + 11]]) as usize;
-    if count == 0xffff {
-        return Err(invalid(
-            "not a .minxel file (zip64 archives aren't supported)",
-        ));
-    }
-    if count > MAX_ZIP_ENTRIES {
-        return Err(invalid(format!("too many entries in the zip ({count})")));
+    const CENTRAL_ENTRY: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+    let mut count = 0;
+    for window in bytes.windows(4) {
+        if window == CENTRAL_ENTRY {
+            count += 1;
+            if count > MAX_ZIP_ENTRIES {
+                return Err(invalid(format!(
+                    "too many entries in the zip (more than {MAX_ZIP_ENTRIES})"
+                )));
+            }
+        }
     }
     Ok(())
 }

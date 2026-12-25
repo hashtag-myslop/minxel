@@ -62,7 +62,7 @@ async function main() {
   // fit keeps the current rotation's quarter turn).
   const view = restored?.view;
   const usable =
-    view !== undefined &&
+    view != null && // `!=` (not `!==`) also catches a stored null
     [view.scale, view.rotation, view.x, view.y].every(Number.isFinite) &&
     view.scale >= MIN_SCALE &&
     view.scale <= MAX_SCALE;

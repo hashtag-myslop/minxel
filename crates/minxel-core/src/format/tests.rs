@@ -520,6 +520,119 @@ fn zips_with_thousands_of_entries_are_refused_before_indexing() {
     assert!(peak < MIB, "peak {} KiB", peak / 1024);
 }
 
+/// The budget's documented exclusion: small fixed overheads that no file
+/// controls (the zip library's handful of index entries, small structs).
+/// Measured at about 8 KB; allowed generously here.
+const FIXED_OVERHEAD: usize = 64 * 1024;
+
+/// Load `bytes` under a range of budgets; whatever the outcome, peak memory
+/// must stay within the budget, give or take the fixed overhead. That's the
+/// budget's whole contract.
+fn assert_never_over_budget(bytes: &[u8]) {
+    for mib in [1, 2, 4, 8, 16, 32, 64] {
+        let budget = mib * MIB;
+        let (_, peak) = peak_during(|| Document::from_bytes_with_budget(bytes, budget));
+        assert!(
+            peak <= budget + FIXED_OVERHEAD,
+            "budget {mib} MiB: over by {} bytes",
+            peak.saturating_sub(budget)
+        );
+    }
+}
+
+#[test]
+fn crafted_manifests_never_exceed_the_budget() {
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    // A huge unknown field inside activeChain: serde's tagged enums would
+    // buffer it whole. A plain struct skips it.
+    assert_never_over_budget(&with_manifest(&good, |m| {
+        m["activeChain"]["x"] = serde_json::Value::Array(vec![0.into(); 500_000]);
+    }));
+    // Palette entries as compact arrays, far past the 255-color limit.
+    assert_never_over_budget(&with_manifest(&good, |m| {
+        m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 140_000]);
+    }));
+    // The same for layers.
+    assert_never_over_budget(&with_manifest(&good, |m| {
+        m["layers"] = serde_json::Value::Array(vec![serde_json::json!([1, "", true]); 120_000]);
+    }));
+}
+
+#[test]
+fn tiny_inputs_never_panic() {
+    // Short inputs that start like zip records once crashed the entry check.
+    for prefix in [&b"PK\x05\x06"[..], b"PK\x01\x02", b"PK\x03\x04", b"PK"] {
+        for len in 0..40 {
+            let mut bytes = prefix.to_vec();
+            bytes.resize(len.max(prefix.len()), 0);
+            bytes.truncate(len);
+            assert!(
+                Document::from_bytes(&bytes).is_err(),
+                "{prefix:?} len {len}"
+            );
+        }
+    }
+}
+
+/// A valid document plus `extra` empty zip entries.
+fn stuffed_zip(extra: usize) -> Vec<u8> {
+    let good = messy_document().to_bytes().unwrap();
+    let mut input = ZipArchive::new(Cursor::new(&good[..])).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        out.start_file(name, SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    for i in 0..extra {
+        out.start_file(format!("junk/{i}"), SimpleFileOptions::default())
+            .unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn the_entry_count_check_cant_be_fooled_by_decoy_records() {
+    let stuffed = stuffed_zip(6000);
+    // (a) A decoy end-of-directory record appended after the real one,
+    // claiming 1 entry (and multi-disk, so the zip library skips it).
+    let mut decoy = stuffed.clone();
+    decoy.extend([0x50, 0x4b, 0x05, 0x06, 1, 0, 1, 0, 1, 0, 1, 0]);
+    decoy.extend([0u8; 10]);
+    // (b) Padding after the real record, pushing it out of a naive search.
+    let mut padded = stuffed.clone();
+    padded.extend(vec![0u8; 65_540]);
+    for bytes in [stuffed, decoy, padded] {
+        let (result, peak) = peak_during(|| Document::from_bytes(&bytes));
+        assert!(load_error_of(result).contains("too many entries"));
+        assert!(peak < MIB, "peak {} KiB", peak / 1024);
+    }
+}
+
+#[test]
+fn long_names_are_refused_before_being_copied() {
+    // A Rename entry claiming a 10 MiB name: refused from its length alone.
+    let good = messy_document().to_bytes().unwrap();
+    let crafted = repack(&good, |name, data| {
+        if name != "history.bin" {
+            return Some(data);
+        }
+        let mut h = vec![0, 0]; // empty palette chain
+        h.extend([1, 3, 0]); // layers undo: 1 entry, Rename at position 0
+        h.extend([0x80, 0x80, 0x80, 0x05]); // varint 10 MiB: the name's length
+        h.extend(std::iter::repeat_n(b'a', 10 * MIB));
+        h.extend([0, 2, 0, 0, 0, 0]); // redo empty; 2 layer chains, both empty
+        Some(h)
+    });
+    let (result, peak) = peak_during(|| Document::from_bytes(&crafted));
+    assert!(load_error_of(result).contains("longer than 256 bytes"));
+    // The ~10 MiB history buffer itself, but no second copy of the name.
+    assert!(peak < 12 * MIB, "peak {} MiB", peak / MIB);
+}
+
 #[test]
 fn rejects_more_layers_than_the_limit() {
     let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();

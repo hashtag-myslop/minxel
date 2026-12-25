@@ -287,19 +287,21 @@ history.bin           // every history chain, binary; deleted layers live inside
   ones. Fuzz-style tests flip bytes and truncate files to check this.
 - **Memory budget on load:** in WebAssembly, running out of memory aborts
   the engine instead of returning an error, and a few KB of crafted zip can
-  describe gigabytes. Loading refuses zips with more entries than a minxel
-  file could need, before indexing them, and checks the manifest (capped at
-  ~1.6 MiB, the most the engine can write) before decoding anything.
-  File-controlled allocations are charged at their real size before they're
-  made (painted tiles, lists as they grow, including the copy, zip entries,
-  decoded pixels, the parsed manifest), and temporary buffers are released
-  once freed, so the budget bounds the load's _peak_ memory, short of small
-  fixed overheads. The default is 1 GiB; hosts pick their own via
-  `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a phone
-  may want less. Over budget is a clean "too large to open safely" error.
-  Tests measure real peak allocation with a counting allocator. Documents are
-  limited to 1000 layers and 256-byte layer names, which bounds manifest size
-  and keeps history validation fast. (Three review rounds, 2026-12-24.)
+  describe gigabytes. Before decoding anything, loading refuses zips with
+  more than 4096 entries (counted from the central-directory signatures in
+  the file's bytes, so no decoy record can hide them) and manifests over
+  ~1.6 MiB (the most the engine can write), and checks the manifest's
+  contents. File-controlled allocations are charged at their real size before
+  they're made (painted tiles, lists as they grow including the copy, zip
+  entries, decoded pixels, the parsed manifest), and temporary buffers are
+  released once freed, so the budget bounds the load's _peak_ memory, give or
+  take a few KB of fixed overhead. The default is 1 GiB; hosts pick their own
+  via `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a
+  phone may want less. Over budget is a clean "too large to open safely"
+  error. Tests check, with a counting allocator, that crafted files never
+  exceed budgets from 1 to 64 MiB. Documents are limited to 1000 layers and
+  256-byte layer names, which bounds manifest size and keeps history
+  validation fast. (Four review rounds, 2026-12-24.)
 - **Load time isn't budgeted (follow-up).** Every layer's PNG is decoded and
   scanned once, so a document with many large layers is slow to open even
   when mostly empty (reviewers measured ~0.1 s per empty 8192² layer

@@ -205,9 +205,14 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    pub(crate) fn str(&mut self) -> Result<String, Error> {
-        let len = self.len(self.data.len())?;
-        let bytes = self.raw(len)?;
+    /// A string of at most `max` bytes. The length is checked *before*
+    /// anything is copied, so a forged length can't trigger a big allocation.
+    pub(crate) fn str(&mut self, max: usize) -> Result<String, Error> {
+        let len = self.varint()?;
+        if len > max as u64 {
+            return Err(bad(&format!("text longer than {max} bytes")));
+        }
+        let bytes = self.raw(len as usize)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| bad("invalid text"))
     }
 }
@@ -229,7 +234,7 @@ mod tests {
         for v in [0u64, 1, 127, 128, 300, u32::MAX as u64, u64::MAX] {
             assert_eq!(r.varint().unwrap(), v);
         }
-        assert_eq!(r.str().unwrap(), "layer ✏️");
+        assert_eq!(r.str(64).unwrap(), "layer ✏️");
         assert!(r.bool().unwrap());
         r.finish().unwrap();
     }
@@ -263,7 +268,8 @@ mod tests {
         assert!(Reader::new(&[0xff; 11]).varint().is_err()); // too long
         assert!(Reader::new(&[2]).bool().is_err()); // not 0 or 1
         assert!(Reader::new(&[5]).len(4).is_err()); // above the bound
-        assert!(Reader::new(&[3, b'a']).str().is_err()); // string past the end
+        assert!(Reader::new(&[3, b'a']).str(8).is_err()); // string past the end
+        assert!(Reader::new(&[3, b'a', b'b', b'c']).str(2).is_err()); // over the limit
         assert!(Reader::new(&[1]).finish().is_err()); // trailing data
     }
 }

@@ -198,13 +198,12 @@ implementation charges file-controlled allocations at their real size before
 making them (zip entries at their declared size, decoded layer pixels,
 painted tiles, history entries and tiles, deleted layers, the parsed
 manifest), and releases temporary buffers once freed, so a budget (1 GiB by
-default, adjustable by the host) bounds the load's peak memory. Before that,
-it refuses zips with more than 2,006 entries (twice what a 1000-layer file
-needs, leaving room for folder entries added by archive tools) and a
-`manifest.json` larger than the most the engine can write (~1.6 MiB), and it
-checks everything the manifest alone can show (ids, names, layer count,
-active layer) before decoding any pixels. zip64 archives are refused; no
-minxel file needs one.
+default, adjustable by the host) bounds the load's peak memory. Before
+that, it refuses zips with more than 4096 entries (counting central-directory
+signatures across the file, which bounds every entry a zip reader could
+index), and a `manifest.json` larger than the most the engine can write
+(~1.6 MiB). It checks everything the manifest alone can show (ids, names,
+layer count, active layer) before decoding any pixels.
 
 ## Versioning
 
