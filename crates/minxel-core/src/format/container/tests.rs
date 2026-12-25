@@ -363,7 +363,8 @@ fn an_entry_inflating_past_its_size_never_outgrows_its_charge() {
         let zip = ZipReader::open(&bytes, &mut b).unwrap();
         zip.read("h", usize::MAX, &mut b)
     });
-    assert!(result.is_err());
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("size doesn't match"), "{error}");
     assert!(peak < size + 128 * 1024, "peak {} KiB", peak / 1024);
 }
 

@@ -21,9 +21,10 @@
 //! block. Names in history are length-checked before they're copied.
 //!
 //! What remains uncounted: ~48 KB of fixed working state (the DEFLATE
-//! decoder's 32 KB window plus its state) and allocator rounding. A test sweeps budgets in
-//! fine steps over engine-made documents and crafted files, measuring real
-//! peak memory with a counting allocator, to keep this honest. Note the
+//! decoder's 32 KB window plus its state) and allocator rounding. A test
+//! sweeps budgets in fine steps over engine-made documents and crafted
+//! files, measuring real peak memory with a counting allocator, to keep this
+//! honest. Note the
 //! budget limits memory, not time: a document with many large layers still
 //! takes a while to decode.
 

@@ -515,7 +515,8 @@ fn decode_png(
         ));
     }
     let size = reader.output_buffer_size().ok_or("image too large")?;
-    // Fallible, like the container's reads: never a crash on a failed allocation.
+    // Fallible, like the container's reads: an impossible size is an error,
+    // not a crash.
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(size)

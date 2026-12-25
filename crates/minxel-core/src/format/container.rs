@@ -142,10 +142,10 @@ impl ZipWriter {
         method: Method,
         fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<()> {
-        // Check everything that can fail before writing anything, so an
-        // error never leaves half a header behind. (If `fill` fails, partial
-        // data does remain: callers discard the writer on any error, as
-        // `save` does.)
+        // Check the name and offset before writing the header. If `fill` or
+        // anything after it fails (in practice only an entry over 4 GiB), a
+        // partial entry remains in the output: callers discard the writer on
+        // any error, as `save` does.
         let header_offset = self.out.len();
         let name = name.as_bytes();
         let name_len = len_u16(name.len())?;

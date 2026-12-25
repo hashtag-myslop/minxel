@@ -627,22 +627,21 @@ fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
             Some(h)
         }),
     ));
-    // An entry that decompresses to more than its directory record says
-    // (here 500 KB of history declared one byte short). Reading it must not
-    // grow the buffer past what was charged on the way to noticing.
-    let big_history = {
-        let mut d = Document::new(64, 64, &[INK]).unwrap();
-        for i in 0..2000 {
-            stroke(&mut d, (i % 64, 0), (i % 64, 63), (i % 2) as u8);
-        }
-        d.to_bytes().unwrap()
-    };
-    let declared = entry(&big_history, "history.bin").len() - 1;
-    inputs.push((
-        "history inflating past its declared size",
-        set_declared_size(&big_history, "history.bin", declared),
-    ));
+    inputs.push(("history inflating past its declared size", lying_history()));
     inputs
+}
+
+/// A document whose `history.bin` (~127 KB) decompresses to one byte more
+/// than its directory record says. Reading it must not grow the buffer past
+/// what was charged on the way to noticing.
+fn lying_history() -> Vec<u8> {
+    let mut d = Document::new(64, 64, &[INK]).unwrap();
+    for i in 0..2000 {
+        stroke(&mut d, (i % 64, 0), (i % 64, 63), (i % 2) as u8);
+    }
+    let bytes = d.to_bytes().unwrap();
+    let declared = entry(&bytes, "history.bin").len() - 1;
+    set_declared_size(&bytes, "history.bin", declared)
 }
 
 /// Rewrite the uncompressed size recorded for `name` in the central
@@ -667,8 +666,7 @@ fn set_declared_size(bytes: &[u8], name: &str, size: usize) -> Vec<u8> {
 
 #[test]
 fn an_entry_lying_about_its_size_is_refused() {
-    let bytes = budget_test_inputs().pop().unwrap().1;
-    assert!(load_error_of(Document::from_bytes(&bytes)).contains("size doesn't match"));
+    assert!(load_error_of(Document::from_bytes(&lying_history())).contains("size doesn't match"));
 }
 
 #[test]
