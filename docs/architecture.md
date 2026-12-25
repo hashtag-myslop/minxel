@@ -285,23 +285,36 @@ history.bin           // every history chain, binary; deleted layers live inside
   palette indices, tile indices, a replay of the layers chain) before a
   document is built, so loaded documents keep the same invariants as new
   ones. Fuzz-style tests flip bytes and truncate files to check this.
+- **Our own zip container (decided 2026-12-25, after five review rounds).**
+  General-purpose zip libraries are lenient by design, and their internal
+  memory use follows whatever a file _claims_ (entry counts, comments,
+  zip64 records) before the caller can check anything. Each round found a
+  new few-KB file that made the library allocate hundreds of MB, and
+  workarounds from outside caused regressions. minxel now reads and writes a
+  strict zip subset itself (`format/container.rs`, specified in
+  docs/file-format.md): one end record at the very end, no zip64, no
+  encryption, stored/deflate only, at most 4096 entries, no overlaps or
+  duplicate names, every size checked before allocating, CRC-32 verified.
+  Files remain ordinary zips: `unzip`, Python's `zipfile` and Finder open
+  them, and archives re-zipped by `zip` and by macOS (with `__MACOSX/`
+  entries) still load. Dropping the zip library also removed a stray
+  `crypto.getRandomValues` import and cut the WebAssembly to ~220 KB
+  gzipped. The standard zip library remains a test-only dependency, used to
+  prove interoperability both ways.
 - **Memory budget on load:** in WebAssembly, running out of memory aborts
   the engine instead of returning an error, and a few KB of crafted zip can
-  describe gigabytes. Before decoding anything, loading refuses zips with
-  more than 4096 entries (counted from the central-directory signatures in
-  the file's bytes, so no decoy record can hide them) and manifests over
-  ~1.6 MiB (the most the engine can write), and checks the manifest's
-  contents. File-controlled allocations are charged at their real size before
-  they're made (painted tiles, lists as they grow including the copy, zip
-  entries, decoded pixels, the parsed manifest), and temporary buffers are
-  released once freed, so the budget bounds the load's _peak_ memory, give or
-  take a few KB of fixed overhead. The default is 1 GiB; hosts pick their own
-  via `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a
-  phone may want less. Over budget is a clean "too large to open safely"
-  error. Tests check, with a counting allocator, that crafted files never
-  exceed budgets from 1 to 64 MiB. Documents are limited to 1000 layers and
-  256-byte layer names, which bounds manifest size and keeps history
-  validation fast. (Four review rounds, 2026-12-24.)
+  describe gigabytes. Every file-controlled allocation is charged at its
+  real size before it's made (the zip entry index, entry contents, painted
+  tiles, lists as they grow including the copy, decoded pixels, the parsed
+  manifest), and temporary buffers are released once freed, so the budget
+  bounds the load's _peak_ memory, give or take ~40 KB of decoder working
+  state. The default is 1 GiB; hosts pick their own via
+  `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a phone
+  may want less. Over budget is a clean "too large to open safely" error. A
+  test sweeps budgets in fine steps over engine-made documents and every
+  crafted shape from the reviews, measuring real allocation with a counting
+  allocator. Documents are limited to 1000 layers and 256-byte layer names,
+  which bounds manifest size (~1.6 MiB) and keeps history validation fast.
 - **Load time isn't budgeted (follow-up).** Every layer's PNG is decoded and
   scanned once, so a document with many large layers is slow to open even
   when mostly empty (reviewers measured ~0.1 s per empty 8192² layer
@@ -310,15 +323,8 @@ history.bin           // every history chain, binary; deleted layers live inside
 - **Streaming save:** history is written straight into the zip compressor in
   64 KiB chunks, so saving never holds the whole uncompressed history in
   memory at once.
-- **Cost:** the zip, PNG and JSON libraries grew the engine's WebAssembly
-  from ~25 KB to ~267 KB gzipped. Building the libraries size-optimized saved
-  nothing measurable.
-- **Dependency note:** on wasm32, the zip library pulls in `getrandom`'s
-  JavaScript backend (used only by zip features minxel doesn't use:
-  encryption, and extracting archives to a directory), so the engine's
-  `.wasm` imports `crypto.getRandomValues`. That's
-  harmless in browsers and webviews, but a non-JavaScript WebAssembly host
-  would need to provide or stub it.
+- **Cost:** the PNG, JSON and DEFLATE libraries grew the engine's
+  WebAssembly from ~25 KB to ~220 KB gzipped.
 - **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
   browsers) arrives with export in the next PR. Every autosave re-encodes the
   whole document and history on the main thread (reviewers measured ~60 ms

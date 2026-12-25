@@ -10,11 +10,18 @@ repository.workspace = true
 # dependency should earn its place. All of these are pure Rust (no C code),
 # so they compile to WebAssembly unchanged.
 [dependencies]
-# Zip container for .minxel files. Default features pull in many compression
-# formats (and encryption); we only need DEFLATE, via the pure-Rust zlib-rs.
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# DEFLATE compression (via the pure-Rust zlib-rs) and CRC-32 checksums, for
+# the zip container minxel reads and writes itself (see format/container.rs).
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1.5"
 # PNG encoding/decoding: layers are stored as indexed-color PNGs.
 png = "0.18"
 # The manifest is JSON. serde derives the (de)serialization code from structs.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+# A standard zip library, used only by tests: to prove our files open in an
+# ordinary zip reader, that ordinary zip writers' files open in ours, and to
+# build crafted test archives.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }

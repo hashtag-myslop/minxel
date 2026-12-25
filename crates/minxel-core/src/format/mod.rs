@@ -16,8 +16,11 @@
 //!
 //! Two rules shape the code:
 //! - **Saving is deterministic.** The same document always produces the same
-//!   bytes: fixed zip timestamps and permissions, a fixed entry order, no
-//!   clock. Identical files make diffing and syncing simpler.
+//!   bytes: fixed zip timestamps, a fixed entry order, no clock. Identical
+//!   files make diffing and syncing simpler.
+//!
+//! The zip container itself is read and written by minxel's own strict
+//! `container` module, not a general zip library; see there for why.
 //! - **Loading trusts nothing.** Files can be truncated, corrupted, made by a
 //!   newer minxel, or crafted. Everything is validated before a `Document` is
 //!   built, so the engine's invariants hold for loaded documents exactly as
@@ -30,15 +33,15 @@
 mod budget;
 mod chains;
 mod codec;
+mod container;
 
 pub use budget::DEFAULT_LOAD_BUDGET;
 
 use std::collections::HashSet;
-use std::io::{Cursor, Read, Write};
+use std::io::Cursor;
+use std::mem::size_of;
 
 use serde::{Deserialize, Serialize};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
@@ -47,6 +50,7 @@ use crate::layer::{Layer, LayerId};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
+use container::{Method, ZipReader, ZipWriter};
 
 /// The format version this code writes. Files with a higher version were made
 /// by a newer minxel and are refused rather than half-read.
@@ -63,21 +67,17 @@ pub const MIME_TYPE: &str = "application/x-minxel";
 const MAX_MANIFEST_BYTES: usize =
     MAX_LAYERS * (6 * MAX_NAME_BYTES + 128) + MAX_SLOTS * 64 + 64 * 1024;
 
-/// What parsing the manifest is charged: twice its text (strings are copied
-/// out of the text, and the JSON parser may use a scratch buffer as long as
-/// the longest string) plus a fixed amount for the structs. That bound holds
+/// What parsing the manifest is charged: four times its text plus a fixed
+/// amount for the structs. The parser decodes strings through a scratch
+/// buffer that grows by doubling (briefly up to ~2× the longest string, old
+/// and new block together during a copy) before copying the result out
+/// (~1× more); 4× covers that with room to spare. That bound holds
 /// because the manifest types are parsed without buffering (no internally
 /// tagged enums; unknown fields are skipped, not stored) and the layer and
 /// palette lists stop growing at their limits (see `bounded_list`).
 fn manifest_parse_cost(manifest_len: usize) -> usize {
-    2 * manifest_len + 128 * 1024
+    4 * manifest_len + 128 * 1024
 }
-
-/// Most zip entries accepted: 4096, room for 1000 layers plus the folder and
-/// metadata entries archive tools may add when re-zipping (e.g. macOS adds a
-/// `._` file per entry). Checked before the zip index is built, since that
-/// index costs memory (~200 bytes) per entry.
-const MAX_ZIP_ENTRIES: usize = 4096;
 
 // ----- manifest ---------------------------------------------------------------
 // `#[derive(Serialize, Deserialize)]` makes serde generate the JSON conversion.
@@ -264,34 +264,29 @@ fn save(doc: &Document) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         next_layer_id: doc.next_layer_id,
     };
 
-    // Fixed timestamp (1980-01-01, zip's epoch) and permissions: no clock, so
-    // the same document always produces the same bytes.
-    let base = SimpleFileOptions::default()
-        .last_modified_time(DateTime::DEFAULT)
-        .unix_permissions(0o644);
-    let stored = base.compression_method(CompressionMethod::Stored);
-    // Level 1 is the fastest DEFLATE level. History is mostly repetitive tile
-    // data, which compresses well even at level 1, and autosave runs often.
-    let deflated = base
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(1));
-
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file("mimetype", stored)?;
-    zip.write_all(MIME_TYPE.as_bytes())?;
-    zip.start_file("manifest.json", deflated)?;
-    zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+    let mut zip = ZipWriter::new();
+    zip.add("mimetype", Method::Stored, MIME_TYPE.as_bytes())?;
+    zip.add(
+        "manifest.json",
+        Method::Deflated,
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
     let (plte, trns) = png_palette(&doc.palette);
     for layer in &doc.layers {
         // PNG data is already compressed, so it's stored as-is.
-        zip.start_file(format!("layers/{}.png", layer.id().0), stored)?;
-        zip.write_all(&encode_png(layer.raster(), &plte, &trns)?)?;
+        let png = encode_png(layer.raster(), &plte, &trns)?;
+        zip.add(
+            &format!("layers/{}.png", layer.id().0),
+            Method::Stored,
+            &png,
+        )?;
     }
-    zip.start_file("history.bin", deflated)?;
     // Streamed: the history goes straight into the compressor in small
     // chunks, never existing uncompressed in memory all at once.
-    chains::encode(doc, &mut zip)?;
-    Ok(zip.finish()?.into_inner())
+    zip.add_streamed("history.bin", Method::Deflated, |out| {
+        chains::encode(doc, out)
+    })?;
+    Ok(zip.finish()?)
 }
 
 /// The PNG palette (PLTE: RGB for every slot) and transparency (tRNS: only
@@ -327,16 +322,14 @@ fn invalid(message: impl Into<String>) -> Error {
 
 fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     let mut budget = Budget::new(limit);
-    check_zip_entry_count(bytes)?;
-    let mut zip = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| invalid(format!("not a .minxel file ({e})")))?;
+    let zip = ZipReader::open(bytes, &mut budget)?;
 
-    let mimetype = read_entry(&mut zip, "mimetype", &mut budget, MIME_TYPE.len())?;
+    let mimetype = zip.read("mimetype", MIME_TYPE.len(), &mut budget)?;
     if mimetype != MIME_TYPE.as_bytes() {
         return Err(invalid("not a .minxel file (wrong mimetype)"));
     }
     release(&mut budget, mimetype);
-    let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget, MAX_MANIFEST_BYTES)?;
+    let manifest_bytes = zip.read("manifest.json", MAX_MANIFEST_BYTES, &mut budget)?;
     // Charged for the parsed form, and kept charged: the parsed manifest
     // lives until the document is built.
     budget.charge(manifest_parse_cost(manifest_bytes.len()), "manifest")?;
@@ -408,7 +401,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         tile_count: (width.div_ceil(TILE_SIZE) * height.div_ceil(TILE_SIZE)) as usize,
         palette_len: palette.len(),
     };
-    let history = read_entry(&mut zip, "history.bin", &mut budget, usize::MAX)?;
+    let history = zip.read("history.bin", usize::MAX, &mut budget)?;
     let chains = chains::decode(&history, &bounds, live.len(), &mut budget)?;
     release(&mut budget, history); // the decoded chains hold everything now
     validate_deleted_ids(&chains.layers, manifest.next_layer_id)?;
@@ -417,10 +410,11 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     validate_layers_chain(&live, redo).map_err(|e| invalid(format!("layers redo history: {e}")))?;
 
     // ---- Step 3: the live layers' pixels (budgeted).
+    budget.charge(live.len() * size_of::<Layer>(), "layers")?;
     let mut layers = Vec::with_capacity(live.len());
     for (info, history) in manifest.layers.iter().zip(chains.layer_histories) {
         let name = format!("layers/{}.png", info.id);
-        let png = read_entry(&mut zip, &name, &mut budget, usize::MAX)?;
+        let png = zip.read(&name, usize::MAX, &mut budget)?;
         // Temporary: the decoder's working memory and its output buffer.
         let pixel_count = width as usize * height as usize;
         let decoder_memory = png_decoder_limit(width);
@@ -467,67 +461,6 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         active_chain,
         next_layer_id: manifest.next_layer_id,
     }))
-}
-
-/// Read a whole zip entry, charged to the budget at its declared size, and
-/// refused outright if declared larger than `max`.
-///
-/// The declared (uncompressed) size comes from the zip's own header, so it
-/// can lie. That's fine: space is reserved for exactly that size, and reading
-/// stops one byte past it. An entry that turns out bigger than declared is an
-/// error, never a surprise allocation.
-fn read_entry(
-    zip: &mut ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-    budget: &mut Budget,
-    max: usize,
-) -> Result<Vec<u8>, Error> {
-    let entry = zip
-        .by_name(name)
-        .map_err(|_| invalid(format!("missing {name}")))?;
-    let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
-    if declared > max {
-        return Err(invalid(format!("{name} is too large")));
-    }
-    budget.charge(declared, name)?;
-    let mut data = Vec::with_capacity(declared);
-    entry
-        .take(declared as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| invalid(format!("{name}: {e}")))?;
-    if data.len() != declared {
-        return Err(invalid(format!(
-            "{name}: size doesn't match the zip header"
-        )));
-    }
-    Ok(data)
-}
-
-/// Refuse zips with more entries than a minxel file could need, before the
-/// zip library builds its index (which costs memory per entry).
-///
-/// Rather than finding the end-of-directory record and trusting its count
-/// (zip files can hold several candidate records, and the library may pick a
-/// different one, or use the zip64 variant), this counts the signature that
-/// starts every central-directory entry, `PK\x01\x02`, across the whole
-/// file. Every entry the library could index starts with one, so the count
-/// is an upper bound however the file is laid out. It can only overcount, by
-/// chance matches inside compressed data, which are vanishingly rare (one in
-/// four billion per byte). The scan is a single fast pass.
-fn check_zip_entry_count(bytes: &[u8]) -> Result<(), Error> {
-    const CENTRAL_ENTRY: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
-    let mut count = 0;
-    for window in bytes.windows(4) {
-        if window == CENTRAL_ENTRY {
-            count += 1;
-            if count > MAX_ZIP_ENTRIES {
-                return Err(invalid(format!(
-                    "too many entries in the zip (more than {MAX_ZIP_ENTRIES})"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Free a buffer and give its bytes back to the budget.

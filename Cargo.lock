@@ -157,6 +157,8 @@ dependencies = [
 name = "minxel-core"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "png",
  "serde",
  "serde_json",

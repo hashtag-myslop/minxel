@@ -13,19 +13,19 @@
 //! load's *peak* memory. Going over is an ordinary `InvalidFile` error ("too
 //! large to open safely"), never a crash.
 //!
-//! Also charged: the parsed manifest (at twice its text plus a fixed amount;
-//! the manifest is capped at ~1.6 MiB, the most the engine can ever write, and
-//! is parsed without buffering, with its lists cut off at their limits), and
-//! growing lists in full while they're copied to a bigger block. The zip
-//! library's index of entries isn't charged; instead the number of entries
-//! is capped (4096, counted straight from the file's bytes) before it's built.
-//! Names in history are length-checked before they're copied.
+//! Also charged: the zip entry index (minxel reads the container itself;
+//! see `container`), the parsed manifest (at 4× its text plus a fixed
+//! amount; the manifest is capped at ~1.6 MiB, the most the engine can ever
+//! write, and is parsed without buffering, its lists cut off at their
+//! limits), and growing lists in full while they're copied to a bigger
+//! block. Names in history are length-checked before they're copied.
 //!
-//! What remains uncounted: a few KB of fixed overhead (small structs, the zip
-//! index of a valid file) and allocator rounding. Tests measure real peak
-//! memory with a counting allocator under budgets from 1 to 64 MiB to keep
-//! this honest. Note the budget limits memory, not time: a document with many
-//! large layers still takes a while to decode.
+//! What remains uncounted: ~40 KB of fixed working state (mostly the DEFLATE
+//! decoder's 32 KB window) and allocator rounding. A test sweeps budgets in
+//! fine steps over engine-made documents and crafted files, measuring real
+//! peak memory with a counting allocator, to keep this honest. Note the
+//! budget limits memory, not time: a document with many large layers still
+//! takes a while to decode.
 
 use crate::error::Error;
 
@@ -53,8 +53,8 @@ impl Budget {
     pub(crate) fn charge(&mut self, bytes: usize, what: &str) -> Result<(), Error> {
         if bytes > self.remaining {
             return Err(Error::InvalidFile(format!(
-                "too large to open safely ({what} would exceed the {} MiB limit)",
-                self.limit >> 20
+                "too large to open safely ({what} would exceed the {} limit)",
+                human_size(self.limit)
             )));
         }
         self.remaining -= bytes;
@@ -69,6 +69,15 @@ impl Budget {
     #[cfg(test)]
     pub(crate) fn remaining(&self) -> usize {
         self.remaining
+    }
+}
+
+/// "512 KiB", "64 MiB": readable sizes for error messages.
+fn human_size(bytes: usize) -> String {
+    if bytes >= 1 << 20 {
+        format!("{} MiB", bytes >> 20)
+    } else {
+        format!("{} KiB", bytes >> 10)
     }
 }
 

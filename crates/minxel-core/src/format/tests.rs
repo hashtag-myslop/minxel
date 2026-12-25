@@ -3,6 +3,11 @@
 
 use std::io::{Cursor, Read, Write};
 
+// The standard zip library (a dev-dependency), for inspecting and repacking
+// files in tests.
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
 use super::*;
 use crate::layer::TileEdit;
 use crate::raster::TILE_AREA;
@@ -520,42 +525,114 @@ fn zips_with_thousands_of_entries_are_refused_before_indexing() {
     assert!(peak < MIB, "peak {} KiB", peak / 1024);
 }
 
-/// The budget's documented exclusion: small fixed overheads that no file
-/// controls (the zip library's handful of index entries, small structs).
-/// Measured at about 8 KB; allowed generously here.
+/// The budget's documented exclusion: fixed working state no file controls
+/// (mostly the DEFLATE decoder's 32 KB window, plus small structs). The sweep
+/// below measured at most ~41 KB across all inputs; this is its allowance.
 const FIXED_OVERHEAD: usize = 64 * 1024;
 
-/// Load `bytes` under a range of budgets; whatever the outcome, peak memory
-/// must stay within the budget, give or take the fixed overhead. That's the
-/// budget's whole contract.
-fn assert_never_over_budget(bytes: &[u8]) {
-    for mib in [1, 2, 4, 8, 16, 32, 64] {
-        let budget = mib * MIB;
-        let (_, peak) = peak_during(|| Document::from_bytes_with_budget(bytes, budget));
-        assert!(
-            peak <= budget + FIXED_OVERHEAD,
-            "budget {mib} MiB: over by {} bytes",
-            peak.saturating_sub(budget)
-        );
+/// Budgets to try: every 16 KiB up to 1 MiB (fine steps catch the moment
+/// one stage's charge just fits and the next allocation overshoots), then
+/// 25% steps up to 64 MiB.
+fn budgets() -> Vec<usize> {
+    let mut list: Vec<usize> = (1..=64).map(|k| k * 16 * 1024).collect();
+    let mut b = MIB;
+    while b < 64 * MIB {
+        b += b / 4;
+        list.push(b);
     }
+    list
+}
+
+/// Load `bytes` under every budget in `budgets()`; return the worst amount
+/// by which peak memory exceeded the budget (0 if it never did).
+fn worst_overshoot(bytes: &[u8]) -> usize {
+    budgets()
+        .into_iter()
+        .map(|budget| {
+            let (_, peak) = peak_during(|| Document::from_bytes_with_budget(bytes, budget));
+            peak.saturating_sub(budget)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Every kind of file the reviews used, plus big engine-made documents.
+fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
+    let small = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let mut inputs = vec![("messy document", messy_document().to_bytes().unwrap())];
+
+    let mut many = Document::new(1, 1, &[INK]).unwrap();
+    for _ in 1..crate::document::MAX_LAYERS {
+        many.add_layer().unwrap();
+    }
+    inputs.push(("1000 tiny layers", many.to_bytes().unwrap()));
+    let ids: Vec<_> = many.layers().iter().map(|l| l.id()).collect();
+    for id in ids {
+        many.rename_layer(id, "\u{1}".repeat(crate::document::MAX_NAME_BYTES))
+            .unwrap();
+    }
+    inputs.push(("largest manifest", many.to_bytes().unwrap()));
+
+    let mut thin = Document::new(1, 8192, &[INK]).unwrap();
+    for i in 0..40 {
+        if i > 0 {
+            thin.add_layer().unwrap();
+        }
+        stroke(&mut thin, (0, 0), (0, 8191), 1);
+    }
+    inputs.push(("thin painted layers", thin.to_bytes().unwrap()));
+
+    let mut deleted = Document::new(300, 200, &[INK]).unwrap();
+    for _ in 0..300 {
+        let id = deleted.add_layer().unwrap();
+        stroke(&mut deleted, (0, 0), (299, 199), 1);
+        deleted.delete_layer(id).unwrap();
+    }
+    inputs.push(("300 deleted layers", deleted.to_bytes().unwrap()));
+
+    inputs.push((
+        "manifest: huge unknown field",
+        with_manifest(&small, |m| {
+            m["activeChain"]["x"] = serde_json::Value::Array(vec![0.into(); 500_000]);
+        }),
+    ));
+    inputs.push((
+        "manifest: palette as arrays",
+        with_manifest(&small, |m| {
+            m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 140_000]);
+        }),
+    ));
+    inputs.push((
+        "manifest: long escaped key",
+        with_manifest(&small, |m| {
+            m[format!("{}\n", "a".repeat(1_300_000))] = 1.into();
+        }),
+    ));
+    inputs.push(("4000 extra zip entries", stuffed_zip(4000)));
+    inputs.push((
+        "history: 500k tiny edits",
+        repack(&small, |name, data| {
+            if name != "history.bin" {
+                return Some(data);
+            }
+            let mut h = vec![0, 0, 0, 0, 1, 0xa0, 0xc2, 0x1e]; // 500,000 undo entries
+            h.extend(std::iter::repeat_n(0, 500_000));
+            h.push(0);
+            Some(h)
+        }),
+    ));
+    inputs
 }
 
 #[test]
-fn crafted_manifests_never_exceed_the_budget() {
-    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
-    // A huge unknown field inside activeChain: serde's tagged enums would
-    // buffer it whole. A plain struct skips it.
-    assert_never_over_budget(&with_manifest(&good, |m| {
-        m["activeChain"]["x"] = serde_json::Value::Array(vec![0.into(); 500_000]);
-    }));
-    // Palette entries as compact arrays, far past the 255-color limit.
-    assert_never_over_budget(&with_manifest(&good, |m| {
-        m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 140_000]);
-    }));
-    // The same for layers.
-    assert_never_over_budget(&with_manifest(&good, |m| {
-        m["layers"] = serde_json::Value::Array(vec![serde_json::json!([1, "", true]); 120_000]);
-    }));
+fn nothing_ever_exceeds_the_budget() {
+    // The budget's whole contract: whatever the file and whatever the
+    // budget, peak memory stays within it, give or take the fixed overhead.
+    for (what, bytes) in budget_test_inputs() {
+        let over = worst_overshoot(&bytes);
+        eprintln!("{what}: worst overshoot {over} bytes");
+        assert!(over <= FIXED_OVERHEAD, "{what}: over by {over} bytes");
+    }
 }
 
 #[test]
@@ -606,8 +683,10 @@ fn the_entry_count_check_cant_be_fooled_by_decoy_records() {
     let mut padded = stuffed.clone();
     padded.extend(vec![0u8; 65_540]);
     for bytes in [stuffed, decoy, padded] {
+        // Each is refused (too many entries, a split-archive record, or no
+        // end record at the very end), all cheaply.
         let (result, peak) = peak_during(|| Document::from_bytes(&bytes));
-        assert!(load_error_of(result).contains("too many entries"));
+        assert!(result.is_err());
         assert!(peak < MIB, "peak {} KiB", peak / 1024);
     }
 }

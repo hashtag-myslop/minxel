@@ -28,8 +28,28 @@ see the whole picture, stack the layers in the manifest's order, bottom
 first, skipping hidden ones.
 
 Writers produce deterministic output: every entry's timestamp is
-1980-01-01 00:00:00 (the zip epoch) and permissions are `0644`, so the same
-document always produces the same bytes.
+1980-01-01 00:00:00 (the zip epoch) and no varying metadata is written, so
+the same document always produces the same bytes.
+
+### The zip subset
+
+minxel uses a small, plain subset of zip, which any zip tool reads and
+writes. A reader may (and the reference implementation does) refuse
+archives outside it:
+
+- one end-of-central-directory record, ending exactly at the end of the file
+  (an archive comment is allowed: its declared length must account for the
+  remaining bytes exactly);
+- a single disk (no split archives), and **no zip64** extensions;
+- at most **4096 entries**, names at most 1024 bytes, no two entries with the
+  same name;
+- each entry **stored** (method 0) or **DEFLATE**-compressed (method 8), not
+  encrypted, with its sizes and CRC-32 in the central directory;
+- entries placed in order before the central directory, without overlapping.
+
+Extra fields, entry comments, data descriptors and additional entries (such
+as the folder entries and `__MACOSX/` metadata that archive tools add when
+re-zipping) are allowed and ignored. Each entry's CRC-32 is verified.
 
 ## The pixel model
 
@@ -172,7 +192,9 @@ A reader that only wants the current picture can ignore `history.bin`.
 
 A reader must refuse a file (not crash or half-load it) if any of these fail:
 
-- the `mimetype` is wrong, or a required entry is missing;
+- the archive falls outside the zip subset above, an entry's CRC-32 or
+  sizes don't match its data, the `mimetype` is wrong, or a required entry
+  is missing;
 - `version` is unknown, the size is outside 1–8192, there are more than 255
   palette colors, or a color isn't `#rrggbb`;
 - there are no layers or more than 1000, a layer id is 0 or duplicated, or
@@ -194,16 +216,16 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
 **Memory limits.** A small file can describe a huge amount of data, through
 compression or through counts. Readers should cap what a load may allocate
 and refuse files that exceed it, rather than run out of memory. The reference
-implementation charges file-controlled allocations at their real size before
-making them (zip entries at their declared size, decoded layer pixels,
-painted tiles, history entries and tiles, deleted layers, the parsed
-manifest), and releases temporary buffers once freed, so a budget (1 GiB by
-default, adjustable by the host) bounds the load's peak memory. Before
-that, it refuses zips with more than 4096 entries (counting central-directory
-signatures across the file, which bounds every entry a zip reader could
-index), and a `manifest.json` larger than the most the engine can write
-(~1.6 MiB). It checks everything the manifest alone can show (ids, names,
-layer count, active layer) before decoding any pixels.
+implementation reads the zip container itself, checking every size against
+the file before trusting it, and charges file-controlled allocations at their
+real size before making them (the entry index, entry contents at their
+declared size, decoded layer pixels, painted tiles, history entries and
+tiles, deleted layers, the parsed manifest). It releases temporary buffers
+once freed, so a budget (1 GiB by default, adjustable by the host) bounds the
+load's peak memory, give or take ~40 KB of decoder working state. It refuses
+a `manifest.json` larger than the most the engine can write (~1.6 MiB) and
+checks everything the manifest alone can show (ids, names, layer count,
+active layer) before decoding any pixels.
 
 ## Versioning
 
