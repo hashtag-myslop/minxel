@@ -287,16 +287,24 @@ history.bin           // every history chain, binary; deleted layers live inside
   ones. Fuzz-style tests flip bytes and truncate files to check this.
 - **Memory budget on load:** in WebAssembly, running out of memory aborts
   the engine instead of returning an error, and a few KB of crafted zip can
-  describe gigabytes. Loading checks the manifest (capped at 16 MiB) before
-  decoding anything. File-controlled allocations are charged at their real
-  size before they're made (painted tiles, lists as they grow, zip entries,
-  decoded pixels), and temporary buffers are released once freed, so the
-  budget bounds the load's _peak_ memory. The default is 1 GiB; hosts pick
-  their own via `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`,
-  and a phone may want less. Over budget is a clean "too large to open
-  safely" error. Tests measure real allocation with a counting allocator.
-  Documents are limited to 1000 layers, which keeps history validation fast.
-  (Two review rounds, 2026-12-24.)
+  describe gigabytes. Loading refuses zips with more entries than a minxel
+  file could need, before indexing them, and checks the manifest (capped at
+  ~1.6 MiB, the most the engine can write) before decoding anything.
+  File-controlled allocations are charged at their real size before they're
+  made (painted tiles, lists as they grow, including the copy, zip entries,
+  decoded pixels, the parsed manifest), and temporary buffers are released
+  once freed, so the budget bounds the load's _peak_ memory, short of small
+  fixed overheads. The default is 1 GiB; hosts pick their own via
+  `from_bytes_with_budget` / `openDocument(bytes, { maxMemory })`, and a phone
+  may want less. Over budget is a clean "too large to open safely" error.
+  Tests measure real peak allocation with a counting allocator. Documents are
+  limited to 1000 layers and 256-byte layer names, which bounds manifest size
+  and keeps history validation fast. (Three review rounds, 2026-12-24.)
+- **Load time isn't budgeted (follow-up).** Every layer's PNG is decoded and
+  scanned once, so a document with many large layers is slow to open even
+  when mostly empty (reviewers measured ~0.1 s per empty 8192² layer
+  natively). Options: skip storing PNGs for empty layers, store layers as
+  tiles, or decode lazily.
 - **Streaming save:** history is written straight into the zip compressor in
   64 KiB chunks, so saving never holds the whole uncompressed history in
   memory at once.

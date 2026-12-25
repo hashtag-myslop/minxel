@@ -300,6 +300,10 @@ fn rejects_inconsistent_manifests() {
             "invalid color",
             Box::new(|m| m["palette"][0]["color"] = "#+fffff".into()),
         ),
+        (
+            "longer than 256 bytes",
+            Box::new(|m| m["layers"][0]["name"] = "x".repeat(257).into()),
+        ),
     ];
     for (expected, edit) in cases {
         let bad = with_manifest(&good, edit);
@@ -426,9 +430,9 @@ fn many_tiny_history_entries_stay_within_budget() {
     });
     let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&crafted, 64 * MIB));
     assert!(result.is_err());
-    // The budget plus the ~5 MB history buffer, plus a list being copied while
-    // it grows; never the ~300 MB this used to reach.
-    assert!(peak < 110 * MIB, "peak {} MiB", peak / MIB);
+    // List growth is charged in full (old and new block during the copy), so
+    // the peak stays near the budget: never the ~300 MB this used to reach.
+    assert!(peak < 72 * MIB, "peak {} MiB", peak / MIB);
 }
 
 #[test]
@@ -452,6 +456,68 @@ fn load_error_of(result: Result<Document, Error>) -> String {
         Err(Error::InvalidFile(why)) => why,
         other => panic!("expected InvalidFile, got {other:?}"),
     }
+}
+
+#[test]
+fn the_largest_possible_manifest_still_reopens() {
+    // 1000 layers, each with a maximum-length name of characters JSON must
+    // escape (6 bytes each): the biggest manifest the engine can produce. It
+    // must fit under the manifest cap, so engine-made files always reopen.
+    let mut d = Document::new(8, 8, &[INK]).unwrap();
+    for _ in 1..crate::document::MAX_LAYERS {
+        d.add_layer().unwrap();
+    }
+    let ids: Vec<_> = d.layers().iter().map(|l| l.id()).collect();
+    for id in ids {
+        d.rename_layer(id, "\u{1}".repeat(crate::document::MAX_NAME_BYTES))
+            .unwrap();
+    }
+    let bytes = d.to_bytes().unwrap();
+    assert!(entry(&bytes, "manifest.json").len() > MIB); // genuinely big
+    assert_eq!(Document::from_bytes(&bytes).unwrap().layers().len(), 1000);
+}
+
+#[test]
+fn parsing_a_crafted_manifest_stays_within_budget() {
+    // ~150k palette slots written as compact JSON arrays: each ~9 bytes of
+    // text becomes a ~32-byte struct when parsed.
+    let good = Document::new(8, 8, &[INK]).unwrap().to_bytes().unwrap();
+    let crafted = with_manifest(&good, |m| {
+        m["palette"] = serde_json::Value::Array(vec![serde_json::json!(["", true]); 150_000]);
+    });
+    for budget in [4 * MIB, 32 * MIB] {
+        let (result, peak) = peak_during(|| Document::from_bytes_with_budget(&crafted, budget));
+        assert!(result.is_err()); // too large to parse, or too many colors once parsed
+        assert!(
+            peak <= budget,
+            "budget {} MiB: peak {} MiB",
+            budget / MIB,
+            peak / MIB
+        );
+    }
+}
+
+#[test]
+fn zips_with_thousands_of_entries_are_refused_before_indexing() {
+    let good = messy_document().to_bytes().unwrap();
+    let mut input = ZipArchive::new(Cursor::new(&good[..])).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut file = input.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        out.start_file(name, SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    for i in 0..5000 {
+        out.start_file(format!("junk/{i}"), SimpleFileOptions::default())
+            .unwrap();
+    }
+    let stuffed = out.finish().unwrap().into_inner();
+    let (result, peak) = peak_during(|| Document::from_bytes(&stuffed));
+    assert!(load_error_of(result).contains("too many entries"));
+    assert!(peak < MIB, "peak {} KiB", peak / 1024);
 }
 
 #[test]

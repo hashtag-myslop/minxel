@@ -64,41 +64,57 @@ impl Raster {
     }
 
     /// Build a raster from row-major palette indices (`width * height` bytes,
-    /// top row first), e.g. decoded from a PNG. All-transparent tiles are left
-    /// unallocated.
-    pub(crate) fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Self {
+    /// top row first), e.g. decoded from a PNG, in a single pass, tile by tile:
+    ///
+    /// - every pixel is checked against `palette_len` (`bad_pixel` makes the
+    ///   error);
+    /// - all-transparent tiles stay unallocated, as always;
+    /// - `reserve_tile` is called just *before* each painted tile is
+    ///   allocated, so a loader can charge its memory budget for exactly what's
+    ///   used, and stop before going over.
+    ///
+    /// Generic over the error type `E`, so the raster module doesn't need to
+    /// know about loading or budgets.
+    pub(crate) fn try_from_pixels<E>(
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        palette_len: usize,
+        mut reserve_tile: impl FnMut() -> Result<(), E>,
+        bad_pixel: impl Fn() -> E,
+    ) -> Result<Self, E> {
         debug_assert_eq!(pixels.len(), (width * height) as usize);
         let mut raster = Self::new(width, height);
-        for y in 0..height {
-            for x in 0..width {
-                let value = pixels[(y * width + x) as usize];
-                if value != 0 {
-                    // `locate` can't fail: x and y are in bounds by construction.
-                    let (tile, offset) = raster.locate(x, y).expect("in bounds");
-                    raster.set(tile, offset, value);
+        let (w, h, size) = (width as usize, height as usize, TILE_SIZE as usize);
+        for t in 0..raster.tiles.len() {
+            let x0 = (t % raster.tiles_x as usize) * size;
+            let y0 = (t / raster.tiles_x as usize) * size;
+            let cols = size.min(w - x0); // on-canvas columns in this tile
+            let mut tile = [0u8; TILE_AREA];
+            let mut painted = false;
+            for row in 0..size.min(h - y0) {
+                let src = &pixels[(y0 + row) * w + x0..][..cols];
+                for &v in src {
+                    if v as usize >= palette_len {
+                        return Err(bad_pixel());
+                    }
+                    painted |= v != 0;
                 }
+                tile[row * size..][..cols].copy_from_slice(src);
+            }
+            if painted {
+                reserve_tile()?;
+                raster.tiles[t] = Some(Box::new(tile));
             }
         }
-        raster.take_dirty(); // a freshly loaded raster has nothing "changed"
-        raster
+        Ok(raster)
     }
 
-    /// How many tiles `from_pixels` would allocate for these pixels: those
-    /// with at least one non-transparent pixel. Lets a loader charge its
-    /// memory budget for the real cost before building the raster.
-    pub(crate) fn painted_tiles(width: u32, height: u32, pixels: &[u8]) -> usize {
-        let (w, h, size) = (width as usize, height as usize, TILE_SIZE as usize);
-        let mut count = 0;
-        for ty in (0..h).step_by(size) {
-            for tx in (0..w).step_by(size) {
-                let painted = (ty..h.min(ty + size)).any(|y| {
-                    let row = &pixels[y * w + tx..y * w + w.min(tx + size)];
-                    row.iter().any(|&v| v != 0)
-                });
-                count += painted as usize;
-            }
-        }
-        count
+    /// `try_from_pixels` with no limits, for tests.
+    #[cfg(test)]
+    pub(crate) fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Self {
+        Self::try_from_pixels::<()>(width, height, pixels, 256, || Ok(()), || ())
+            .expect("no limits")
     }
 
     /// The pixels as row-major palette indices (`width * height` bytes, top row
@@ -300,13 +316,22 @@ mod tests {
     }
 
     #[test]
-    fn painted_tiles_counts_what_from_pixels_allocates() {
+    fn try_from_pixels_reserves_each_painted_tile_and_checks_pixels() {
         let mut pixels = vec![0u8; 130 * 70]; // 3×2 tiles
         pixels[0] = 1; // tile 0
         pixels[69 * 130 + 129] = 2; // tile 5 (bottom-right corner)
-        assert_eq!(Raster::painted_tiles(130, 70, &pixels), 2);
-        let r = Raster::from_pixels(130, 70, &pixels);
+        let mut reserved = 0;
+        let reserve = || {
+            reserved += 1;
+            Ok::<(), ()>(())
+        };
+        let r = Raster::try_from_pixels(130, 70, &pixels, 3, reserve, || ()).unwrap();
+        assert_eq!(reserved, 2);
         assert_eq!((0..6).filter(|&i| r.tile(i).is_some()).count(), 2);
+        // A pixel beyond the palette is an error.
+        assert!(Raster::try_from_pixels(130, 70, &pixels, 2, || Ok(()), || ()).is_err());
+        // And a refused reservation stops the build.
+        assert!(Raster::try_from_pixels(130, 70, &pixels, 3, || Err(()), || ()).is_err());
     }
 
     #[test]

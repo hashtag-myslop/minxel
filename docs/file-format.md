@@ -177,6 +177,8 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
   palette colors, or a color isn't `#rrggbb`;
 - there are no layers or more than 1000, a layer id is 0 or duplicated, or
   `nextLayerId` isn't greater than every layer id (live, or in history);
+- a layer name (in the manifest, a Rename entry or a layer blob) is longer
+  than 256 bytes of UTF-8;
 - `activeLayer` or the `activeChain`'s layer isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
@@ -194,11 +196,15 @@ compression or through counts. Readers should cap what a load may allocate
 and refuse files that exceed it, rather than run out of memory. The reference
 implementation charges file-controlled allocations at their real size before
 making them (zip entries at their declared size, decoded layer pixels,
-painted tiles, history entries and tiles, deleted layers), and releases
-temporary buffers once freed, so a budget (1 GiB by default, adjustable by
-the host) bounds the load's peak memory. It refuses a `manifest.json` larger
-than 16 MiB, and checks everything the manifest alone can show (ids, layer
-count, active layer) before decoding any pixels.
+painted tiles, history entries and tiles, deleted layers, the parsed
+manifest), and releases temporary buffers once freed, so a budget (1 GiB by
+default, adjustable by the host) bounds the load's peak memory. Before that,
+it refuses zips with more than 2,006 entries (twice what a 1000-layer file
+needs, leaving room for folder entries added by archive tools) and a
+`manifest.json` larger than the most the engine can write (~1.6 MiB), and it
+checks everything the manifest alone can show (ids, names, layer count,
+active layer) before decoding any pixels. zip64 archives are refused; no
+minxel file needs one.
 
 ## Versioning
 

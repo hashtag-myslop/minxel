@@ -48,6 +48,10 @@ pub const MAX_DIMENSION: u32 = 8192;
 /// layer history that's quadratically slow to validate.
 pub const MAX_LAYERS: usize = 1000;
 
+/// Longest layer name, in bytes of UTF-8 (256: plenty for a name, and a
+/// firm bound on how large a saved file's manifest can get).
+pub const MAX_NAME_BYTES: usize = 256;
+
 /// Which history chain undo and redo currently act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chain {
@@ -518,6 +522,9 @@ impl Document {
 
     pub fn rename_layer(&mut self, id: LayerId, name: String) -> Result<(), Error> {
         self.ensure_idle()?;
+        if name.len() > MAX_NAME_BYTES {
+            return Err(Error::NameTooLong);
+        }
         let index = self.index_of(id)?;
         if self.layers[index].name() != name {
             self.perform_layer_op(LayerOp::Rename { index, name });
@@ -1034,6 +1041,14 @@ mod tests {
         let r = d.revision();
         d.rename_layer(id, "Layer 1".into()).unwrap(); // and now not even that
         assert_eq!(d.revision(), r);
+    }
+
+    #[test]
+    fn layer_names_are_length_limited() {
+        let mut d = doc();
+        let id = d.active_layer();
+        assert!(d.rename_layer(id, "é".repeat(128)).is_ok()); // 256 bytes
+        assert_eq!(d.rename_layer(id, "x".repeat(257)), Err(Error::NameTooLong));
     }
 
     #[test]

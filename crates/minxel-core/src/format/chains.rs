@@ -36,7 +36,7 @@ use std::mem::size_of;
 
 use super::budget::Budget;
 use super::codec::{Reader, Writer};
-use crate::document::{Document, LayerOp};
+use crate::document::{Document, LayerOp, MAX_NAME_BYTES};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId, TileEdit};
@@ -227,11 +227,18 @@ fn read_chain<E>(
 /// Push onto a list, charging the budget whenever the list has to grow, for
 /// exactly the room added. (Letting `Vec` grow on its own would double its
 /// capacity behind the budget's back.)
+///
+/// Growing copies the list into a new, bigger block of memory, and both
+/// blocks exist during the copy. So the whole new block is charged first, and
+/// the old block's charge is released once it's gone. The budget then covers
+/// that brief overlap too.
 fn push_charged<T>(list: &mut Vec<T>, item: T, budget: &mut Budget) -> Result<(), Error> {
     if list.len() == list.capacity() {
-        let extra = list.capacity().max(4); // double, starting at 4
-        budget.charge(extra * size_of::<T>(), "history")?;
+        let old = list.capacity();
+        let extra = old.max(4); // double, starting at 4
+        budget.charge((old + extra) * size_of::<T>(), "history")?;
         list.reserve_exact(extra);
+        budget.release(old * size_of::<T>());
     }
     list.push(item);
     Ok(())
@@ -242,6 +249,11 @@ fn push_charged<T>(list: &mut Vec<T>, item: T, budget: &mut Budget) -> Result<()
 /// honest once the input buffer is released.
 fn read_name(r: &mut Reader, budget: &mut Budget) -> Result<String, Error> {
     let name = r.str()?;
+    if name.len() > MAX_NAME_BYTES {
+        return Err(Error::InvalidFile(format!(
+            "history: a layer name is longer than {MAX_NAME_BYTES} bytes"
+        )));
+    }
     budget.charge(name.len(), "history")?;
     Ok(name)
 }

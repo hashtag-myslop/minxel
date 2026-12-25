@@ -57,17 +57,21 @@ async function main() {
   const { doc, restored, problem, autosaveOff } = await openSession(core);
   const canvas = $<HTMLCanvasElement>("canvas");
   const renderer = new Renderer(canvas, doc);
-  if (restored) {
-    renderer.viewport.setState(restored.view);
+  // A damaged record could hold NaN or missing view fields. Only use a view
+  // whose every number is real, or fitting it would inherit the damage (e.g.
+  // fit keeps the current rotation's quarter turn).
+  const view = restored?.view;
+  const usable =
+    view !== undefined &&
+    [view.scale, view.rotation, view.x, view.y].every(Number.isFinite) &&
+    view.scale >= MIN_SCALE &&
+    view.scale <= MAX_SCALE;
+  if (usable) {
+    renderer.viewport.setState(view);
     // The window may have changed size or orientation since the save. If
     // the document's center would now be off-screen, fit it instead.
     const c = renderer.viewport.toScreen({ x: doc.width / 2, y: doc.height / 2 });
-    // Written as "not inside", so a damaged view (NaN anywhere makes every
-    // comparison false) also falls back to fit, as does a nonsense zoom.
-    const onScreen =
-      c.x >= 0 && c.y >= 0 && c.x <= canvas.clientWidth && c.y <= canvas.clientHeight;
-    const scale = renderer.viewport.scale;
-    if (!onScreen || !(scale >= MIN_SCALE && scale <= MAX_SCALE)) {
+    if (c.x < 0 || c.y < 0 || c.x > canvas.clientWidth || c.y > canvas.clientHeight) {
       renderer.fitToView(true);
     }
   } else {

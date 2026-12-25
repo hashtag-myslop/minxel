@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
-use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, Parts};
+use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId};
@@ -55,10 +55,24 @@ pub const FORMAT_VERSION: u32 = 1;
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
 
-/// Largest `manifest.json` accepted (16 MiB). Real manifests are a few KB;
-/// the cap bounds the memory JSON parsing needs, which the budget doesn't
-/// track in detail.
-const MAX_MANIFEST_BYTES: usize = 16 << 20;
+/// Largest `manifest.json` accepted, worked out from the document limits so
+/// that anything the engine saves always fits: per layer, a name of up to
+/// `MAX_NAME_BYTES` that JSON may escape at up to 6 bytes per byte (`\u0001`)
+/// plus ~128 bytes of fields; per palette slot, ~64 bytes; plus slack for
+/// the rest. About 1.6 MiB: real manifests are a few KB.
+const MAX_MANIFEST_BYTES: usize =
+    MAX_LAYERS * (6 * MAX_NAME_BYTES + 128) + MAX_SLOTS * 64 + 64 * 1024;
+
+/// Parsed JSON can take several times the memory of its text (each layer
+/// becomes a struct, lists grow by doubling), so parsing is charged at this
+/// multiple of the manifest's size, generously.
+const MANIFEST_PARSE_FACTOR: usize = 8;
+
+/// Most zip entries accepted: one per possible layer plus our three fixed
+/// entries, doubled as slack for archive tools that add folder entries
+/// (e.g. `layers/`) when re-zipping. Checked before the zip index is built,
+/// since that index costs memory in proportion to the entry count.
+const MAX_ZIP_ENTRIES: usize = 2 * (MAX_LAYERS + 3);
 
 // ----- manifest ---------------------------------------------------------------
 // `#[derive(Serialize, Deserialize)]` makes serde generate the JSON conversion.
@@ -230,6 +244,7 @@ fn invalid(message: impl Into<String>) -> Error {
 
 fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     let mut budget = Budget::new(limit);
+    check_zip_entry_count(bytes)?;
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| invalid(format!("not a .minxel file ({e})")))?;
 
@@ -239,6 +254,9 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     }
     release(&mut budget, mimetype);
     let manifest_bytes = read_entry(&mut zip, "manifest.json", &mut budget, MAX_MANIFEST_BYTES)?;
+    // Charged for the parsed form, and kept charged: the parsed manifest
+    // lives until the document is built.
+    budget.charge(MANIFEST_PARSE_FACTOR * manifest_bytes.len(), "manifest")?;
     let manifest: Manifest =
         serde_json::from_slice(&manifest_bytes).map_err(|e| invalid(format!("manifest: {e}")))?;
     release(&mut budget, manifest_bytes);
@@ -283,6 +301,15 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if manifest.layers.len() > MAX_LAYERS {
         return Err(invalid(format!("manifest: more than {MAX_LAYERS} layers")));
     }
+    if manifest
+        .layers
+        .iter()
+        .any(|l| l.name.len() > MAX_NAME_BYTES)
+    {
+        return Err(invalid(format!(
+            "manifest: a layer name is longer than {MAX_NAME_BYTES} bytes"
+        )));
+    }
     let live: Vec<u32> = manifest.layers.iter().map(|l| l.id).collect();
     validate_ids(&live, manifest.next_layer_id)?;
     if !live.contains(&manifest.active_layer) {
@@ -324,18 +351,27 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         let pixel_count = width as usize * height as usize;
         let decoder_memory = png_decoder_limit(width);
         budget.charge(decoder_memory + pixel_count, "layer pixels")?;
-        let pixels = decode_png(&png, width, height, palette.len(), decoder_memory)
+        let pixels = decode_png(&png, width, height, decoder_memory)
             .map_err(|e| invalid(format!("layer {}: {e}", info.id)))?;
         budget.release(decoder_memory);
         release(&mut budget, png);
-        // Kept: the layer's tile table and its painted tiles, counted from
-        // the pixels (an empty layer costs only its table).
-        let painted = Raster::painted_tiles(width, height, &pixels);
-        budget.charge(
-            bounds.tile_table_bytes() + painted * TILE_AREA,
-            "layer pixels",
+        // Kept: the layer's tile table, plus each painted tile, charged just
+        // before it's allocated. One pass also checks every pixel against the
+        // palette. (An empty layer costs only its table.)
+        budget.charge(bounds.tile_table_bytes(), "layer pixels")?;
+        let raster = Raster::try_from_pixels(
+            width,
+            height,
+            &pixels,
+            palette.len(),
+            || budget.charge(TILE_AREA, "layer pixels"),
+            || {
+                invalid(format!(
+                    "layer {}: pixel uses a missing palette slot",
+                    info.id
+                ))
+            },
         )?;
-        let raster = Raster::from_pixels(width, height, &pixels);
         release(&mut budget, pixels);
         layers.push(Layer::restore(
             LayerId(info.id),
@@ -393,6 +429,39 @@ fn read_entry(
     Ok(data)
 }
 
+/// Refuse zips with more entries than a minxel file could need, by reading
+/// the count from the end-of-central-directory record ourselves, *before*
+/// the zip library builds its index (which costs memory per entry).
+///
+/// The record sits at the very end of the file, followed only by an optional
+/// comment of up to 65535 bytes, so we search the last ~64 KiB backwards for
+/// its signature, as zip readers do. If it isn't found, the zip library will
+/// produce the proper error. The zip64 format (marked by a count of 0xFFFF)
+/// is only needed for archives far larger than any minxel file, so it's
+/// refused.
+fn check_zip_entry_count(bytes: &[u8]) -> Result<(), Error> {
+    const SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x05, 0x06]; // "PK\x05\x06"
+    const RECORD_LEN: usize = 22;
+    let search_from = bytes.len().saturating_sub(RECORD_LEN + 0xffff);
+    let Some(start) = (search_from..=bytes.len().saturating_sub(RECORD_LEN))
+        .rev()
+        .find(|&i| bytes[i..].starts_with(&SIGNATURE))
+    else {
+        return Ok(()); // not a zip (or damaged): ZipArchive::new will say so
+    };
+    // Bytes 10..12 of the record: total number of entries (little-endian).
+    let count = u16::from_le_bytes([bytes[start + 10], bytes[start + 11]]) as usize;
+    if count == 0xffff {
+        return Err(invalid(
+            "not a .minxel file (zip64 archives aren't supported)",
+        ));
+    }
+    if count > MAX_ZIP_ENTRIES {
+        return Err(invalid(format!("too many entries in the zip ({count})")));
+    }
+    Ok(())
+}
+
 /// Free a buffer and give its bytes back to the budget.
 fn release(budget: &mut Budget, buffer: Vec<u8>) {
     budget.release(buffer.capacity());
@@ -423,7 +492,6 @@ fn decode_png(
     bytes: &[u8],
     width: u32,
     height: u32,
-    palette_len: usize,
     decoder_memory: usize,
 ) -> Result<Vec<u8>, String> {
     let pixels = width as usize * height as usize;
@@ -452,9 +520,7 @@ fn decode_png(
     if buffer.len() != pixels {
         return Err("unexpected pixel data size".into());
     }
-    if buffer.iter().any(|&v| v as usize >= palette_len) {
-        return Err("pixel uses a missing palette slot".into());
-    }
+    // (Pixels are checked against the palette while building the raster.)
     Ok(buffer)
 }
 
