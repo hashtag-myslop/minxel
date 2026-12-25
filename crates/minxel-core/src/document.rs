@@ -738,9 +738,25 @@ impl Document {
     pub fn composite_rgba(&self) -> Vec<u8> {
         let (w, h) = (self.width as usize, self.height as usize);
         let mut out = vec![0u8; w * h * 4];
-
         let lut = self.palette_rgba();
+        self.for_each_visible_pixel(|offset, index| {
+            let (o, l) = (offset * 4, index as usize * 4);
+            out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
+        });
+        out
+    }
 
+    /// The one rule for flattening layers: visit every painted pixel of
+    /// every visible layer, bottom layer first, as `(offset, index)` where
+    /// `offset` is `y * width + x`. A later visit to the same offset is a
+    /// higher layer, so writing each visit over the last leaves the topmost
+    /// paint. (Layers are hard-edged indices, so there's no blending.)
+    ///
+    /// Walks tiles, skipping empty ones and clipping edge tiles to the
+    /// canvas, so empty areas and empty layers cost nothing. Used by
+    /// `composite_rgba` and PNG export.
+    pub(crate) fn for_each_visible_pixel(&self, mut visit: impl FnMut(usize, u8)) {
+        let (w, h) = (self.width as usize, self.height as usize);
         let tile = TILE_SIZE as usize;
         for layer in self.layers.iter().filter(|l| l.visible()) {
             let raster = layer.raster();
@@ -755,15 +771,12 @@ impl Document {
                     for tx in 0..tile.min(w - x0) {
                         let index = pixels[ty * tile + tx];
                         if index != TRANSPARENT {
-                            let o = ((y0 + ty) * w + x0 + tx) * 4;
-                            let l = index as usize * 4;
-                            out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
+                            visit((y0 + ty) * w + x0 + tx, index);
                         }
                     }
                 }
             }
         }
-        out
     }
 
     // ----- helpers ---------------------------------------------------------

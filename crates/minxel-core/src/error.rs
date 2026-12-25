@@ -60,8 +60,9 @@ pub enum Error {
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
     /// `export_png` was asked for a scale outside 1 to `MAX_EXPORT_SCALE`,
-    /// or one making the image bigger than `MAX_EXPORT_PIXELS`.
-    ExportTooLarge {
+    /// or one making the image bigger than `MAX_EXPORT_PIXELS` (so which
+    /// scales work depends on the canvas size).
+    InvalidExportScale {
         scale: u32,
     },
     /// Saving failed inside an encoder. Shouldn't happen; reported rather
@@ -106,7 +107,7 @@ impl fmt::Display for Error {
                 )
             }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
-            Error::ExportTooLarge { scale } => write!(
+            Error::InvalidExportScale { scale } => write!(
                 f,
                 "can't export at {scale}×: the scale must be 1 to {MAX_EXPORT_SCALE} and the image at most {MAX_EXPORT_PIXELS} pixels"
             ),

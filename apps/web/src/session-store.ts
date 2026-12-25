@@ -16,7 +16,10 @@ import type { ViewState } from "@minxel/render";
 
 /** Everything needed to pick up where the user left off. */
 export interface Session {
-  /** The document as `.minxel` bytes, history included. */
+  /**
+   * The document as `.minxel` bytes. Autosave includes history; an opened
+   * file is stored as it was (possibly saved without history).
+   */
   bytes: Uint8Array;
   /** Zoom, rotation and position. Absent: fit the document to the view. */
   view?: ViewState;

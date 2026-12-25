@@ -172,16 +172,19 @@ async function main() {
     return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
   };
 
+  // The most recent download's data. Kept until the next download rather
+  // than freed on a timer: iOS asks "Download?" first and reads the data
+  // only once answered, however long that takes. At most one file is held.
+  let lastDownload: string | undefined;
+
   /** Offer bytes to the user as a downloaded file. */
   function download(bytes: Uint8Array<ArrayBuffer>, name: string, type: string) {
-    const url = URL.createObjectURL(new Blob([bytes], { type }));
+    if (lastDownload) URL.revokeObjectURL(lastDownload);
+    lastDownload = URL.createObjectURL(new Blob([bytes], { type }));
     const link = document.createElement("a");
-    link.href = url;
+    link.href = lastDownload;
     link.download = name;
     link.click();
-    // Give the browser time to start the download before letting go of the
-    // data (iOS in particular reads it after the click returns).
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
   $("save-file").onclick = () =>
@@ -215,11 +218,18 @@ async function main() {
       $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
       return;
     }
-    // Keep the current pencil color if the opened palette has it.
+    // Keep the pencil's palette index if the opened file lists it (the color
+    // there may differ), and keep the eraser (0, never listed) as is.
     const listed = opened.palette().map((c) => c.index);
-    const keptColor = listed.includes(color) ? color : (listed[0] ?? 0);
+    const keptColor = color === 0 || listed.includes(color) ? color : (listed[0] ?? 0);
     opened.dispose();
-    if (!confirm(`Open ${file.name}? It replaces the current drawing.`)) return;
+    // With autosave off, the stored autosave couldn't be read at startup and
+    // was left alone in case it's recoverable. Opening a file overwrites it,
+    // so say so.
+    const replaces = autosaveOff
+      ? "It replaces the current drawing and the unreadable autosave."
+      : "It replaces the current drawing.";
+    if (!confirm(`Open ${file.name}? ${replaces}`)) return;
     discarding = true; // no autosave may overwrite it on the way out
     try {
       // No view: the opened document is fitted to the screen.

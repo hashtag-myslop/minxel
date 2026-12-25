@@ -148,6 +148,9 @@ still works. This is the tool for shrinking large working files.
   This is also a user-visible limit, not only a memory concern: every color
   added (even if later undone or removed) uses one of the 255 slots for good,
   so heavy palette experimentation can exhaust them with few colors listed.
+  Saving without history (`to_bytes_without_history`) is a natural moment to
+  reclaim unlisted slots: with no history left, only pixels can reference
+  them. Today it keeps them all.
 - Layer IDs are currently counters local to a document. Syncing across devices
   (see the note-taker brief) will need globally unique IDs. Decide when sync
   design starts.
@@ -293,9 +296,11 @@ history.bin           // every history chain, binary; deleted layers live inside
 ```
 
 - **Implemented in the engine** (`minxel-core/src/format/`), so every host
-  reads and writes identical files. `Document::to_bytes` / `from_bytes`.
+  reads and writes identical files. `Document::to_bytes` / `from_bytes`;
+  `to_bytes_without_history` for a history-free copy; `export_png` for an
+  indexed PNG of the visible layers.
 - **One format for autosave and real files.** Autosave keeps full history
-  (owner decision). A "flatten history" save option comes with manual save.
+  (owner decision). Manual save can leave history out (see §6).
 - **Deterministic:** the same document always produces the same bytes (fixed
   zip timestamps, fixed entry order), which helps diffing and sync.
 - **Loading trusts nothing:** every structure is validated (sizes, ids,
@@ -347,7 +352,7 @@ history.bin           // every history chain, binary; deleted layers live inside
 - **Cost:** the PNG, JSON and DEFLATE libraries grew the engine's
   WebAssembly from ~25 KB to ~220 KB gzipped.
 - **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
-  browsers) arrives with export in the next PR. Every autosave re-encodes the
+  browsers) is planned with the document library, which needs previews. Every autosave re-encodes the
   whole document and history on the main thread (reviewers measured ~60 ms
   for 33 MiB of history, ~600 ms for 300 MiB). For multi-hour sessions,
   measure first; the likely fix is incremental storage (saving only changed
@@ -472,7 +477,9 @@ freely (only the golden hashes need updating).
   Other formats (lossless WebP, GIF) can come later if wanted. **Done in
   phase 3:** `Document::export_png(scale)` (TS: `exportPng({ scale })`) writes
   the visible layers as an indexed PNG, optionally enlarged by a whole number
-  for sharing pixel art (up to 64×, at most 64 Mpx).
+  for sharing pixel art (up to 64×, at most 64 Mpx). Later: expose those
+  limits to hosts, so a real UI can offer only the scales that work for the
+  canvas size (the harness offers fixed choices and reports the error).
 - **Multi-tab and multi-document storage (future; review, 2026-12-24).** The
   harness keeps one session under one key. Two tabs overwrite each other
   (last writer wins), and set-aside `unreadable-*` sessions accumulate. The

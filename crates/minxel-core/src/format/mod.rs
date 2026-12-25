@@ -355,23 +355,15 @@ fn export_png(doc: &Document, scale: u32) -> Result<Vec<u8>, Error> {
         doc.height as u64 * scale as u64,
     );
     if !(1..=MAX_EXPORT_SCALE).contains(&scale) || width * height > MAX_EXPORT_PIXELS {
-        return Err(Error::ExportTooLarge { scale });
+        return Err(Error::InvalidExportScale { scale });
     }
     let failed = |e: png::EncodingError| Error::SaveFailed(e.to_string());
 
-    // Flatten at 1×: for each pixel, the topmost visible layer's index that
-    // isn't transparent. (Layers are hard-edged indices, so flattening is
-    // just "later layers win where they have paint".)
+    // Flatten at 1×, by the same rule as the screen (the topmost visible
+    // paint wins): one width × height buffer of indices.
     let (w, h) = (doc.width as usize, doc.height as usize);
     let mut flat = vec![TRANSPARENT; w * h];
-    for layer in doc.layers.iter().filter(|l| l.visible()) {
-        let pixels = layer.raster().to_pixels();
-        for (out, &index) in flat.iter_mut().zip(&pixels) {
-            if index != TRANSPARENT {
-                *out = index;
-            }
-        }
-    }
+    doc.for_each_visible_pixel(|offset, index| flat[offset] = index);
 
     // Write row by row, each row enlarged and repeated `scale` times, so the
     // enlarged image never exists in memory all at once.

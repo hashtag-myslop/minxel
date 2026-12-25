@@ -80,6 +80,8 @@ const RENAME: u8 = 3;
 // Generic over `W: Write`, so the same code can write into a Vec (tests) or
 // straight into a zip entry (saving).
 
+/// Write `history.bin`: the palette chain, the layers chain, then each
+/// layer's chain, in the layout described above.
 ///
 /// With `keep_history` false, every chain is written empty: the same layout,
 /// so files saved without history need nothing special to read.

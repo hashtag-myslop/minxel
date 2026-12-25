@@ -259,11 +259,33 @@ fn png_export_is_the_visible_picture_as_an_indexed_image() {
 }
 
 #[test]
+fn png_export_matches_the_screen_composite_across_tiles() {
+    // Several tiles with partial edge tiles, a hidden layer, unlisted colors:
+    // the PNG's pixels, looked up in its palette, are the RGBA composite.
+    let d = messy_document();
+    let (w, h, plte, _, indices) = decode_indexed(&d.export_png(1).unwrap());
+    assert_eq!((w, h), (d.width(), d.height()));
+    let rgba = d.composite_rgba();
+    for (i, &index) in indices.iter().enumerate() {
+        let expected = &rgba[i * 4..i * 4 + 4];
+        if index == 0 {
+            assert_eq!(expected[3], 0, "pixel {i} should be transparent");
+        } else {
+            let p = index as usize * 3;
+            assert_eq!(&plte[p..p + 3], &expected[..3], "pixel {i}");
+        }
+    }
+}
+
+#[test]
 fn png_export_refuses_absurd_sizes_and_open_edits() {
     let mut d = Document::new(4096, 4096, &[INK]).unwrap();
-    assert_eq!(d.export_png(0), Err(Error::ExportTooLarge { scale: 0 }));
-    assert_eq!(d.export_png(65), Err(Error::ExportTooLarge { scale: 65 }));
-    assert_eq!(d.export_png(3), Err(Error::ExportTooLarge { scale: 3 })); // 12288² px
+    assert_eq!(d.export_png(0), Err(Error::InvalidExportScale { scale: 0 }));
+    assert_eq!(
+        d.export_png(65),
+        Err(Error::InvalidExportScale { scale: 65 })
+    );
+    assert_eq!(d.export_png(3), Err(Error::InvalidExportScale { scale: 3 })); // 12288² px
     assert!(d.export_png(2).is_ok()); // 8192² px: the limit
     d.begin_edit().unwrap();
     assert_eq!(d.export_png(1), Err(Error::EditInProgress));
