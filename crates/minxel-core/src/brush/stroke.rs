@@ -26,7 +26,7 @@
 //! painted live is exactly what a recorded stroke will replay.
 
 use super::fill::{Filler, SpanSink, pixel_line};
-use super::geometry::{Affine, Vec2, flatten, long_axis, narrowest_width, polygon_area};
+use super::geometry::{Affine, Band, Vec2, flatten, merge_repeats, narrowest_band};
 use super::{Brush, Sample, snap_position};
 use crate::error::Error;
 
@@ -61,18 +61,15 @@ pub(crate) struct Stroke {
     /// stamp's size, it bounds the stamp, so stamps far off the canvas are
     /// skipped before any work.
     reach: f64,
-    /// The tip's two farthest-apart points: the line a thin stamp is drawn
-    /// as (see `thin_line`).
-    axis: (Vec2, Vec2),
-    /// Mean width (area ÷ length). A stamp whose mean width is under a
-    /// pixel is "thin" and also gets drawn as a one-pixel line.
-    mean_width: f64,
-    /// Narrowest width: stamp spacing is a fraction of it.
-    narrowest: f64,
+    /// The narrowest band the tip fits in. Its width sets stamp spacing;
+    /// a stamp whose band is under a pixel wide is "thin" and drawn as a
+    /// one-pixel line along the band's center line.
+    band: Band,
     /// Whether the brush's rotation turns the stamp. A round tip centered
     /// in its box, squashed evenly, looks the same at every angle, so it
-    /// isn't turned at all (turning the polygon that stands in for the
-    /// circle would only shuffle which pixels small stamps hit).
+    /// isn't turned at all, by the live rotation or the inner rotation
+    /// (turning the polygon that stands in for the circle would only shuffle
+    /// which pixels small stamps hit).
     turns: bool,
     samples: Vec<Sample>,
     /// The next curve segment to draw: between `samples[next]` and `[next + 1]`.
@@ -101,8 +98,14 @@ impl std::fmt::Debug for Stroke {
 
 impl Stroke {
     pub fn new(brush: Brush) -> Self {
-        let cage = Affine::scaling(brush.squash_x, brush.squash_y)
-            .after(Affine::rotation(brush.inner_rotation));
+        // A centered circle (after merging repeated points, as `flatten`
+        // does) with even squash: rotation changes nothing (see `turns`).
+        let centered_circle =
+            matches!(merge_repeats(&brush.tip)[..], [p] if p.x == 0.0 && p.y == 0.0);
+        let turns = !(centered_circle && brush.squash_x == brush.squash_y);
+        let inner_rotation = if turns { brush.inner_rotation } else { 0.0 };
+        let cage =
+            Affine::scaling(brush.squash_x, brush.squash_y).after(Affine::rotation(inner_rotation));
         // Curve detail for the tip: enough for the largest this stroke's
         // stamps can get.
         let outline: Vec<Vec2> = flatten(&brush.tip, brush.max_px_per_unit())
@@ -110,24 +113,13 @@ impl Stroke {
             .map(|p| cage.apply(p))
             .collect();
         let reach = outline.iter().map(|p| p.length()).fold(0.0, f64::max);
-        let axis = long_axis(&outline);
-        let length = axis.1.sub(axis.0).length();
-        let mean_width = if length > 0.0 {
-            polygon_area(&outline) / length
-        } else {
-            0.0
-        };
-        let narrowest = narrowest_width(&outline);
-        let centered_circle = matches!(brush.tip[..], [p] if p.x == 0.0 && p.y == 0.0);
-        let turns = !(centered_circle && brush.squash_x == brush.squash_y);
+        let band = narrowest_band(&outline);
         Self {
             brush,
             color: 0,
             outline,
             reach,
-            axis,
-            mean_width,
-            narrowest,
+            band,
             turns,
             samples: Vec::new(),
             next_segment: 0,
@@ -249,13 +241,16 @@ impl Stroke {
 
     /// Distance to the next stamp at this pressure, in pixels: the brush's
     /// spacing is a fraction of the stamp's *narrowest* width (a round
-    /// tip's diameter, a square's side, a nib's thickness). Measuring
-    /// across the narrow side means a thin tip moving sideways still
-    /// overlaps itself; a line tip, with no width, gets the minimum.
+    /// tip's diameter, a square's side, a nib's thickness), but at least of
+    /// one pixel, the width thin stamps are drawn at. Measuring across the
+    /// narrow side keeps a convex tip moving sideways overlapping itself at
+    /// small spacings; the one-pixel floor keeps large spacings meaningful
+    /// for line tips (hatching).
     fn spacing(&self, pressure: f64) -> f64 {
         let size = self.brush.size * self.brush.pressure_size.apply(pressure);
         let density = self.brush.pressure_density.apply(pressure).max(0.01);
-        (self.brush.spacing * size * self.narrowest / density).max(MIN_SPACING_PX)
+        let width = (size * self.band.width).max(1.0);
+        (self.brush.spacing * width / density).max(MIN_SPACING_PX)
     }
 
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
@@ -283,41 +278,45 @@ impl Stroke {
             .after(Affine::scaling(size, size))
             .after(Affine::rotation(rotation));
 
-        // A thin stamp (under a pixel wide on average: a line tip, a tiny
-        // or very squashed brush) would cover pixel centers only here and
-        // there, painting dots or a broken line. So it's drawn as a
-        // one-pixel line along its length instead. (The trade-off: a thin
-        // tip that is curved or V-shaped draws as a straight line. Under a
-        // pixel wide, its shape can't show anyway.)
-        let thin = self.mean_width * size < 1.0;
-        let covered = !thin && {
-            self.stamp_points.clear();
-            self.stamp_points
-                .extend(self.outline.iter().map(|&p| transform.apply(p)));
-            self.filler
-                .fill(&self.stamp_points, 0..canvas.height, sink)?
-        };
-        // A wider stamp that still covered no pixel center (a small shape
-        // between centers) gets the same line, so it never vanishes.
-        if !covered {
+        // A thin stamp, one whose narrowest band is under a pixel wide (a
+        // line tip, a sub-pixel capsule, a nib at light pressure), would
+        // cover pixel centers only here and there: dots or a broken line.
+        // It fits within a one-pixel band, so it's drawn as a one-pixel line
+        // along that band instead, whatever its shape.
+        if self.band.width * size < 1.0 {
             let (from, to) = self.thin_line(transform);
-            pixel_line(from, to, sink)?;
+            return pixel_line(from, to, sink);
+        }
+        self.stamp_points.clear();
+        self.stamp_points
+            .extend(self.outline.iter().map(|&p| transform.apply(p)));
+        let covered = self
+            .filler
+            .fill(&self.stamp_points, 0..canvas.height, sink)?;
+        if !covered {
+            // At least a pixel wide every way, yet between pixel centers:
+            // a small shape (under about 1.4 px). Paint the pixel under its
+            // middle, so it never vanishes.
+            let middle = snap(transform.apply(self.band.from.add(self.band.to).scale(0.5)));
+            pixel_line(middle, middle, sink)?;
         }
         Ok(())
     }
 
-    /// The line a thin stamp is drawn as: along its length (between its
-    /// two farthest-apart points), pulled in by half a pixel at each end.
-    /// The pull-in matches the pixel-center rule: a stamp up to a pixel long
-    /// paints exactly one pixel (the one under its middle), and a longer one
-    /// about one pixel per pixel of length, not one extra.
+    /// The line a thin stamp is drawn as: its band's center line, pulled in
+    /// by half a pixel at each end. The pull-in matches the pixel-center
+    /// rule: a stamp up to a pixel long paints exactly one pixel (the one
+    /// under its middle), and a longer one about one pixel per pixel of
+    /// length, not one extra.
     ///
     /// The ends are rounded to the 1/16-pixel grid, like stamp centers: a
     /// rotated outline carries float noise, and an end landing a rounding
     /// error either side of a pixel edge would otherwise pick either pixel.
     fn thin_line(&self, transform: Affine) -> (Vec2, Vec2) {
-        let snap = |p: Vec2| Vec2::new(snap_position(p.x), snap_position(p.y));
-        let (a, b) = (transform.apply(self.axis.0), transform.apply(self.axis.1));
+        let (a, b) = (
+            transform.apply(self.band.from),
+            transform.apply(self.band.to),
+        );
         let length = b.sub(a).length();
         if length <= 1.0 {
             let middle = snap(a.add(b).scale(0.5));
@@ -328,6 +327,10 @@ impl Stroke {
     }
 }
 
+/// A point rounded to the 1/16-pixel grid.
+fn snap(p: Vec2) -> Vec2 {
+    Vec2::new(snap_position(p.x), snap_position(p.y))
+}
 /// The turn from angle `a` to `b` (degrees) the short way round: −180..180.
 fn shortest_turn(a: f64, b: f64) -> f64 {
     let d = b - a;
@@ -672,6 +675,118 @@ mod tests {
             for y in 11..y_end {
                 assert!((0..64).any(|x| grid[y * 64 + x]), "{angle}°: row {y} empty");
             }
+        }
+    }
+
+    fn tip(points: &[(f64, f64)]) -> Vec<TipPoint> {
+        points
+            .iter()
+            .map(|&(x, y)| TipPoint { x, y, radius: 0.0 })
+            .collect()
+    }
+
+    const SQUARE: [(f64, f64); 4] = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
+
+    #[test]
+    fn a_self_crossing_tip_is_filled_not_thinned() {
+        // A bowtie: two triangles meeting at the middle. Its outline's
+        // signed area cancels to zero, but it is a wide shape; it must fill.
+        let mut bowtie = round(30.0);
+        bowtie.tip = tip(&[(-0.5, -0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, 0.5)]);
+        let n = count(&paint(bowtie, &[sample(32.0, 32.0)], 1));
+        assert!((400..=500).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn small_brushes_are_symmetric() {
+        // Turning the picture 90° turns the result 90°: a tap on a vertical
+        // pixel edge paints as many pixels as one on a horizontal edge.
+        for size in [1.1, 1.3, 1.4, 2.0, 2.5] {
+            let a = count(&paint(round(size), &[sample(20.0, 30.5)], 1));
+            let b = count(&paint(round(size), &[sample(20.5, 30.0)], 1));
+            assert_eq!(a, b, "size {size}");
+        }
+        // A plain square tip just over a pixel never paints a lone diagonal
+        // pair (the line along a farthest-apart diagonal used to).
+        let mut square = round(1.2);
+        square.tip = tip(&SQUARE);
+        for i in 0..16 {
+            for j in 0..16 {
+                let grid = paint(
+                    square.clone(),
+                    &[sample(20.0 + i as f64 / 16.0, 30.0 + j as f64 / 16.0)],
+                    1,
+                );
+                let painted: Vec<usize> = (0..64 * 64).filter(|&k| grid[k]).collect();
+                if let [a, b] = painted[..] {
+                    let (dx, dy) = ((a % 64).abs_diff(b % 64), (a / 64).abs_diff(b / 64));
+                    assert!(dx == 0 || dy == 0, "diagonal pair at offset {i},{j}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_rectangle_draws_along_its_length() {
+        // A square tip squashed to a fifth: under a pixel thick up to 5 px
+        // long. Moving along its length, it is one row, not a staircase
+        // tilted toward its diagonal.
+        let mut nib = round(4.0);
+        nib.tip = tip(&SQUARE);
+        nib.squash_y = 0.2;
+        for size in [3.0, 4.0, 4.9] {
+            for y in [20.0, 20.25, 20.75] {
+                let brush = Brush {
+                    size,
+                    ..nib.clone()
+                };
+                let grid = paint(brush, &[sample(10.0, y), sample(50.0, y)], 1);
+                let rows = (0..64)
+                    .filter(|&r| (0..64).any(|x| grid[r * 64 + x]))
+                    .count();
+                assert_eq!(rows, 1, "size {size}, y {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn spacing_still_works_for_line_tips() {
+        // A hatching brush: a line tip with stamps 3 px apart.
+        let mut hatch = line_tip(10.0, 0.0);
+        hatch.spacing = 3.0;
+        let mut stroke = Stroke::new(hatch);
+        let mut sink = |_: i32, _: i32, _: i32| Ok(());
+        stroke
+            .add(&[sample(5.0, 30.0), sample(50.0, 30.0)], CANVAS, &mut sink)
+            .unwrap();
+        stroke.finish(CANVAS, &mut sink).unwrap();
+        for pair in stroke.stamp_centers.windows(2) {
+            let gap = pair[1].sub(pair[0]).length();
+            assert!((gap - 3.0).abs() < 0.1, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn round_tips_ignore_inner_rotation_and_repeats() {
+        for size in [1.5, 2.0, 3.0, 4.0] {
+            let plain = paint(round(size), &[at(30.3, 30.7, 0.0)], 1);
+            let turned = Brush {
+                inner_rotation: 20.5,
+                ..round(size)
+            };
+            assert_eq!(
+                paint(turned, &[at(30.3, 30.7, 0.0)], 1),
+                plain,
+                "size {size}"
+            );
+            // The same circle given twice is still just a circle.
+            let mut doubled = round(size);
+            doubled.tip.push(doubled.tip[0]);
+            assert_eq!(
+                paint(doubled, &[at(30.3, 30.7, 20.5)], 1),
+                plain,
+                "size {size}"
+            );
         }
     }
 

@@ -207,16 +207,20 @@ describe("MinxelDocument", () => {
         doc.addSamples(samples.slice(i, i + golden.batch));
       }
       doc.endStroke();
-      // The layer's palette indices, row by row, gathered from its tiles
+      // The layer's palette indices, row by row, copied out of its tiles
       // (an empty tile has no view: all zeros).
       const indices = new Uint8Array(golden.width * golden.height);
       const tilesAcross = Math.ceil(golden.width / TILE_SIZE);
-      for (let y = 0; y < golden.height; y++) {
-        for (let x = 0; x < golden.width; x++) {
-          const tile = Math.floor(y / TILE_SIZE) * tilesAcross + Math.floor(x / TILE_SIZE);
-          const view = doc.tileView(doc.activeLayer, tile);
-          indices[y * golden.width + x] =
-            view?.[(y % TILE_SIZE) * TILE_SIZE + (x % TILE_SIZE)] ?? 0;
+      const tilesDown = Math.ceil(golden.height / TILE_SIZE);
+      for (let tile = 0; tile < tilesAcross * tilesDown; tile++) {
+        const view = doc.tileView(doc.activeLayer, tile);
+        if (!view) continue;
+        const left = (tile % tilesAcross) * TILE_SIZE;
+        const top = Math.floor(tile / tilesAcross) * TILE_SIZE;
+        for (let y = top; y < Math.min(top + TILE_SIZE, golden.height); y++) {
+          for (let x = left; x < Math.min(left + TILE_SIZE, golden.width); x++) {
+            indices[y * golden.width + x] = view[(y - top) * TILE_SIZE + (x - left)] ?? 0;
+          }
         }
       }
       doc.dispose();

@@ -140,8 +140,9 @@ brush's _color slots_, chosen when drawing, not to fixed palette indices.
   stroke record, so replay reproduces it.
 - **UX note:** the owner is left-handed. Until the proper UX pass makes
   everything ambidextrous, controls go in right-thumb range.
-- **Spacing**: distance between stamps, as a fraction of current size with a
-  pixel minimum.
+- **Spacing**: distance between stamps, as a fraction of the stamp's
+  narrowest width with a pixel minimum (refined in the brush core; see
+  §10b).
 - **Smoothing**: fit a curve (Catmull-Rom) through the samples instead of
   straight segments, fixing the faceted fast curves seen on 60 Hz devices
   (pen-test spike).
@@ -170,30 +171,38 @@ entry. That's a new format version (2). Version-1 files stay readable.
   `add_samples` / `end_stroke` / `cancel_stroke`; TS mirrors them on
   `MinxelDocument`, with samples packed into one array per batch.
 - **Fill rule:** a pixel is painted when its center is inside the stamp
-  polygon (nonzero winding). A stamp that covers no pixel center at all (a
-  two-point line tip, a small shape between centers) is drawn as a
-  one-pixel-wide line along its length instead, so it never vanishes and
-  keeps its angle. So is any **thin** stamp, under a pixel wide on average
-  (area ÷ length: line tips, sub-pixel capsules, squashed nibs at light
-  pressure), which would otherwise cover centers only here and there and
-  paint dots or broken lines. The line runs between the tip's two
-  farthest-apart points, pulled in half a pixel at each end, ends on the
-  1/16 px grid. Trade-off: a sub-pixel-thin tip that is curved or V-shaped
-  draws as a straight line (its shape can't show at that width anyway).
+  polygon (nonzero winding).
+- **Thin stamps:** every tip has a _narrowest band_: the thinnest strip
+  between two parallel lines that holds it (measured once per stroke, by
+  "rotating calipers" over its convex hull). A stamp whose band is under a
+  pixel wide (a line tip, a sub-pixel capsule, a nib at light pressure)
+  would cover pixel centers only here and there, painting dots or a broken
+  line. Since the whole shape fits in a one-pixel strip, it is drawn as a
+  one-pixel line along the band's center line instead, pulled in half a
+  pixel at each end, ends on the 1/16 px grid. Concave and self-crossing
+  tips are judged by their hull, so a V or a bowtie is only "thin" when it
+  really fits in a one-pixel strip.
+- **Tiny stamps:** a stamp at least a pixel wide every way can still miss
+  every pixel center (a shape under about 1.4 px, sitting between them). It
+  paints the pixel under its middle, so it never vanishes.
 - **Small brushes:** a 1-px round brush paints exactly the pixel under each
   stamp: one pixel per column (or row) of a horizontal (vertical) line at
   any sub-pixel offset, and diagonals as a staircase of single pixels (with
   some L-shaped corners; no "pixel-perfect" corner cleanup yet). Round tips
-  centered in their box, squashed evenly, ignore the brush's rotation
-  entirely (turning the polygon standing in for the circle would only
+  centered in their box, squashed evenly, ignore both the live rotation and
+  the inner rotation (turning the polygon standing in for the circle would only
   shuffle which pixels small stamps hit). Small circles get at least 8
   segments. A point exactly on a pixel edge belongs to the pixel left of /
   above it, matching the fill (which counts a shape's left and top edges as
   inside), and line endpoints are put in a fixed order, so a line tip
   turned 180° paints the same pixels.
-- **Spacing** is a fraction of the stamp's _narrowest_ width (a round tip's
-  diameter, a square's side, a nib's thickness), so thin tips moving
-  sideways still overlap; a line tip gets the 0.5 px minimum.
+- **Spacing** is a fraction of the stamp's narrowest width (its band: a
+  round tip's diameter, a square's side, a nib's thickness), but at least of
+  one pixel, the width thin stamps are drawn at; never under 0.5 px. So a
+  convex tip moving sideways overlaps itself at small spacings, and large
+  spacings still work for line tips (hatching). A concave tip with thin
+  features (a plus sign with thin arms) is measured by its hull and can
+  still leave gaps along those features unless spacing is lowered.
 - **Fill internals:** rows are scanned with an active-edge list; edges are
   stored top end first, so a shape's reversed edge pairs give bit-identical
   crossings; stamps are skipped before any work when their bounding circle
@@ -218,7 +227,7 @@ entry. That's a new format version (2). Version-1 files stay readable.
   a 4096² canvas. A floor on spacing could cap that if it ever matters.
 - **Determinism is tested:** `libm` is pinned to an exact version, JSON
   numbers parse exactly (`float_roundtrip`), and a golden-output test hashes
-  the pixels of eleven fixed brushes painting one fixed stroke
+  the pixels of twelve fixed brushes painting one fixed stroke
   (`crates/minxel-core/tests/golden-strokes.json`). Any change to brush
   pixels fails it, forcing a deliberate `ENGINE_VERSION` decision. The same
   fixture is checked natively (`cargo test`) and through the WebAssembly

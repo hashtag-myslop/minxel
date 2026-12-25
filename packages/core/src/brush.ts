@@ -48,7 +48,8 @@ export interface Brush {
   readonly size: number;
   /**
    * Stamp spacing as a fraction of the stamp's narrowest width: a round
-   * tip's diameter, a nib's thickness (default 0.1). Never under 0.5 px.
+   * tip's diameter, a nib's thickness, but at least 1 px (default 0.1).
+   * Stamps are never closer than 0.5 px.
    */
   readonly spacing?: number;
   /** Pressure → size multiplier (default: none). */

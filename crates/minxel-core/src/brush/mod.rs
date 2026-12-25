@@ -104,10 +104,11 @@ pub struct Brush {
     /// default (no pressure dynamics) it is simply the brush's size.
     pub size: f64,
     /// Distance between stamps, as a fraction of the stamp's narrowest width
-    /// (0.1 = a stamp every tenth of it). That's the diameter of a round
-    /// tip, the side of a square, the thickness of a squashed nib: measuring
-    /// the narrow side keeps thin tips gap-free when they move sideways.
-    /// Never under half a pixel.
+    /// (0.1 = a stamp every tenth of it): the diameter of a round tip, the
+    /// side of a square, the thickness of a squashed nib, but never less
+    /// than one pixel. Measuring the narrow side keeps convex tips
+    /// overlapping when they move sideways. Stamps are never closer than
+    /// half a pixel.
     #[serde(default = "default_spacing")]
     pub spacing: f64,
     /// Pressure → size multiplier.

@@ -176,7 +176,7 @@ pub(crate) fn flatten(points: &[TipPoint], px_per_unit: f64) -> Vec<Vec2> {
 
 /// Merge consecutive identical points (the outline is closed, so the last
 /// and first count as consecutive), keeping the bigger radius.
-fn merge_repeats(points: &[TipPoint]) -> Vec<TipPoint> {
+pub(crate) fn merge_repeats(points: &[TipPoint]) -> Vec<TipPoint> {
     let same = |a: &TipPoint, b: &TipPoint| a.x == b.x && a.y == b.y;
     let mut out: Vec<TipPoint> = Vec::with_capacity(points.len());
     for &p in points {
@@ -281,60 +281,72 @@ fn rounded_polygon(pts: &[Vec2], tip: &[TipPoint], px_per_unit: f64) -> Vec<Vec2
     out
 }
 
-/// The polygon's area (shoelace formula; always positive).
-pub(crate) fn polygon_area(points: &[Vec2]) -> f64 {
-    let n = points.len();
-    let doubled: f64 = (0..n).map(|i| points[i].cross(points[(i + 1) % n])).sum();
-    doubled.abs() / 2.0
+/// The narrowest band (strip between two parallel lines) a shape fits in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Band {
+    /// The band's width: the shape's narrowest width. Across a capsule, its
+    /// thickness; across a circle, its diameter. Zero for a line or a point.
+    pub width: f64,
+    /// The band's center line, over the shape's whole extent along it: the
+    /// line a shape too thin for pixels is drawn as.
+    pub from: Vec2,
+    pub to: Vec2,
 }
 
-/// Two points of the polygon that are (about) the farthest apart: the point
-/// farthest from the first point, then the point farthest from that. Exact
-/// for lines and for shapes symmetric along their length; close for others.
-/// Two linear passes.
-pub(crate) fn long_axis(points: &[Vec2]) -> (Vec2, Vec2) {
-    let farthest_from = |from: Vec2| {
-        let mut best = from;
-        for &p in points {
-            if p.sub(from).length() > best.sub(from).length() {
-                best = p;
-            }
-        }
-        best
-    };
-    let a = farthest_from(points[0]);
-    (a, farthest_from(a))
-}
-
-/// The polygon's narrowest width: the smallest gap between two parallel
-/// lines that hold it (across a capsule, its thickness; across a circle,
-/// its diameter). Zero for a line or a point.
+/// The narrowest band holding `points` (which must not be empty).
 ///
-/// "Rotating calipers": the narrowest width is always measured
-/// perpendicular to one of the convex hull's edges, and as we walk the
-/// edges in order, the hull point farthest from the current edge only ever
-/// moves forward. So one lap around the hull suffices.
-pub(crate) fn narrowest_width(points: &[Vec2]) -> f64 {
+/// "Rotating calipers": the narrowest band always has one side along one of
+/// the convex hull's edges, and as we walk the edges in order, the hull
+/// point farthest from the current edge only ever moves forward. So one lap
+/// around the hull checks every candidate.
+pub(crate) fn narrowest_band(points: &[Vec2]) -> Band {
     let hull = convex_hull(points.to_vec());
     let n = hull.len();
     if n < 3 {
-        return 0.0;
+        // A point or a line: no width, and the "band" is the line itself.
+        return Band {
+            width: 0.0,
+            from: hull[0],
+            to: hull[n - 1],
+        };
     }
     let mut far = 1; // index of the hull point farthest from the current edge
-    let mut narrowest = f64::INFINITY;
+    let mut best = (f64::INFINITY, 0); // (width, edge index)
     for i in 0..n {
         let (a, b) = (hull[i], hull[(i + 1) % n]);
         let edge = b.sub(a);
-        let length = edge.length();
         // Distance from the edge's line (positive inside: the hull is
         // counter-clockwise, so the inside is to the edge's left).
-        let distance = |p: Vec2| edge.cross(p.sub(a)) / length;
+        let distance = |p: Vec2| edge.cross(p.sub(a)) / edge.length();
         while distance(hull[(far + 1) % n]) > distance(hull[far]) {
             far = (far + 1) % n;
         }
-        narrowest = narrowest.min(distance(hull[far]));
+        if distance(hull[far]) < best.0 {
+            best = (distance(hull[far]), i);
+        }
     }
-    narrowest
+    // The band runs along the best edge: direction `along`, and `across`
+    // pointing inside. Its center line is half the width in from the edge,
+    // spanning the hull's extent along the edge.
+    let (width, i) = best;
+    let width = width.max(0.0); // rounding can dip a hair below 0 for flat shapes
+    let a = hull[i];
+    let along = hull[(i + 1) % n]
+        .sub(a)
+        .normalized()
+        .expect("hull edges have length");
+    let across = Vec2::new(-along.y, along.x);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in &hull {
+        let t = p.sub(a).dot(along);
+        (lo, hi) = (lo.min(t), hi.max(t));
+    }
+    let middle = a.add(across.scale(width / 2.0));
+    Band {
+        width,
+        from: middle.add(along.scale(lo)),
+        to: middle.add(along.scale(hi)),
+    }
 }
 
 /// Convex hull (Andrew's monotone chain), counter-clockwise in math axes.
@@ -510,22 +522,32 @@ mod tests {
     }
 
     #[test]
-    fn widths_and_axes_measure_the_shape() {
+    fn the_narrowest_band_fits_the_shape() {
         let v = Vec2::new;
-        // A 4 × 1 rectangle, turned 30°.
+        // A 4 × 1 rectangle, turned 30°: a band 1 wide, its center line the
+        // rectangle's long middle line (not its diagonal).
         let turn = Affine::rotation(30.0);
         let rect: Vec<Vec2> = [v(-2.0, -0.5), v(2.0, -0.5), v(2.0, 0.5), v(-2.0, 0.5)]
             .iter()
             .map(|&p| turn.apply(p))
             .collect();
-        assert!(close(narrowest_width(&rect), 1.0));
-        assert!(close(polygon_area(&rect), 4.0));
-        let (a, b) = long_axis(&rect);
-        assert!(close(b.sub(a).length(), 17.0_f64.sqrt())); // the diagonal
-        // A circle's narrowest width is about its diameter; a line has none.
+        let band = narrowest_band(&rect);
+        assert!(close(band.width, 1.0));
+        let (a, b) = (turn.apply(v(-2.0, 0.0)), turn.apply(v(2.0, 0.0)));
+        let same = |p: Vec2, q: Vec2| p.sub(q).length() < 1e-9;
+        assert!(
+            (same(band.from, a) && same(band.to, b)) || (same(band.from, b) && same(band.to, a)),
+            "{band:?}"
+        );
+        // A circle's band is about its diameter; a line's is the line.
         let circle = flatten(&[tp(0.0, 0.0, 0.5)], 400.0);
-        assert!((narrowest_width(&circle) - 1.0).abs() < 1e-3);
-        assert_eq!(narrowest_width(&[v(0.0, 0.0), v(3.0, 1.0)]), 0.0);
+        assert!((narrowest_band(&circle).width - 1.0).abs() < 1e-3);
+        let line = narrowest_band(&[v(0.0, 0.0), v(3.0, 1.0)]);
+        assert_eq!(line.width, 0.0);
+        assert_eq!((line.from, line.to), (v(0.0, 0.0), v(3.0, 1.0)));
+        // Collinear points are a line too.
+        let flat = narrowest_band(&[v(0.0, 0.0), v(1.0, 1.0), v(2.0, 2.0)]);
+        assert_eq!(flat.width, 0.0);
     }
 
     #[test]
