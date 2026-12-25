@@ -176,6 +176,99 @@ fn layer_pngs_open_in_ordinary_decoders() {
     assert_eq!(buf[7], 0); // the next pixel: transparent (alpha 0)
 }
 
+#[test]
+fn saving_without_history_keeps_the_picture_and_drops_the_past() {
+    let original = messy_document();
+    let flat = Document::from_bytes(&original.to_bytes_without_history().unwrap()).unwrap();
+    // Same picture, palette and layers...
+    assert_eq!(flat.composite_rgba(), original.composite_rgba());
+    assert_eq!(flat.palette().slots(), original.palette().slots());
+    let layers = |d: &Document| {
+        d.layers()
+            .iter()
+            .map(|l| {
+                (
+                    l.id(),
+                    l.name().to_string(),
+                    l.visible(),
+                    l.raster().to_pixels(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layers(&flat), layers(&original));
+    // ...and no history anywhere.
+    assert!(!flat.can_undo() && !flat.can_redo());
+    for chain in [Chain::Palette, Chain::Layers] {
+        assert_eq!(flat.history_lens(chain), Some((0, 0)));
+    }
+    for layer in flat.layers() {
+        assert_eq!(flat.history_lens(Chain::Layer(layer.id())), Some((0, 0)));
+    }
+    // Smaller, and a working document: it can be drawn on and saved again.
+    assert!(
+        original.to_bytes_without_history().unwrap().len() < original.to_bytes().unwrap().len()
+    );
+    let mut again = flat;
+    stroke(&mut again, (1, 1), (9, 1), 2);
+    assert!(again.can_undo());
+    round_trip(&again);
+}
+
+/// Decode a PNG as an indexed image: (width, height, palette RGB, tRNS, indices).
+fn decode_indexed(bytes: &[u8]) -> (u32, u32, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut buf).unwrap();
+    assert_eq!(frame.color_type, png::ColorType::Indexed);
+    assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+    let info = reader.info();
+    let plte = info.palette.as_ref().unwrap().to_vec();
+    let trns = info.trns.as_ref().unwrap().to_vec();
+    buf.truncate(frame.buffer_size());
+    (frame.width, frame.height, plte, trns, buf)
+}
+
+#[test]
+fn png_export_is_the_visible_picture_as_an_indexed_image() {
+    let mut d = Document::new(6, 4, &[INK, RED]).unwrap();
+    let bottom = d.active_layer();
+    stroke(&mut d, (0, 0), (5, 0), 1); // ink along the top row
+    let top = d.add_layer().unwrap();
+    stroke(&mut d, (2, 0), (3, 0), 2); // red over part of it
+    let hidden = d.add_layer().unwrap();
+    stroke(&mut d, (0, 3), (5, 3), 1); // ink along the bottom, hidden
+    d.set_layer_visible(hidden, false).unwrap();
+    let _ = (bottom, top);
+
+    let (w, h, plte, trns, pixels) = decode_indexed(&d.export_png(1).unwrap());
+    assert_eq!((w, h), (6, 4));
+    assert_eq!(&plte[3..9], &[34, 32, 52, 190, 50, 40]); // slots 1 and 2: ink, red
+    assert_eq!(trns, vec![0]); // index 0 transparent, the rest opaque
+    assert_eq!(&pixels[0..6], &[1, 1, 2, 2, 1, 1]); // the top layer wins
+    assert_eq!(&pixels[18..24], &[0; 6]); // the hidden layer doesn't show
+
+    // Scaled: every pixel a 3×3 block.
+    let (w, h, _, _, big) = decode_indexed(&d.export_png(3).unwrap());
+    assert_eq!((w, h), (18, 12));
+    for y in 0..12 {
+        for x in 0..18 {
+            assert_eq!(big[y * 18 + x], pixels[(y / 3) * 6 + x / 3], "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn png_export_refuses_absurd_sizes_and_open_edits() {
+    let mut d = Document::new(4096, 4096, &[INK]).unwrap();
+    assert_eq!(d.export_png(0), Err(Error::ExportTooLarge { scale: 0 }));
+    assert_eq!(d.export_png(65), Err(Error::ExportTooLarge { scale: 65 }));
+    assert_eq!(d.export_png(3), Err(Error::ExportTooLarge { scale: 3 })); // 12288² px
+    assert!(d.export_png(2).is_ok()); // 8192² px: the limit
+    d.begin_edit().unwrap();
+    assert_eq!(d.export_png(1), Err(Error::EditInProgress));
+}
+
 // ----- rejecting bad files ----------------------------------------------------
 
 /// Read one entry out of a .minxel archive.

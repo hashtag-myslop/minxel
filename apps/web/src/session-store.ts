@@ -18,8 +18,8 @@ import type { ViewState } from "@minxel/render";
 export interface Session {
   /** The document as `.minxel` bytes, history included. */
   bytes: Uint8Array;
-  /** Zoom, rotation and position. */
-  view: ViewState;
+  /** Zoom, rotation and position. Absent: fit the document to the view. */
+  view?: ViewState;
   /** The pencil's palette index. */
   color: number;
   /** When it was saved (milliseconds since 1970, from Date.now()). */

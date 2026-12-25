@@ -301,7 +301,8 @@ Smaller PRs than the file-format one, each one feature branch:
    guide grid in the renderer at high zoom.
 2. **Stroke records**: samples (as the quantized integers) + brush snapshot +
    engine version stored in history and in the file format (version 2), and
-   replay.
+   replay. **Deferred** (owner, 2026-12-25) until minxel is usable for long
+   sessions and brush changes settle: see `architecture.md` §6.
 3. **Tip editor** in the debug page.
 4. **Stamp textures**, rotation jitter and scatter (with pressure dynamics), a texture editor.
 5. **Tile textures**, square first, then hex and triangle.

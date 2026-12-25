@@ -188,6 +188,11 @@ pixels and history included, inside an Insert entry's layer blob.
 
 A reader that only wants the current picture can ignore `history.bin`.
 
+A file **saved without history** (`Document::to_bytes_without_history`) has
+the same layout with every chain empty (two zero lengths each), so it needs
+nothing special to read. Its deleted layers are gone with the history that
+held them.
+
 ## Validity rules
 
 A reader must refuse a file (not crash or half-load it) if any of these fail:

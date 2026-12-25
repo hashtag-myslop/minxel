@@ -151,6 +151,20 @@ impl WasmDocument {
         self.inner.to_bytes().map_err(js)
     }
 
+    /// Save without history (same picture, no undo/redo). See
+    /// `Document::to_bytes_without_history`.
+    #[wasm_bindgen(js_name = toBytesWithoutHistory)]
+    pub fn to_bytes_without_history(&self) -> Result<Vec<u8>, JsError> {
+        self.inner.to_bytes_without_history().map_err(js)
+    }
+
+    /// The visible layers as an indexed PNG, each pixel enlarged to a
+    /// `scale × scale` block. See `Document::export_png`.
+    #[wasm_bindgen(js_name = exportPng)]
+    pub fn export_png(&self, scale: f64) -> Result<Vec<u8>, JsError> {
+        self.inner.export_png(int(scale, "scale")?).map_err(js)
+    }
+
     /// Bumped on every change worth saving. See `Document::revision`.
     pub fn revision(&self) -> u32 {
         self.inner.revision()

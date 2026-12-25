@@ -160,6 +160,77 @@ async function main() {
       $("notice").textContent = `couldn't start a new document: ${message(error)}`;
     }
   };
+  // ----- files ----------------------------------------------------------------
+  // Saving and exporting hand the browser a file to download. Opening reads a
+  // file, checks it opens, and makes it the autosaved session, then reloads:
+  // the same path as restoring after a reload, so there's one way in.
+
+  /** A local date and time for file names, like 2026-12-25-1430. */
+  const stamp = () => {
+    const d = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+  };
+
+  /** Offer bytes to the user as a downloaded file. */
+  function download(bytes: Uint8Array<ArrayBuffer>, name: string, type: string) {
+    const url = URL.createObjectURL(new Blob([bytes], { type }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    // Give the browser time to start the download before letting go of the
+    // data (iOS in particular reads it after the click returns).
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  $("save-file").onclick = () =>
+    act(() => {
+      const history = $<HTMLInputElement>("save-history").checked;
+      // application/octet-stream: browsers keep the .minxel name as given.
+      download(doc.save({ history }), `minxel-${stamp()}.minxel`, "application/octet-stream");
+    });
+
+  $("export-png").onclick = () =>
+    act(() => {
+      const scale = Number($<HTMLSelectElement>("export-scale").value);
+      const suffix = scale === 1 ? "" : `@${scale}x`;
+      download(doc.exportPng({ scale }), `minxel-${stamp()}${suffix}.png`, "image/png");
+    });
+
+  const fileInput = $<HTMLInputElement>("file-input");
+  // No `accept` filter: iOS greys out files whose type it doesn't know, and
+  // it doesn't know .minxel. The engine checks the contents instead.
+  $("open-file").onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = ""; // so choosing the same file again still fires
+    if (!file) return;
+    let bytes: Uint8Array;
+    let opened: MinxelDocument;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      opened = core.openDocument(bytes); // refuses anything that isn't a sound .minxel
+    } catch (error) {
+      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+      return;
+    }
+    // Keep the current pencil color if the opened palette has it.
+    const listed = opened.palette().map((c) => c.index);
+    const keptColor = listed.includes(color) ? color : (listed[0] ?? 0);
+    opened.dispose();
+    if (!confirm(`Open ${file.name}? It replaces the current drawing.`)) return;
+    discarding = true; // no autosave may overwrite it on the way out
+    try {
+      // No view: the opened document is fitted to the screen.
+      await saveSession({ bytes, color: keptColor, savedAt: Date.now() });
+      location.reload();
+    } catch (error) {
+      discarding = autosaveOff;
+      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+    }
+  };
+
   $("toggle-panel").onclick = (e) => {
     const hidden = $("panel").classList.toggle("hidden");
     (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";

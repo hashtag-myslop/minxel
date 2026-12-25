@@ -128,6 +128,24 @@
       </div>
     </section>
     <section>
+      <h2>File</h2>
+      <div class="row">
+        <button id="save-file" title="Download this drawing as a .minxel file">save</button>
+        <label title="Include undo history. Without it the file is smaller, and opens with nothing to undo."><input type="checkbox" id="save-history" checked> with history</label>
+      </div>
+      <div class="row">
+        <button id="open-file" title="Open a .minxel file, replacing this drawing">open…</button>
+        <input type="file" id="file-input" hidden>
+      </div>
+      <div class="row">
+        <button id="export-png" title="Download the visible layers as an indexed PNG">export PNG</button>
+        <label>at <select id="export-scale">
+          <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+          <option value="8">8×</option><option value="16">16×</option>
+        </select></label>
+      </div>
+    </section>
+    <section>
       <h2>Layers (top first)</h2>
       <div class="layers" id="layers"></div>
       <div class="row">

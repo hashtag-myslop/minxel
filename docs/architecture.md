@@ -371,17 +371,24 @@ See `docs/note-taker-design.md` for the main consumer of this contract.
 
 Each item is one or more feature branches, following the workflow in `CLAUDE.md`. Phase 3's
 remaining part (download/open `.minxel` files with optional flatten, indexed PNG export) was
-put after the brush engine on 2026-12-25.
+put after the brush engine on 2026-12-25, and done right after it; a document library (several
+drawings in browser storage) comes next.
 
-| Phase | Feature                                                                    | Status      |
-| ----- | -------------------------------------------------------------------------- | ----------- |
-| 0     | Toolchain and scaffold                                                     | done        |
-| 1     | Core document model: palette, layers, history chains                       | done (#1)   |
-| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)          | done (#2)   |
-| 3     | File format (`.minxel`) and autosave (#3); file download/open + PNG export | partly done |
-| 4     | Brush engine (design: `docs/brush-engine.md`)                              | in progress |
-| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | planned     |
-| 6     | Embedding API, packaging, Tauri desktop shell                              | planned     |
+**Stroke records deferred (owner, 2026-12-25).** Recording strokes for replay (brush engine
+PR 2) waits until minxel is usable for long sessions and the owner's changes to how brushes
+feel have settled: once strokes are recorded, every change to brush pixels needs an
+`ENGINE_VERSION` bump and the old rules kept for replay. Until then, brush pixels can change
+freely (only the golden hashes need updating).
+
+| Phase | Feature                                                                    | Status    |
+| ----- | -------------------------------------------------------------------------- | --------- |
+| 0     | Toolchain and scaffold                                                     | done      |
+| 1     | Core document model: palette, layers, history chains                       | done (#1) |
+| 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)          | done (#2) |
+| 3     | File format (`.minxel`) and autosave (#3); file download/open + PNG export | done      |
+| 4     | Brush engine (#4, #5); stroke records deferred (see below)                 | core done |
+| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | planned   |
+| 6     | Embedding API, packaging, Tauri desktop shell                              | planned   |
 
 ### Requirements collected along the way
 
@@ -451,16 +458,21 @@ put after the brush engine on 2026-12-25.
   needed, especially on lightweight devices, add automatic history trimming
   (keep the last N actions per chain, flatten the rest into the layer's
   pixels).
-- **Manual save: optional "flatten history" (owner).** Saving a working file
-  offers to drop history, keeping palette-indexed layers. Same mechanism as
-  the per-layer flatten in §2.
+- **Manual save: optional "flatten history" (owner; done in phase 3).**
+  Saving a working file offers to drop history, keeping palette-indexed
+  layers: `Document::to_bytes_without_history` (TS: `save({ history: false })`),
+  the same format with every chain empty. The harness's File section has it
+  as a "with history" checkbox.
 - **Long-term readable exports (owner).** If the notes app ever dies, drawings
   must still open in ordinary software. Export to common image formats, with
   **PNG as the default**. PNG has an _indexed-color_ mode (a palette of up to
   256 colors, plus a transparency entry for index 0), which matches minxel's
   pixel model exactly: a flattened document exports losslessly as an 8-bit
   indexed PNG, small and readable everywhere, with the palette preserved.
-  Other formats (lossless WebP, GIF) can come later if wanted.
+  Other formats (lossless WebP, GIF) can come later if wanted. **Done in
+  phase 3:** `Document::export_png(scale)` (TS: `exportPng({ scale })`) writes
+  the visible layers as an indexed PNG, optionally enlarged by a whole number
+  for sharing pixel art (up to 64×, at most 64 Mpx).
 - **Multi-tab and multi-document storage (future; review, 2026-12-24).** The
   harness keeps one session under one key. Two tabs overwrite each other
   (last writer wins), and set-aside `unreadable-*` sessions accumulate. The

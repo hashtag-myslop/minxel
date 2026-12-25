@@ -38,7 +38,7 @@ mod container;
 pub use budget::DEFAULT_LOAD_BUDGET;
 
 use std::collections::HashSet;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::mem::size_of;
 
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_N
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId};
-use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot};
+use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
 use container::{Method, ZipReader, ZipWriter};
@@ -213,10 +213,37 @@ impl Document {
     /// but no history entry yet, so it can't be saved consistently. End or
     /// cancel the edit first.
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        self.save_bytes(true)
+    }
+
+    /// Save without history: the same pixels, palette and layers, but no
+    /// undo or redo (and so no deleted layers, which live in history). For
+    /// handing a finished piece on, or a smaller file. The open document
+    /// keeps its history.
+    pub fn to_bytes_without_history(&self) -> Result<Vec<u8>, Error> {
+        self.save_bytes(false)
+    }
+
+    fn save_bytes(&self, keep_history: bool) -> Result<Vec<u8>, Error> {
         if self.is_editing() {
             return Err(Error::EditInProgress);
         }
-        save(self).map_err(|e| Error::SaveFailed(e.to_string()))
+        save(self, keep_history).map_err(|e| Error::SaveFailed(e.to_string()))
+    }
+
+    /// The visible layers flattened into an 8-bit **indexed PNG**: the
+    /// document's palette as the PNG's palette, index 0 transparent. Any
+    /// image viewer shows the right colors, and pixel-art tools read the
+    /// palette back.
+    ///
+    /// `scale` enlarges every pixel to a `scale × scale` block (nearest
+    /// neighbor), for sharing small pixel art. 1 to `MAX_EXPORT_SCALE`, and
+    /// the image may not exceed `MAX_EXPORT_PIXELS`.
+    pub fn export_png(&self, scale: u32) -> Result<Vec<u8>, Error> {
+        if self.is_editing() {
+            return Err(Error::EditInProgress);
+        }
+        export_png(self, scale)
     }
 
     /// Load a document from `.minxel` bytes, validating everything. Refuses
@@ -237,7 +264,7 @@ impl Document {
 
 /// Write the archive. Errors here would be internal (zip/PNG encoder
 /// failures), not bad input, so `to_bytes` reports them as `SaveFailed`.
-fn save(doc: &Document) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let manifest = Manifest {
         format: "minxel".into(),
         version: FORMAT_VERSION,
@@ -284,7 +311,7 @@ fn save(doc: &Document) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     // Streamed: the history goes straight into the compressor in small
     // chunks, never existing uncompressed in memory all at once.
     zip.add_streamed("history.bin", Method::Deflated, |out| {
-        chains::encode(doc, out)
+        chains::encode(doc, out, keep_history)
     })?;
     Ok(zip.finish()?)
 }
@@ -311,6 +338,68 @@ fn encode_png(raster: &Raster, plte: &[u8], trns: &[u8]) -> Result<Vec<u8>, png:
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&raster.to_pixels())?;
     writer.finish()?;
+    Ok(out)
+}
+
+// ----- PNG export -----------------------------------------------------------
+
+/// Largest `export_png` scale.
+pub const MAX_EXPORT_SCALE: u32 = 64;
+/// Most pixels an exported PNG may have (width × height after scaling):
+/// 64 Mpx, e.g. 8192 × 8192. Keeps the encoder's memory sane on any device.
+pub const MAX_EXPORT_PIXELS: u64 = 1 << 26;
+
+fn export_png(doc: &Document, scale: u32) -> Result<Vec<u8>, Error> {
+    let (width, height) = (
+        doc.width as u64 * scale as u64,
+        doc.height as u64 * scale as u64,
+    );
+    if !(1..=MAX_EXPORT_SCALE).contains(&scale) || width * height > MAX_EXPORT_PIXELS {
+        return Err(Error::ExportTooLarge { scale });
+    }
+    let failed = |e: png::EncodingError| Error::SaveFailed(e.to_string());
+
+    // Flatten at 1×: for each pixel, the topmost visible layer's index that
+    // isn't transparent. (Layers are hard-edged indices, so flattening is
+    // just "later layers win where they have paint".)
+    let (w, h) = (doc.width as usize, doc.height as usize);
+    let mut flat = vec![TRANSPARENT; w * h];
+    for layer in doc.layers.iter().filter(|l| l.visible()) {
+        let pixels = layer.raster().to_pixels();
+        for (out, &index) in flat.iter_mut().zip(&pixels) {
+            if index != TRANSPARENT {
+                *out = index;
+            }
+        }
+    }
+
+    // Write row by row, each row enlarged and repeated `scale` times, so the
+    // enlarged image never exists in memory all at once.
+    let (plte, trns) = png_palette(&doc.palette);
+    let mut out = Vec::new();
+    // In a block: the encoder borrows `out` until it's done.
+    {
+        let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_palette(plte);
+        encoder.set_trns(trns);
+        encoder.set_compression(png::Compression::Balanced);
+        let mut writer = encoder.write_header().map_err(failed)?;
+        let mut stream = writer.stream_writer().map_err(failed)?;
+        let scale = scale as usize;
+        let mut row = Vec::with_capacity(w * scale);
+        for source in flat.chunks_exact(w) {
+            row.clear();
+            row.extend(source.iter().flat_map(|&i| std::iter::repeat_n(i, scale)));
+            for _ in 0..scale {
+                stream
+                    .write_all(&row)
+                    .map_err(|e| Error::SaveFailed(e.to_string()))?;
+            }
+        }
+        stream.finish().map_err(failed)?;
+    }
     Ok(out)
 }
 
