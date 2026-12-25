@@ -196,7 +196,11 @@ export class MinxelDocument {
     this.#wasm.drawLine(x0, y0, x1, y1, color);
   }
 
-  /** Close the edit. Returns whether any pixel actually changed. */
+  /**
+   * Close the edit. Returns whether any pixel actually changed. An edit that
+   * changed nothing acts like `cancelEdit`: nothing is recorded, and undo/redo
+   * go back to the chain that was active before `beginEdit`.
+   */
   endEdit(): boolean {
     return this.#wasm.endEdit();
   }

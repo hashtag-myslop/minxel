@@ -311,9 +311,18 @@ impl Document {
 
     /// Finish the edit, recording it in the active layer's history.
     /// Returns whether any pixel changed.
+    ///
+    /// An edit that changed nothing (e.g. tapping a pixel already that color,
+    /// or erasing empty space) is treated like a cancelled one: no history
+    /// entry, and the chain that was active before it comes back. Accidental
+    /// no-op taps are common, and shouldn't redirect the next undo away from,
+    /// say, a palette edit the user just made. (Owner decision, 2026-12-24.)
     pub fn end_edit(&mut self) -> Result<bool, Error> {
         let changed = self.active_mut().end_edit()?;
-        self.chain_before_edit = None;
+        let before = self.chain_before_edit.take();
+        if let (false, Some(chain)) = (changed, before) {
+            self.active_chain = chain;
+        }
         Ok(changed)
     }
 
@@ -860,6 +869,23 @@ mod tests {
         // So undo now hits the recolor, as the user would expect.
         d.undo().unwrap();
         assert_eq!(d.palette().color(1), Some(INK));
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_restores_the_previous_chain() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        d.set_color(1, RED).unwrap();
+        d.begin_edit().unwrap();
+        d.set_pixel(5, 5, 0).unwrap(); // erase where nothing is drawn
+        assert!(!d.end_edit().unwrap());
+        assert_eq!(d.active_chain(), Chain::Palette);
+
+        // A stroke that does change something still claims its layer's chain.
+        d.begin_edit().unwrap();
+        d.set_pixel(5, 5, 1).unwrap();
+        assert!(d.end_edit().unwrap());
+        assert_eq!(d.active_chain(), Chain::Layer(layer));
     }
 
     #[test]

@@ -56,6 +56,9 @@ A document has several independent history **chains**:
   - _Deleting a layer keeps the whole layer_, pixels and history chain included,
     inside the layers-chain entry. Undoing the delete brings it back exactly as
     it was, history and all.
+- **Edits that leave no trace don't claim a chain (owner, 2026-12-24).** A
+  cancelled edit, or one that changed no pixels (a no-op tap), restores
+  whichever chain was active before it, so it can't redirect the next undo.
 - **Not recorded in any chain:** view state such as layer visibility, the
   selected layer and the selected color.
 - **When the active layer is removed** (deleted, or its add undone), the
