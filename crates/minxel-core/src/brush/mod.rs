@@ -32,6 +32,10 @@ pub const ENGINE_VERSION: u32 = 1;
 /// [`ENGINE_VERSION`]: this one changes when fields are added or change
 /// meaning, that one when the pixels change. A brush from a newer minxel is
 /// refused with a clear message rather than misread.
+///
+/// Version 1 isn't frozen yet: nothing stores or exports brushes, so fields
+/// are still added to it in place (as `pixelPerfect` was). It freezes once
+/// brushes are stored in files or shared.
 pub const BRUSH_FORMAT_VERSION: u32 = 1;
 
 /// Most points a tip outline may have.
@@ -117,10 +121,11 @@ pub struct Brush {
     /// Pressure → stamp density multiplier (2 = stamps twice as close).
     #[serde(default)]
     pub pressure_density: PressureCurve,
-    /// "Pixel perfect" (default on): where the brush is small enough that
-    /// each stamp is a single pixel, the stroke is drawn as a clean pixel
-    /// path, with L-shaped corners removed (the pixel-art convention, as in
-    /// Aseprite). Has no effect on bigger stamps. See `stroke`.
+    /// "Pixel perfect" (default on): stamps that paint a single pixel (a
+    /// 1-px brush, or stamps up to 2 px across that happen to, as in a
+    /// tapering tail) are drawn as a clean pixel path, with L-shaped corners
+    /// removed (the pixel-art convention, as in Aseprite). Stamps painting
+    /// more pixels are unaffected. See `stroke::PixelPath`.
     #[serde(default = "yes")]
     pub pixel_perfect: bool,
 }

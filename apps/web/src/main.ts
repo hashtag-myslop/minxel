@@ -101,6 +101,9 @@ async function main() {
   gridToggle.onchange = () => {
     renderer.grid = gridToggle.checked;
   };
+  // Browsers (Firefox especially) restore checkbox states on reload: start
+  // from whatever the box shows.
+  renderer.grid = gridToggle.checked;
 
   function renderBrushControls() {
     $("presets").replaceChildren(

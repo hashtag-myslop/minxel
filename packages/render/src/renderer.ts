@@ -149,24 +149,36 @@ void main() {
 }`;
 
 /**
- * Drawn over the layers at high zoom: a thin line along every document pixel
- * edge, for pixel art. Each screen pixel works out how far it is from the
- * nearest pixel edge, measured in screen pixels (`fwidth` says how many
- * document pixels one screen pixel spans), and only those within half a
- * screen pixel of an edge draw: lines one screen pixel wide at any zoom or
- * rotation. Mid-gray at partial opacity shows on light and dark colors alike.
+ * Drawn over the layers at high zoom: a line along every document pixel
+ * edge, for pixel art, exactly one screen pixel wide.
+ *
+ * Each screen pixel works out how far it lies past the last document pixel
+ * edge (to its left, and above), in screen pixels: the position within the
+ * document pixel times the zoom (screen pixels per document pixel, passed
+ * in exactly). Only the first screen pixel past each edge draws. Because
+ * the view is a similarity transform (zoom, turn, move), that distance is
+ * exact at any rotation, and a one-sided test has no ties: a test centered
+ * on the edge would sit exactly on its threshold whenever pixel edges line
+ * up with screen pixels (as at whole-number zooms, which fit-to-view picks),
+ * and rounding would make lines vanish or double.
+ *
+ * The document's right and bottom edges have no pixel past them, so they
+ * are drawn from the inside. The color is a mid-gray at partial opacity:
+ * visible over light and dark colors, faint over mid-tones.
  */
 const GRID_SHADER = `#version 300 es
 precision highp float;
 uniform float u_opacity;
+uniform float u_pxPerDoc;  // screen (device) pixels per document pixel
+uniform vec2 u_docSize;
 in vec2 v_doc;
 out vec4 color;
 
 void main() {
-  vec2 perScreenPixel = fwidth(v_doc);
-  vec2 offset = fract(v_doc);
-  vec2 toEdge = min(offset, 1.0 - offset) / perScreenPixel;
-  if (min(toEdge.x, toEdge.y) >= 0.5) discard;
+  vec2 past = fract(v_doc) * u_pxPerDoc;
+  vec2 toEnd = (u_docSize - v_doc) * u_pxPerDoc;
+  float nearest = min(min(past.x, past.y), min(toEnd.x, toEnd.y));
+  if (nearest >= 1.0) discard;
   color = vec4(0.5, 0.5, 0.5, u_opacity);
 }`;
 
@@ -193,6 +205,7 @@ export class Renderer {
   #checkerProgram!: Program;
   #gridProgram!: Program;
   #gridOpacity: WebGLUniformLocation | null = null;
+  #gridPxPerDoc: WebGLUniformLocation | null = null;
   #paletteTexture!: WebGLTexture;
   #layerTextures = new Map<number, WebGLTexture>();
 
@@ -537,6 +550,10 @@ export class Renderer {
     if (this.#grid && fade > 0) {
       this.#useProgram(this.#gridProgram, matrix, docSize);
       gl.uniform1f(this.#gridOpacity, GRID_OPACITY * fade);
+      // The zoom in device pixels: the canvas's own pixels per CSS pixel
+      // (as sized by #resizeIfNeeded), times the view's CSS zoom.
+      const devicePerCss = this.#canvas.width / Math.max(1, clientWidth);
+      gl.uniform1f(this.#gridPxPerDoc, this.viewport.scale * devicePerCss);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -571,6 +588,7 @@ export class Renderer {
     this.#checkerProgram = this.#createProgram(CHECKER_SHADER);
     this.#gridProgram = this.#createProgram(GRID_SHADER);
     this.#gridOpacity = gl.getUniformLocation(this.#gridProgram.program, "u_opacity");
+    this.#gridPxPerDoc = gl.getUniformLocation(this.#gridProgram.program, "u_pxPerDoc");
     // Texture units: the layer always on unit 0, the palette on unit 1.
     gl.useProgram(this.#layerProgram.program);
     gl.uniform1i(gl.getUniformLocation(this.#layerProgram.program, "u_indices"), 0);

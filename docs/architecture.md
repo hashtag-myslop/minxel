@@ -401,7 +401,9 @@ put after the brush engine on 2026-12-25.
 - **Pixel-art basics (owner, 2026-12-25).** For small canvases and the
   coming brush texture editor:
   - **Pixel grid** at high zoom (done): a renderer pass, fading in from 6×
-    to 10× zoom, lines one screen pixel wide along every pixel edge;
+    to 10× zoom, a line one screen pixel wide just past every pixel edge
+    (one-sided, so it can't vanish or double when edges line up with screen
+    pixels at whole-number zooms);
     `Renderer.grid` turns it off. A coarser grid every N pixels (tiles,
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped

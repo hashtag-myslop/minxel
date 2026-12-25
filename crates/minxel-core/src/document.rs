@@ -460,7 +460,6 @@ impl Document {
             .ok_or(Error::NoStrokeInProgress)?;
         let mut target = LayerTarget {
             layer: &mut self.layers[index],
-            color: stroke.color,
         };
         stroke.add(samples, canvas, &mut target)
     }
@@ -476,7 +475,6 @@ impl Document {
             .ok_or(Error::NoStrokeInProgress)?;
         let mut target = LayerTarget {
             layer: &mut self.layers[index],
-            color: stroke.color,
         };
         stroke.finish(canvas, &mut target)?;
         // Only once the stroke is fully painted: drop it and end its edit.
@@ -814,12 +812,11 @@ impl Document {
 /// The brush engine's view of the layer a stroke paints on.
 struct LayerTarget<'a> {
     layer: &'a mut Layer,
-    color: u8,
 }
 
 impl Target for LayerTarget<'_> {
-    fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error> {
-        self.layer.fill_span(y, x0, x1, self.color)
+    fn fill_span(&mut self, y: i32, x0: i32, x1: i32, value: u8) -> Result<(), Error> {
+        self.layer.fill_span(y, x0, x1, value)
     }
 
     fn pixel(&self, x: i32, y: i32) -> u8 {
@@ -828,10 +825,6 @@ impl Target for LayerTarget<'_> {
             (Ok(x), Ok(y)) => self.layer.raster().get(x, y),
             _ => 0,
         }
-    }
-
-    fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error> {
-        self.layer.fill_span(y, x, x + 1, value)
     }
 }
 

@@ -25,7 +25,7 @@
 //! **Input is quantized on arrival** (see `Sample::quantized`), so what is
 //! painted live is exactly what a recorded stroke will replay.
 
-use super::fill::{Filler, pixel_line, pixel_of};
+use super::fill::{Filler, SpanSink, pixel_line};
 use super::geometry::{Affine, Band, Vec2, flatten, merge_repeats, narrowest_band};
 use super::{Brush, Sample, snap_position};
 use crate::error::Error;
@@ -47,13 +47,12 @@ const THIN_PX: f64 = 1.0 + 1e-9;
 /// needs. The document implements it over the active layer; tests over a
 /// plain grid.
 pub(crate) trait Target {
-    /// Paint the stroke's color on row `y`, columns `x0..x1` (end excluded),
-    /// clipped to the canvas.
-    fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error>;
+    /// Set row `y`, columns `x0..x1` (end excluded), to palette index
+    /// `value`, clipped to the canvas. Strokes paint their color with it,
+    /// and pixel-perfect strokes put corners back with it.
+    fn fill_span(&mut self, y: i32, x0: i32, x1: i32, value: u8) -> Result<(), Error>;
     /// The palette index at (x, y) right now; 0 off the canvas.
     fn pixel(&self, x: i32, y: i32) -> u8;
-    /// Set (x, y) back to `value` (pixel-perfect strokes take back corners).
-    fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error>;
 }
 
 /// The canvas a stroke paints on, for clipping stamps.
@@ -93,6 +92,9 @@ pub(crate) struct Stroke {
     last_thin: Option<(Vec2, Vec2)>,
     /// The pixel-perfect path so far (see `PixelPath`).
     path: PixelPath,
+    /// Scratch space: a small stamp's spans, held back to see whether they
+    /// come to a single pixel (see `stamp`).
+    held: Vec<(i32, i32, i32)>,
     samples: Vec<Sample>,
     /// The next curve segment to draw: between `samples[next]` and `[next + 1]`.
     next_segment: usize,
@@ -152,6 +154,7 @@ impl Stroke {
             turns,
             last_thin: None,
             path: PixelPath::default(),
+            held: Vec::new(),
             samples: Vec::new(),
             next_segment: 0,
             since_stamp: 0.0,
@@ -315,7 +318,54 @@ impl Stroke {
         let transform = Affine::translation(center)
             .after(Affine::scaling(size, size))
             .after(Affine::rotation(rotation));
+        let color = self.color;
 
+        // Pixel perfect: a stamp that paints a single pixel joins the pixel
+        // path (see `PixelPath`). Whether it does is decided by what it
+        // paints, not by its shape: stamps up to 2 px across often come to
+        // one pixel (a 1.5 px round between pixel centers, a short line tip
+        // whose ends share a pixel), and tapering tails pass through those
+        // sizes. So a small stamp's spans are held back, then either handed
+        // to the path as one pixel or painted as they are.
+        if self.brush.pixel_perfect && reach <= 1.0 {
+            let mut held = std::mem::take(&mut self.held);
+            held.clear();
+            let result = self.draw(transform, size, at.pressure, canvas, &mut |y, x0, x1| {
+                held.push((y, x0, x1));
+                Ok(())
+            });
+            let single = single_pixel(&held);
+            let painted = result.and_then(|()| match single {
+                Some(pixel) => {
+                    // The path draws it; no thin-stamp strip from a path pixel.
+                    self.last_thin = None;
+                    self.path.step(pixel, color, target)
+                }
+                None => {
+                    self.path = PixelPath::default();
+                    held.iter()
+                        .try_for_each(|&(y, x0, x1)| target.fill_span(y, x0, x1, color))
+                }
+            });
+            self.held = held;
+            return painted;
+        }
+        self.path = PixelPath::default();
+        self.draw(transform, size, at.pressure, canvas, &mut |y, x0, x1| {
+            target.fill_span(y, x0, x1, color)
+        })
+    }
+
+    /// Draw one stamp's pixels into `sink`: as a one-pixel line if it's
+    /// thin, otherwise filled.
+    fn draw(
+        &mut self,
+        transform: Affine,
+        size: f64,
+        pressure: f64,
+        canvas: Canvas,
+        sink: &mut SpanSink,
+    ) -> Result<(), Error> {
         // A thin stamp, one whose narrowest band is at most a pixel wide (a
         // line tip, a sub-pixel capsule, a nib at light pressure), would
         // cover pixel centers only here and there: dots or a broken line.
@@ -323,13 +373,6 @@ impl Stroke {
         // along that band instead, whatever its shape.
         if self.band.width * size <= THIN_PX {
             let (from, to) = self.thin_line(transform);
-            // A stamp that is a single pixel joins the pixel-perfect path.
-            if from == to && self.brush.pixel_perfect {
-                self.last_thin = None;
-                return self.path.step(pixel_of(from), target);
-            }
-            self.path = PixelPath::default();
-            let mut sink = |y: i32, x0: i32, x1: i32| target.fill_span(y, x0, x1);
             // Each thin stamp is its own one-pixel line. Moving sideways at
             // an angle, two consecutive lines can sit diagonally apart,
             // leaving pixels between them unpainted (a checkerboard at
@@ -347,30 +390,28 @@ impl Stroke {
             if let Some((last_from, last_to)) = self.last_thin {
                 let middle = |a: Vec2, b: Vec2| a.add(b).scale(0.5);
                 let distance = middle(last_from, last_to).sub(middle(from, to)).length();
-                if self.spacing(at.pressure) <= 1.0 && distance <= 1.5 {
+                if self.spacing(pressure) <= 1.0 && distance <= 1.5 {
                     let strip = [last_from, last_to, to, from];
-                    self.filler.fill(&strip, 0..canvas.height, &mut sink)?;
+                    self.filler.fill(&strip, 0..canvas.height, sink)?;
                 }
             }
             self.last_thin = Some((from, to));
-            return pixel_line(from, to, &mut sink);
+            return pixel_line(from, to, sink);
         }
         self.last_thin = None;
-        self.path = PixelPath::default();
-        let mut sink = |y: i32, x0: i32, x1: i32| target.fill_span(y, x0, x1);
         self.stamp_points.clear();
         self.stamp_points
             .extend(self.outline.iter().map(|&p| transform.apply(p)));
         let covered = self
             .filler
-            .fill(&self.stamp_points, 0..canvas.height, &mut sink)?;
+            .fill(&self.stamp_points, 0..canvas.height, sink)?;
         if !covered {
             // Over a pixel wide every way, yet between pixel centers: a
             // small shape (under about 1.4 px if roundish; a spindly or
             // concave one can be bigger). Paint the pixel under its middle,
             // so it never vanishes.
             let middle = snap(transform.apply(self.band.from.add(self.band.to).scale(0.5)));
-            pixel_line(middle, middle, &mut sink)?;
+            pixel_line(middle, middle, sink)?;
         }
         Ok(())
     }
@@ -403,8 +444,19 @@ impl Stroke {
 fn snap(p: Vec2) -> Vec2 {
     Vec2::new(snap_position(p.x), snap_position(p.y))
 }
-/// **Pixel-perfect strokes.** When every stamp is a single pixel, a stroke
-/// is a path of pixels, each touching the one before. Wherever the path
+
+/// The pixel `(x, y)` that `spans` (row, first column, end column) paint,
+/// if they paint exactly one (any number of times); otherwise `None`.
+fn single_pixel(spans: &[(i32, i32, i32)]) -> Option<(i32, i32)> {
+    let mut pixels = spans
+        .iter()
+        .flat_map(|&(y, x0, x1)| (x0..x1).map(move |x| (x, y)));
+    let first = pixels.next()?;
+    pixels.all(|p| p == first).then_some(first)
+}
+
+/// **Pixel-perfect strokes.** Stamps that paint a single pixel (see
+/// `stamp`) make a path of pixels, each touching the one before. Wherever the path
 /// turns a corner it tends to leave an "L": three pixels where the middle
 /// one touches both neighbours side-on and those two touch diagonally.
 /// Pixel artists remove those middle pixels: the line then steps cleanly
@@ -426,11 +478,11 @@ struct PixelPath {
 }
 
 impl PixelPath {
-    /// The path reaches pixel `p`.
-    fn step(&mut self, p: (i32, i32), target: &mut dyn Target) -> Result<(), Error> {
+    /// The path reaches pixel `p`, painted `color`.
+    fn step(&mut self, p: (i32, i32), color: u8, target: &mut dyn Target) -> Result<(), Error> {
         let paint = |p: (i32, i32), target: &mut dyn Target| {
             let was = target.pixel(p.0, p.1);
-            target.fill_span(p.1, p.0, p.0 + 1)?;
+            target.fill_span(p.1, p.0, p.0 + 1, color)?;
             Ok::<_, Error>((p, was))
         };
         match (self.before, self.last) {
@@ -439,7 +491,7 @@ impl PixelPath {
             // The newest pixel turned out to be an L's corner: take it back,
             // and `p` takes its place after `before`.
             (Some(before), Some((last, was))) if is_l_corner(before, last, p) => {
-                target.restore(last.0, last.1, was)?;
+                target.fill_span(last.1, last.0, last.0 + 1, was)?;
                 self.last = Some(paint(p, target)?);
             }
             // Otherwise the newest pixel is settled, and `p` is the newest.
@@ -548,7 +600,15 @@ mod tests {
         height: 64,
     };
 
-    /// A 64×64 canvas of palette indices for tests: strokes paint 1.
+    /// A stroke painting palette index 1 (a stroke's color is otherwise
+    /// set by the document).
+    fn painting(brush: Brush) -> Stroke {
+        let mut stroke = Stroke::new(brush);
+        stroke.color = 1;
+        stroke
+    }
+
+    /// A 64×64 canvas of palette indices for tests.
     struct Grid {
         cells: Vec<u8>,
         /// How many spans were painted.
@@ -569,11 +629,11 @@ mod tests {
     }
 
     impl Target for Grid {
-        fn fill_span(&mut self, y: i32, x0: i32, x1: i32) -> Result<(), Error> {
+        fn fill_span(&mut self, y: i32, x0: i32, x1: i32, value: u8) -> Result<(), Error> {
             self.spans += 1;
             if (0..64).contains(&y) {
                 for x in x0.max(0)..x1.min(64) {
-                    self.cells[(y * 64 + x) as usize] = 1;
+                    self.cells[(y * 64 + x) as usize] = value;
                 }
             }
             Ok(())
@@ -587,19 +647,12 @@ mod tests {
                 0
             }
         }
-
-        fn restore(&mut self, x: i32, y: i32, value: u8) -> Result<(), Error> {
-            if (0..64).contains(&x) && (0..64).contains(&y) {
-                self.cells[(y * 64 + x) as usize] = value;
-            }
-            Ok(())
-        }
     }
 
     /// Run a stroke into a 64×64 grid, adding samples in batches of `batch`.
     fn paint(brush: Brush, samples: &[Sample], batch: usize) -> Vec<bool> {
         let mut grid = Grid::new();
-        let mut stroke = Stroke::new(brush);
+        let mut stroke = painting(brush);
         for chunk in samples.chunks(batch) {
             stroke.add(chunk, CANVAS, &mut grid).unwrap();
         }
@@ -924,7 +977,7 @@ mod tests {
         // A hatching brush: a line tip with stamps 3 px apart.
         let mut hatch = line_tip(10.0, 0.0);
         hatch.spacing = 3.0;
-        let mut stroke = Stroke::new(hatch);
+        let mut stroke = painting(hatch);
         let mut sink = Grid::new();
         stroke
             .add(&[sample(5.0, 30.0), sample(50.0, 30.0)], CANVAS, &mut sink)
@@ -1098,6 +1151,44 @@ mod tests {
     }
 
     #[test]
+    fn pixel_perfect_follows_what_stamps_paint_not_their_size() {
+        // Stamps a little over a pixel, and a tail tapering through those
+        // sizes, often paint one pixel: those join the path, so most
+        // corners go. (The rest are stamps that really paint two pixels.)
+        let off = |brush: &Brush| Brush {
+            pixel_perfect: false,
+            ..brush.clone()
+        };
+        let small = round(1.1);
+        let (on, without) = (
+            l_corners(&paint(small.clone(), &wave(), 1)),
+            l_corners(&paint(off(&small), &wave(), 1)),
+        );
+        assert!(on * 3 <= without, "1.1 px: {on} corners vs {without}");
+        let taper = Brush {
+            pressure_size: PressureCurve {
+                at_zero: 0.1,
+                at_full: 1.0,
+                gamma: 1.0,
+            },
+            ..round(5.0)
+        };
+        let light: Vec<Sample> = wave()
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| Sample {
+                pressure: 0.1 + 0.1 * i as f64 / 40.0,
+                ..s
+            })
+            .collect();
+        let (on, without) = (
+            l_corners(&paint(taper.clone(), &light, 1)),
+            l_corners(&paint(off(&taper), &light, 1)),
+        );
+        assert!(on * 3 / 2 <= without, "taper: {on} corners vs {without}");
+    }
+
+    #[test]
     fn pixel_perfect_keeps_crossings_and_batching() {
         // A stroke crossing itself: taking back a corner where it crosses
         // its own earlier pixels must not erase them.
@@ -1152,7 +1243,7 @@ mod tests {
         let mut grid = Grid::new();
         let mut path = PixelPath::default();
         for p in steps {
-            path.step(p, &mut grid).unwrap();
+            path.step(p, 1, &mut grid).unwrap();
         }
         assert_eq!(grid.pixel(5, 5), 1);
         // The corners of the loop itself were taken back.
@@ -1173,7 +1264,7 @@ mod tests {
 
     #[test]
     fn a_batch_with_a_bad_sample_is_refused_whole() {
-        let mut stroke = Stroke::new(round(5.0));
+        let mut stroke = painting(round(5.0));
         let mut sink = Grid::new();
         let batch = [
             sample(10.0, 10.0),
@@ -1247,7 +1338,7 @@ mod tests {
                 }
             })
             .collect();
-        let mut stroke = Stroke::new(brush);
+        let mut stroke = painting(brush);
         let mut sink = Grid::new();
         stroke.add(&samples, CANVAS, &mut sink).unwrap();
         stroke.finish(CANVAS, &mut sink).unwrap();

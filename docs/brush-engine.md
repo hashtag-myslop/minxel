@@ -205,20 +205,24 @@ entry. That's a new format version (2). Version-1 files stay readable.
   inside), and line endpoints are put in a fixed order, so a line tip
   turned 180° paints the same pixels.
 - **Pixel perfect** (owner request, 2026-12-25; brush field `pixelPerfect`,
-  default on). Where every stamp is a single pixel (the 1-px brush, or any
-  brush's light tail once it shrinks that far), the stroke is a path of
-  pixels, each touching the last. Where it turns, it tends to leave an
+  default on). Stamps that paint a single pixel join a path of pixels, each
+  touching the last. That's decided by what a stamp paints, not its size:
+  every stamp of the 1-px brush, and stamps up to 2 px across that happen
+  to come to one pixel (a 1.1–1.9 px brush between pixel centers, a
+  tapering tail passing through those sizes). Such small stamps' spans are
+  held back to check before they're painted. Where it turns, it tends to leave an
   "L": a pixel side-on to both neighbours, which touch diagonally. Pixel
   artists remove those (Aseprite's "pixel perfect"), and so does the
   engine: each new path pixel is painted at once (no lag), but if the next
   one makes it an L's corner, it is put back to the value it had just
   before. That keeps it painted if the stroke had crossed it earlier, which
   is why the brush engine's view of the layer (`stroke::Target`) can read
-  and restore pixels as well as paint spans. Pixels that don't touch
-  (dotted brushes with wide spacing) never form an L, so they stay. Bigger
-  stamps, and thin line stamps (a line tip, a nib), aren't affected and
-  break the path. With it off, single-pixel stamps paint as before (pinned
-  by the golden fixture).
+  pixels as well as set them. Pixels that don't touch (dotted brushes with
+  wide spacing) never form an L, so they stay. Stamps painting more than
+  one pixel aren't affected and break the path, so a brush around 1.5 px
+  and up, whose stamps mostly paint two or more pixels, draws as before.
+  With it off, single-pixel stamps paint as before (pinned by the golden
+  fixture).
 - **Known limit, for later:** a thin tip longer than a pixel (a line tip,
   a nib at light pressure) drawn along its own direction at a slant comes
   out up to about 2 px thick: each stamp's one-pixel line lands at a
