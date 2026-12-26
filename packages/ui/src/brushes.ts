@@ -6,7 +6,7 @@
  * Properties: `brushes` (`{ name, preview }`, `preview` a canvas or null),
  * `active` (the selected name), `pixelPerfect`.
  *
- * Events: `select` `{ name }`, `pixel-perfect` `{ on }`.
+ * Events: `brush-select` `{ name }`, `pixel-perfect` `{ on }`.
  */
 import { css, html, LitElement } from "lit";
 import "./toggle";
@@ -77,7 +77,7 @@ export class Brushes extends LitElement {
         ${this.brushes.map(
           (b) => html`<button
             class="tile ${b.name === this.active ? "active" : ""}"
-            @click=${() => emit(this, "select", { name: b.name })}
+            @click=${() => emit(this, "brush-select", { name: b.name })}
           >
             ${b.preview ?? html`<canvas></canvas>`} ${b.name}
           </button>`,

@@ -296,16 +296,13 @@ fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error
     let listed = r.bool()?;
     // Version 1 had no replacements.
     let replaced_by = if bounds.version >= 2 && r.bool()? {
-        let target = r.u8()?;
-        if target as usize >= bounds.palette_len {
-            return Err(Error::InvalidFile(format!(
-                "history: palette entry replaced by missing slot {target}"
-            )));
-        }
-        Some(target)
+        Some(r.u8()?)
     } else {
         None
     };
+    if let Some(why) = super::replacement_problem(index, listed, replaced_by, bounds.palette_len) {
+        return Err(Error::InvalidFile(format!("history: palette entry: {why}")));
+    }
     Ok(SlotChange {
         index,
         slot: Slot {

@@ -43,8 +43,7 @@ export class Panel extends LitElement {
         flex-direction: column;
         background: var(--mx-glass);
         box-shadow: var(--mx-shadow);
-        max-height: calc(100vh - 90px);
-        overflow: auto;
+        overflow: auto; /* the host sets max-height: it knows its own layout */
       }
       :host([open]) {
         display: flex;
@@ -77,6 +76,7 @@ export class Panel extends LitElement {
             ? html`<mx-icon-button
               icon="pin"
               quiet
+              toggle
               label=${this.pinned ? "unpin" : "keep open"}
               ?active=${this.pinned}
               @click=${() => {

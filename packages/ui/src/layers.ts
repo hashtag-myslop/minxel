@@ -7,7 +7,7 @@
  * Properties: `layers` (`{ id, name, visible }`, **top first**), `active`
  * (the selected layer's id).
  *
- * Events: `select` `{ id }`, `visibility` `{ id, visible }`, `move`
+ * Events: `layer-select` `{ id }`, `visibility` `{ id, visible }`, `move`
  * `{ id, step }` (+1 up, −1 down), `rename` `{ id }`, `delete` `{ id }`.
  * (Adding a layer is the panel's title-bar button, owned by the host.)
  */
@@ -74,7 +74,7 @@ export class Layers extends LitElement {
       ${this.layers.map(
         (layer) => html`
           <div class="row ${layer.id === id ? "active" : ""}">
-            <button class="name" @click=${() => emit(this, "select", { id: layer.id })}>${layer.name}</button>
+            <button class="name" @click=${() => emit(this, "layer-select", { id: layer.id })}>${layer.name}</button>
             <mx-icon-button
               quiet
               icon=${layer.visible ? "visible" : "hidden"}

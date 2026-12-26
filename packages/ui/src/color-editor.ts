@@ -10,7 +10,8 @@
  * Events, all with `{ color }`:
  * - `preview`: on every move while dragging. The host shows it (minxel's
  *   point: the drawing recolors live) without recording anything yet;
- * - `commit`: when the drag ends: record it (one undo step per drag);
+ * - `commit`: when the drag ends (lifted, or cancelled by the browser, e.g.
+ *   palm rejection): record it (one undo step per drag);
  * - `revert`: put the color back to `original` (also: tapping "was");
  * - `add-new`: keep the original color as it was and add `color` as a new
  *   swatch. (Unlike the standalone minxel, which kept the edit: owner's
@@ -157,7 +158,7 @@ export class ColorEditor extends LitElement {
               if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId))
                 this.#drag(e, key);
             }}
-            @pointerup=${() => emit(this, "commit", { color: this.color })}
+            @lostpointercapture=${() => emit(this, "commit", { color: this.color })}
           >
             <div
               class="handle"

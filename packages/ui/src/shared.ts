@@ -58,7 +58,12 @@ export const handle = css`
   }
 `;
 
-/** Send a custom event from `from` that crosses shadow DOM boundaries. */
+/**
+ * Send a custom event from `from` that crosses shadow DOM boundaries.
+ * Events bubble, so a host listening on a shared ancestor hears every
+ * component: names that more than one component could send are prefixed
+ * with what they're about (`color-select`, `brush-select`, `layer-select`).
+ */
 export function emit<T>(from: HTMLElement, name: string, detail?: T) {
   from.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
 }

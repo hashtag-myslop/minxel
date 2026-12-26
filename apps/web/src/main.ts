@@ -1,13 +1,13 @@
 /**
- * DEBUG HARNESS for the engine and renderer (see the note in index.html).
- *
- * Wires plain DOM controls to a MinxelDocument and draws it with the GPU
- * Renderer. Lets a human test drawing, palette and layer edits, history
- * chains, and canvas navigation (zoom, pan, rotate) on real devices.
+ * The minxel web app: loads the engine, opens the current drawing from the
+ * library, draws it with the GPU Renderer, and handles the canvas itself
+ * (strokes, touch gestures for zoom / pan / rotate / undo), autosave, the
+ * library screen and files. The interface around the canvas (the
+ * @minxel/ui components in index.html) is wired in interface.ts.
  *
  * Patterns:
- * - Every panel action goes through `act()`, which runs it, shows any engine
- *   error, and re-renders the panels from the document. The document is the
+ * - Every document action goes through `act()`, which runs it, shows any
+ *   engine error, and re-renders the interface from the document. The document is the
  *   single source of truth: this file keeps almost no state of its own.
  * - The canvas is redrawn by the renderer's own loop (`renderer.frame()` every
  *   animation frame). It pulls changes from the document, so nothing here has
@@ -291,7 +291,6 @@ async function main() {
       }
     },
   };
-  $("open-library").onclick = showLibrary;
   $("library-close").onclick = () => library.classList.add("hidden");
 
   // ----- files ----------------------------------------------------------------

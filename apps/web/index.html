@@ -116,6 +116,7 @@
       right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
       top: calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px);
       width: 264px;
+      max-height: calc(100vh - 90px); /* below the top bars, scrolling if taller */
       z-index: 2;
     }
     #actions-panel, #settings-panel { left: max(6px, env(safe-area-inset-left)); right: auto; width: 290px; }
@@ -214,8 +215,8 @@
   <aside id="sidebar" class="glass">
     <mx-vslider id="size"></mx-vslider>
     <div class="hotbar" id="hotbar">
-      <mx-icon-button id="eyedropper" icon="eyedrop" label="eyedropper"></mx-icon-button>
-      <mx-icon-button id="eraser" icon="eraser" label="eraser"></mx-icon-button>
+      <mx-icon-button id="eyedropper" icon="eyedrop" label="eyedropper" toggle></mx-icon-button>
+      <mx-icon-button id="eraser" icon="eraser" label="eraser" toggle></mx-icon-button>
     </div>
     <mx-vslider id="rotation" label-below></mx-vslider>
     <div id="undo-redo" hidden>
@@ -229,7 +230,7 @@
 
   <!-- Panels. -->
   <mx-panel id="palette-panel" heading="palette" pinnable>
-    <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet label="edit color"></mx-icon-button>
+    <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet toggle label="edit color"></mx-icon-button>
     <mx-icon-button slot="actions" id="remove-color" icon="trash" quiet label="remove color"></mx-icon-button>
     <mx-palette id="palette"></mx-palette>
   </mx-panel>

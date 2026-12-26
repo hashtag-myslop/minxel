@@ -1,9 +1,9 @@
 /**
  * The library screen's list of drawings: one card per drawing, with its
  * thumbnail, name, when it was last saved and its size, and buttons to open,
- * rename, duplicate or delete it. Tapping the thumbnail opens it too. Rendering only: what the buttons do is
- * passed in (`LibraryActions`), and lives with the rest of the harness logic
- * in main.ts.
+ * rename, duplicate or delete it. Tapping the thumbnail opens it too.
+ * Rendering only: what the buttons do is passed in (`LibraryActions`), and
+ * lives with the library logic in main.ts.
  */
 import type { DocMeta } from "./library-store";
 

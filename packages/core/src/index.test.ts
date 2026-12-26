@@ -4,8 +4,8 @@
 // exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { tileSize } from "../wasm/minxel_wasm.js";
-import { type Brush, loadCore, type MinxelCore, TILE_SIZE } from "./index";
+import { maxBrushSize, tileSize } from "../wasm/minxel_wasm.js";
+import { type Brush, loadCore, MAX_BRUSH_SIZE, type MinxelCore, TILE_SIZE } from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
@@ -84,6 +84,7 @@ describe("MinxelDocument", () => {
 
   it("reports dirty tiles and views tile bytes in place", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
+    expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
     const doc = core.createDocument({ width: 100, height: 70, colors: [INK] }); // 2×2 tiles
     expect(doc.tileView(1, 1)).toBeUndefined(); // empty tile
     doc.beginEdit();

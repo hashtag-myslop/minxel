@@ -56,7 +56,7 @@ use container::{Method, ZipReader, ZipWriter};
 /// by a newer minxel and are refused rather than half-read.
 ///
 /// - 1: the first format.
-/// - 2: removed palette colors can carry a replacement (`replaced_by` in the
+/// - 2: removed palette colors can carry a replacement (`replacedBy` in the
 ///   manifest, an extra field in palette history entries). Version 1 files
 ///   still load.
 pub const FORMAT_VERSION: u32 = 2;
@@ -365,6 +365,36 @@ fn encode_png(raster: &Raster, plte: &[u8], trns: &[u8]) -> Result<Vec<u8>, png:
     Ok(out)
 }
 
+/// What's wrong with slot `index` (listed or not) being replaced by
+/// `replaced_by`, in a palette of `slots` slots counting index 0, or `None`
+/// if it's fine. Shared by the manifest and palette-history readers.
+///
+/// Mirrors what `Document::remove_color_replacing` can produce: only a
+/// removed (unlisted) color is replaced, never by itself, and only by a slot
+/// that exists (or 0, transparency). Together with "replaced by a listed
+/// color" at the time, that keeps replacement chains loop-free in files
+/// minxel writes. (Loops can still be assembled from several valid-looking
+/// entries in a crafted file; `Palette::resolve` handles those safely.)
+pub(super) fn replacement_problem(
+    index: u8,
+    listed: bool,
+    replaced_by: Option<u8>,
+    slots: usize,
+) -> Option<String> {
+    let target = replaced_by?;
+    if listed {
+        Some(format!("color {index} is in the palette but also replaced"))
+    } else if target == index {
+        Some(format!("color {index} is replaced by itself"))
+    } else if target as usize >= slots {
+        Some(format!(
+            "color {index} is replaced by missing slot {target}"
+        ))
+    } else {
+        None
+    }
+}
+
 // ----- PNG export -----------------------------------------------------------
 
 /// Largest `export_png` scale.
@@ -467,14 +497,13 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         return Err(invalid("manifest: more than 255 palette colors"));
     }
     let mut palette = Palette::default();
-    for slot in &manifest.palette {
+    for (i, slot) in manifest.palette.iter().enumerate() {
         let color = parse_color(&slot.color)?;
-        // A replacement must name a slot that exists (0 is transparency).
-        if slot
-            .replaced_by
-            .is_some_and(|t| t as usize > manifest.palette.len())
-        {
-            return Err(invalid("manifest: a color is replaced by a missing slot"));
+        // Slot i of the array is palette index i + 1 (index 0 is reserved).
+        let index = (i + 1) as u8;
+        let slots = manifest.palette.len() + 1;
+        if let Some(why) = replacement_problem(index, slot.listed, slot.replaced_by, slots) {
+            return Err(invalid(format!("manifest: {why}")));
         }
         palette
             .push(Slot {

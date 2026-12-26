@@ -12,7 +12,7 @@
  * optionally undo/redo. Panels open beside the side bar and close when the
  * drawing is tapped, unless pinned.
  */
-import type { Brush, MinxelCore, MinxelDocument } from "@minxel/core";
+import { type Brush, MAX_BRUSH_SIZE, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
 import {
   type Brushes,
@@ -69,9 +69,8 @@ export interface Interface {
  * At least 32, at most the engine's limit. (Typed sizes may go past it, up
  * to the limit; the handle then sits at the top.)
  */
-const ENGINE_MAX_SIZE = 1024;
 const slidableMax = (width: number, height: number) =>
-  Math.min(ENGINE_MAX_SIZE, Math.max(32, Math.round(Math.max(width, height) / 2)));
+  Math.min(MAX_BRUSH_SIZE, Math.max(32, Math.round(Math.max(width, height) / 2)));
 /**
  * Slider position (0–1) ↔ size (1 px to `max`), on a logarithmic curve:
  * each bit of travel multiplies the size by the same factor, so going from
@@ -113,9 +112,14 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- tool state -------------------------------------------------------------
 
+  // The pen's palette index (0: the eraser). It may be any color the
+  // document has, listed in the palette or not: the eyedropper can pick a
+  // removed color that still shows in the drawing, and painting with it is
+  // allowed (architecture.md, "Removed colors can still be painted with").
+  // `render()` keeps it pointing at a real color (see `usable`).
   let color = host.startColor;
-  /** The color the eraser toggle returns to. */
-  let pencilColor = color === 0 ? 8 : color;
+  /** The color the eraser toggle returns to (0 only if the palette is empty). */
+  let pencilColor = color !== 0 ? color : (doc.palette()[0]?.index ?? 0);
   let preset: Preset = PRESETS.find((p) => p.name === "round") ?? (PRESETS[0] as Preset);
   let size = preset.brush.size;
   let rotation = 0;
@@ -153,6 +157,7 @@ export function createInterface(host: InterfaceHost): Interface {
 
   /** Each preset's preview: a short wave drawn with it by the real engine. */
   const previews = new Map(PRESETS.map((p) => [p.name, drawPreview(host.core, p.brush)]));
+  brushes.brushes = PRESETS.map((p) => ({ name: p.name, preview: previews.get(p.name) ?? null }));
 
   function choosePreset(p: Preset) {
     preset = p;
@@ -161,7 +166,7 @@ export function createInterface(host: InterfaceHost): Interface {
     eyedropper = false;
     render();
   }
-  brushes.addEventListener("select", (e) => {
+  brushes.addEventListener("brush-select", (e) => {
     const p = PRESETS.find((x) => x.name === (e as CustomEvent<{ name: string }>).detail.name);
     if (p) choosePreset(p);
   });
@@ -181,7 +186,7 @@ export function createInterface(host: InterfaceHost): Interface {
   });
   // A typed size: whole pixels, 1 to the engine's limit.
   sizeSlider.addEventListener("enter", (e) => {
-    size = Math.min(ENGINE_MAX_SIZE, Math.max(1, Math.round((e as ValueEvent).detail.value)));
+    size = Math.min(MAX_BRUSH_SIZE, Math.max(1, Math.round((e as ValueEvent).detail.value)));
     sizeSlider.value = sliderFrom(size, maxSize);
     render();
   });
@@ -216,13 +221,18 @@ export function createInterface(host: InterfaceHost): Interface {
     tipFrame = requestAnimationFrame(() => {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
-      const ink = doc.palette().find((c) => c.index === (color || pencilColor))?.color ?? 0;
-      const tip = drawTip(host.core, currentBrush(), rotation, ink);
+      const ink = colorOf(color || pencilColor);
+      const brush = currentBrush();
+      const onScreen = tipSide(brush.size) * renderer.viewport.scale;
+      const shown = Math.min(TIP_MAX, Math.max(TIP_MIN, onScreen));
+      // Never draw more tip pixels than the preview can show: a big tip that
+      // will be shrunk to fit is drawn at that smaller size to begin with
+      // (a 1024 px tip would otherwise cost ~8 MB and several ms per frame).
+      const detail = Math.min(1, (shown * devicePixelRatio) / tipSide(brush.size));
+      const tip = drawTip(host.core, { ...brush, size: brush.size * detail }, rotation, ink);
       tipCanvas.width = tip.width;
       tipCanvas.height = tip.height;
       tipCanvas.getContext("2d")?.putImageData(tip, 0, 0);
-      const onScreen = tip.width * renderer.viewport.scale;
-      const shown = Math.min(TIP_MAX, Math.max(TIP_MIN, onScreen));
       tipCanvas.style.width = tipCanvas.style.height = `${shown}px`;
       tipCanvas.style.transform = `rotate(${renderer.viewport.rotation}rad)`;
       // Beside the slider, centred on it.
@@ -280,14 +290,13 @@ export function createInterface(host: InterfaceHost): Interface {
     render();
   }
   type ColorEvent = CustomEvent<{ index: number; color: number; original: number }>;
-  palette.addEventListener("select", (e) =>
+  palette.addEventListener("color-select", (e) =>
     selectColor((e as CustomEvent<{ index: number }>).detail.index),
   );
   palette.addEventListener("add", () =>
     act(() => {
       // A copy of the current color, selected, with the editor open to change it.
-      const current = doc.palette().find((c) => c.index === color)?.color ?? 0x000000;
-      selectColor(doc.addColor(current));
+      selectColor(doc.addColor(colorOf(color)));
       palette.editing = true;
     }),
   );
@@ -328,7 +337,9 @@ export function createInterface(host: InterfaceHost): Interface {
   // should take its place (another color, or transparent); otherwise it just
   // goes. Either way it's one undo step on the palette chain.
   el("remove-color").onclick = () => {
-    if (color === 0) return; // transparent isn't a palette color
+    // Only palette colors can be removed: not transparent, and not a removed
+    // color the eyedropper picked up.
+    if (!doc.palette().some((c) => c.index === color)) return;
     if (doc.colorInUse(color)) {
       palette.editing = false;
       palette.replacing = color;
@@ -365,7 +376,9 @@ export function createInterface(host: InterfaceHost): Interface {
   // ----- layers -------------------------------------------------------------------
 
   type LayerEvent = CustomEvent<{ id: number; visible: boolean; step: number }>;
-  layers.addEventListener("select", (e) => act(() => doc.selectLayer((e as LayerEvent).detail.id)));
+  layers.addEventListener("layer-select", (e) =>
+    act(() => doc.selectLayer((e as LayerEvent).detail.id)),
+  );
   layers.addEventListener("visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
@@ -422,22 +435,44 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- rendering --------------------------------------------------------------
 
+  /**
+   * Make a pen color safe to draw with. Colors are kept even when they've
+   * left the palette (see `color` above), except:
+   * - one removed *with a replacement* shows as the replacement, so the pen
+   *   takes the replacement (what the user sees is what they get);
+   * - an index with no color at all (a stale or damaged stored index, or a
+   *   color replaced by transparency) becomes the first palette color.
+   */
+  function usable(index: number): number {
+    if (index === 0) return 0;
+    // Out-of-range or non-integer indices read `undefined` here: no color.
+    const shows = doc.resolveTable()[index] ?? 0;
+    return shows !== 0 ? shows : (doc.palette()[0]?.index ?? 0);
+  }
+
+  /** The color index `index` shows as, 0xRRGGBB, including a live preview. */
+  function colorOf(index: number): number {
+    const rgba = source.paletteRgba();
+    const o = index * 4;
+    return ((rgba[o] ?? 0) << 16) | ((rgba[o + 1] ?? 0) << 8) | (rgba[o + 2] ?? 0);
+  }
+
+  let shownLayersVersion = -1;
+
   function render() {
     if (doc.isEditing) return; // nothing changes mid-stroke
+    color = usable(color);
+    pencilColor = usable(pencilColor);
     const listed = doc.palette();
-    // If the pencil's color was removed, fall back to the eraser.
-    if (color !== 0 && !listed.some((c) => c.index === color)) color = 0;
     const preview = source.previewing;
     palette.colors = listed.map((c) =>
       preview && c.index === preview.index ? { ...c, color: preview.color } : c,
     );
     palette.active = color;
-    const shown = palette.colors.find((c) => c.index === color);
-    currentColor.style.background = shown ? cssColor(shown.color) : "";
+    currentColor.style.background = color === 0 ? "" : cssColor(colorOf(color));
     currentColor.classList.toggle("transparent", color === 0);
     el<IconButton>("edit-color").active = palette.editing;
 
-    brushes.brushes = PRESETS.map((p) => ({ name: p.name, preview: previews.get(p.name) ?? null }));
     brushes.active = preset.name;
     brushes.pixelPerfect = pixelPerfect;
     for (const b of hotbar.querySelectorAll<HTMLElement>(".shortcut")) {
@@ -447,7 +482,11 @@ export function createInterface(host: InterfaceHost): Interface {
     eraserButton.active = color === 0;
 
     // Layers, top of the stack first (the engine lists them bottom first).
-    layers.layers = [...doc.layers()].reverse();
+    // Re-read only when they changed: render() also runs on every slider move.
+    if (doc.layersVersion !== shownLayersVersion) {
+      shownLayersVersion = doc.layersVersion;
+      layers.layers = [...doc.layers()].reverse();
+    }
     layers.active = doc.activeLayer;
 
     sizeSlider.label = `${size}px`;
@@ -488,14 +527,17 @@ export function createInterface(host: InterfaceHost): Interface {
   };
 }
 
+/** The side of `drawTip`'s square for a tip of `size`: its diagonal, plus a margin. */
+const tipSide = (size: number) => Math.ceil(size * Math.SQRT2) + 2;
+
 /**
  * One dab of `brush` at full pressure, turned by `rotation` degrees, in
  * color `ink` (0xRRGGBB): the tip preview's picture. Drawn by the real
- * engine on a scratch document just big enough to hold any turn of the tip
- * (its diagonal), so what it shows is exactly what a tap would paint.
+ * engine on a scratch document just big enough to hold any turn of the tip,
+ * so what it shows is exactly what a tap would paint.
  */
 function drawTip(core: MinxelCore, brush: Brush, rotation: number, ink: number): ImageData {
-  const side = Math.ceil(brush.size * Math.SQRT2) + 2;
+  const side = tipSide(brush.size);
   const doc = core.createDocument({ width: side, height: side, colors: [ink] });
   try {
     doc.beginStroke(brush, 1);

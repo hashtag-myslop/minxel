@@ -44,6 +44,12 @@ pub fn tile_size() -> u32 {
     minxel_core::raster::TILE_SIZE
 }
 
+/// The largest brush `size` the engine accepts, in document pixels (1024).
+#[wasm_bindgen(js_name = maxBrushSize)]
+pub fn max_brush_size() -> f64 {
+    minxel_core::brush::MAX_BRUSH_SIZE
+}
+
 /// Engine errors become JS `Error` objects carrying the engine's message, so
 /// a failed call throws in JS like any other error.
 fn js(err: Error) -> JsError {
@@ -493,7 +499,10 @@ impl WasmDocument {
             .collect()
     }
 
-    /// The palette as 1024 bytes: 256 RGBA entries, index 0 transparent.
+    /// The palette as 1024 bytes: 256 RGBA entries, one per index. Alpha is 0
+    /// (transparent) for index 0, missing slots and colors replaced by
+    /// transparency; replaced colors hold their replacement's color.
+    /// (`Document::palette_rgba`.)
     #[wasm_bindgen(js_name = paletteRgba)]
     pub fn palette_rgba(&self) -> Vec<u8> {
         self.inner.palette_rgba().to_vec()

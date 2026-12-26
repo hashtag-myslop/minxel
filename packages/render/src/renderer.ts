@@ -75,7 +75,11 @@ export interface RenderSource {
   layers(): readonly { readonly id: number; readonly visible: boolean }[];
   readonly layersVersion: number;
   readonly paletteVersion: number;
-  /** 256 RGBA entries (1024 bytes). */
+  /**
+   * 256 RGBA entries (1024 bytes), one per palette index. Alpha matters:
+   * an entry with alpha 0 is drawn as transparent (index 0, missing slots,
+   * colors replaced by transparency); every other entry should be opaque.
+   */
   paletteRgba(): Uint8Array<ArrayBuffer>;
   takeDirtyTiles(): readonly { readonly layerId: number; readonly tile: number }[];
   /** A tile's 4096 index bytes, or undefined if all transparent. */
@@ -218,8 +222,6 @@ export class Renderer {
   #workspaceProgram!: Program;
   #frameProgram!: Program;
   #gridProgram!: Program;
-  #gridOpacity: WebGLUniformLocation | null = null;
-  #gridPxPerDoc: WebGLUniformLocation | null = null;
   #paletteTexture!: WebGLTexture;
   #layerTextures = new Map<number, WebGLTexture>();
 
@@ -626,8 +628,8 @@ export class Renderer {
     const fade = Math.min(1, Math.max(0, (this.viewport.scale - start) / (full - start)));
     if (this.#grid && fade > 0) {
       this.#useProgram(this.#gridProgram, matrix, docSize);
-      gl.uniform1f(this.#gridOpacity, GRID_OPACITY * fade);
-      gl.uniform2f(this.#gridPxPerDoc, ...pxPerDoc);
+      gl.uniform1f(this.#uniform(this.#gridProgram, "u_opacity"), GRID_OPACITY * fade);
+      gl.uniform2f(this.#uniform(this.#gridProgram, "u_pxPerDoc"), ...pxPerDoc);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -668,8 +670,6 @@ export class Renderer {
     this.#workspaceProgram = this.#createProgram(WORKSPACE_SHADER, FULLSCREEN_VERTEX);
     this.#frameProgram = this.#createProgram(FRAME_SHADER, FRAME_VERTEX);
     this.#gridProgram = this.#createProgram(GRID_SHADER);
-    this.#gridOpacity = gl.getUniformLocation(this.#gridProgram.program, "u_opacity");
-    this.#gridPxPerDoc = gl.getUniformLocation(this.#gridProgram.program, "u_pxPerDoc");
     // Texture units: the layer always on unit 0, the palette on unit 1.
     gl.useProgram(this.#layerProgram.program);
     gl.uniform1i(gl.getUniformLocation(this.#layerProgram.program, "u_indices"), 0);

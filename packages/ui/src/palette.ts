@@ -14,7 +14,7 @@
  * Properties: `colors` (the listed colors, `{ index, color }`), `active`
  * (the selected index), `editing`, `replacing` (0: not asking).
  *
- * Events: `select` `{ index }`, `add`, the editor's `preview`, `commit`,
+ * Events: `color-select` `{ index }`, `add`, the editor's `preview`, `commit`,
  * `revert` and `add-new` (see color-editor.ts), each with `index` added,
  * and for the question, `replace` `{ index, replacement }` or
  * `cancel-replace`.
@@ -146,10 +146,12 @@ export class Palette extends LitElement {
         class="swatch ${color === null ? "transparent" : ""} ${index === this.active ? "active" : ""}"
         style=${color === null ? "" : `background: ${cssColor(color)}`}
         title=${label}
-        @click=${() => emit(this, "select", { index })}
+        @click=${() => emit(this, "color-select", { index })}
       ></button>
     `;
-    const editable = this.editing && this.active !== 0;
+    // Only palette colors can be edited (not transparent, and not a removed
+    // color the host's pen may be holding).
+    const editable = this.editing && this.colors.some((s) => s.index === this.active);
     return html`
       <div class="swatches">
         ${swatch(0, null, "transparent (erases)")}

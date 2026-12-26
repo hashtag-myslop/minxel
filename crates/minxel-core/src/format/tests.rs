@@ -202,6 +202,34 @@ fn layer_pngs_show_replaced_colors_as_minxel_does() {
 }
 
 #[test]
+fn impossible_replacements_in_history_are_refused() {
+    // A palette chain of one entry: undoing an add, i.e. "slot 3 is an
+    // unlisted gold". Bytes: [undo count 1][3 r g b listed=0][replaced? 0][redo 0]…
+    let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
+    d.add_color(GOLD).unwrap();
+    let good = d.to_bytes().unwrap();
+    // Turn the "not replaced" flag on, followed by the replacing slot.
+    let with_target = |target: u8, listed: u8| {
+        repack(&good, move |name, mut data| {
+            if name == "history.bin" {
+                assert_eq!((data[0], data[1], data[5], data[6]), (1, 3, 0, 0));
+                data[5] = listed;
+                data[6] = 1;
+                data.insert(7, target);
+            }
+            Some(data)
+        })
+    };
+    assert!(
+        Document::from_bytes(&with_target(1, 0)).is_ok(),
+        "a valid one loads"
+    );
+    assert!(load_error(&with_target(3, 0)).contains("replaced by itself"));
+    assert!(load_error(&with_target(1, 1)).contains("in the palette but also replaced"));
+    assert!(load_error(&with_target(9, 0)).contains("missing slot 9"));
+}
+
+#[test]
 fn version_1_files_still_load() {
     // Version 1 palette entries end after `listed`; version 2 adds a
     // replacement flag. Make a v2 file whose palette chain is a single
@@ -486,6 +514,16 @@ fn rejects_inconsistent_manifests() {
         (
             "missing slot",
             Box::new(|m| m["palette"][0]["replacedBy"] = 200.into()),
+        ),
+        // Red (index 2) is listed: a listed color can't also be replaced.
+        (
+            "in the palette but also replaced",
+            Box::new(|m| m["palette"][1]["replacedBy"] = 1.into()),
+        ),
+        // The removed blue (index 4) pointing at itself.
+        (
+            "replaced by itself",
+            Box::new(|m| m["palette"][3]["replacedBy"] = 4.into()),
         ),
         (
             "longer than 256 bytes",
