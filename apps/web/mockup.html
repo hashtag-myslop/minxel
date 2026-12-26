@@ -71,8 +71,10 @@
       transform: translate(-50%, -50%) rotate(-4deg);
       width: min(68vw, 68vh * 4 / 3); aspect-ratio: 4 / 3;
       image-rendering: pixelated;
+      /* The drawing's edge is the canvas's edge: no border or padding.
+         (Treatments are being tried in /canvas-lab.html.) */
       background: rgba(255, 255, 255, 0.28);
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6), 0 2px 1.6mm rgba(0, 0, 0, 0.28);
+      box-shadow: 0 2px 1.6mm rgba(0, 0, 0, 0.28);
     }
 
     /* ----- shared pieces --------------------------------------------------- */
@@ -109,10 +111,7 @@
     :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
     /* The current color: a plain square, the color is the button. */
-    .current-color {
-      width: var(--tap); height: var(--tap); border: none; margin-left: 1px;
-      box-shadow: inset 0 0 0 2px var(--paper); cursor: pointer;
-    }
+    .current-color { width: var(--tap); height: var(--tap); border: none; margin-left: 1px; cursor: pointer; }
 
     /* ----- the side bar: right edge, in the right thumb's reach ------------ */
     #sidebar {
@@ -129,6 +128,7 @@
     .vslider .thumb {
       position: absolute; left: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
       border-radius: 50%; background: var(--ink); /* the one round thing: a thumb is grabbed */
+      box-shadow: 0 1px 1.2mm rgba(0, 0, 0, 0.45);
     }
     .slider-label {
       font-family: var(--small); font-size: 11px; font-weight: 500; color: var(--text-strong);
@@ -169,23 +169,36 @@
       aspect-ratio: 1; border: none; padding: 0; cursor: pointer; position: relative;
       transition: transform 80ms;
     }
-    .swatch.active {
-      transform: scale(1.32); z-index: 1;
-      box-shadow: 0 0 0 2px var(--paper), 0 1px 1.2mm rgba(0, 0, 0, 0.45);
-    }
+    .swatch.active { transform: scale(1.32); z-index: 1; box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.5); }
     .swatch.eraser { background: repeating-conic-gradient(#bdbdbd 0 25%, #f0f0f0 0 50%) 0 0 / 12px 12px; }
     .swatch.add { background: var(--paper); color: var(--slate); display: grid; place-items: center; }
     .swatch.add svg { width: 20px; height: 20px; }
 
-    /* Color editor, inside the palette panel: Paintbunny's pill tracks. */
-    .editor { display: none; flex-direction: column; gap: 6px; padding: 6px 8px 8px; border-top: 1px solid var(--line); }
+    /* Color editor, inside the palette panel, after the standalone minxel:
+       bars across the whole panel, labels above them, handles that show
+       the color being made. */
+    .editor { display: none; flex-direction: column; border-top: 1px solid var(--line); }
     .editor.open { display: flex; }
-    .slider-row { display: grid; grid-template-columns: 30px 1fr; align-items: center; gap: 6px; font-size: 13px; }
-    .hslider { position: relative; height: 22px; border-radius: 11px; touch-action: none; }
+    .bar-label { font-size: 12px; padding: 4px 6px 2px; }
+    .hslider { position: relative; height: 24px; touch-action: none; }
     .hslider .thumb {
-      position: absolute; top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px;
-      border-radius: 50%; background: var(--paper); box-shadow: 0 0 0 2px var(--ink);
+      position: absolute; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+      border-radius: 50%; box-shadow: 0 0 0 2px var(--paper), 0 1px 1.2mm rgba(0, 0, 0, 0.5);
     }
+    /* Was / now: the color before editing and the color being made. */
+    .was-now { display: grid; grid-template-columns: 1fr 1fr; height: 30px; }
+    .was-now > * {
+      border: none; font: inherit; font-size: 12px; display: flex; align-items: flex-end;
+      padding: 2px 5px; color: var(--paper); text-shadow: 0 0 2px rgba(0, 0, 0, 0.7);
+    }
+    .was-now button { cursor: pointer; }
+    .editor-actions { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+    .editor-actions button {
+      border: none; background: transparent; font: inherit; font-size: 13px; padding: 7px 4px;
+      color: var(--text-strong); cursor: pointer;
+    }
+    .editor-actions button + button { border-left: 1px solid var(--line); }
+    .editor-actions button:active { background: var(--sky); }
 
     /* Brushes: tiles butted together, each showing its own stroke. */
     .brushes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); }
@@ -266,9 +279,20 @@
     </header>
     <div class="swatches" id="swatches"></div>
     <div class="editor" id="editor">
-      <div class="slider-row">hue<div class="hslider" id="hue"><div class="thumb"></div></div></div>
-      <div class="slider-row">sat<div class="hslider" id="sat"><div class="thumb"></div></div></div>
-      <div class="slider-row">val<div class="hslider" id="val"><div class="thumb"></div></div></div>
+      <div class="was-now">
+        <button id="was" title="revert to this">was</button>
+        <div id="now">now</div>
+      </div>
+      <div class="bar-label">hue</div>
+      <div class="hslider" id="hue"><div class="thumb"></div></div>
+      <div class="bar-label">saturation</div>
+      <div class="hslider" id="sat"><div class="thumb"></div></div>
+      <div class="bar-label">value</div>
+      <div class="hslider" id="val"><div class="thumb"></div></div>
+      <div class="editor-actions">
+        <button id="revert" title="put the swatch back as it was">revert</button>
+        <button id="add-new" title="keep the old swatch; add this as a new color">add as new</button>
+      </div>
     </div>
   </section>
 

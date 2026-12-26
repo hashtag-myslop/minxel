@@ -59,6 +59,36 @@ palette is the only saturated color on screen**.
   system monospace for small text and numbers where Courier gets spindly.
 - **Light theme first**, built on CSS variables.
 
+Second round (2026-12-26):
+
+- **Element sizes are right** as of the second mockup.
+- **No border on the selected swatch** (palette and the top bar's current
+  color); in the palette it stands out by being larger, in front, with a
+  shadow.
+- **Color editor, after the standalone minxel:** hue / saturation / value
+  bars across the whole panel, labels above each bar; handles filled with
+  the color being made, with a drop shadow (all slider handles get one).
+- **Was / now:** the editor shows the color before editing next to the one
+  being made. Editing recolors the drawing live; **revert** puts it back;
+  **add as new** keeps the original swatch (and the drawing) as it was and
+  adds the new color as another swatch.
+- **The canvas** must separate clearly from the workspace without a border
+  or padding: the drawing's edge is the canvas's edge. Treatments are being
+  compared in the **canvas lab** (`apps/web/canvas-lab.html`, at
+  `/canvas-lab.html`): sheets of different strength, radial gradients,
+  shadows, a softened workspace, on light and dark workspaces. The owner
+  will be particular about this one: it's the core element. (The old
+  minxel's final look was a compromise between light and dark themes.)
+
+**Planned (owner):**
+
+- **A UI customization screen:** one place to arrange everything (hotbar,
+  which controls show where, undo/redo buttons, …), with **saved profiles**;
+  leaving it keeps everything in place.
+- **Themes:** light and dark, probably more, and ideally a **theme editor**
+  that derives a whole theme from a few core colors the user picks. Every
+  color in the UI comes from CSS variables, so a theme is a set of values.
+
 **To do (owner):** a **fill tool** (an empty canvas shows the checker
 through; filling it makes a background).
 

@@ -8,75 +8,13 @@
  * agreed. Kept small and plain.
  */
 import { type IconName, setIcon } from "./icons";
+import { H, hex, paint, palette, pixels, W } from "./mockup-art";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ----- the palette and the stand-in drawing ----------------------------------
 
-/** Paintbunny's palette (minxel's starting palette too). Index 0 = transparent. */
-const palette = [0, 0xffffff, 0xf5c86e, 0xe67d55, 0xbe3228, 0x64734b, 0x4b4678, 0x3c2837, 0x000000];
 let active = 7;
-
-const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
-
-/** A bunny on a hill, as palette indices (rows of characters, '.' empty). */
-const KEY: Record<string, number> = { ".": 0, w: 1, s: 2, p: 3, r: 4, g: 5, v: 6, o: 7, e: 8 };
-const BUNNY = [
-  "..o....o....",
-  ".owo..owo...",
-  ".opo..opo...",
-  ".opo..opo...",
-  ".owo..owo...",
-  "..owwwwo....",
-  ".owwwwwwo...",
-  "owwewwewwo..",
-  "owwwwwwwwo..",
-  "owwwppwwwwo.",
-  ".owwwwwwwwo.",
-  "..owwwwwwwo.",
-  "..oooooooo..",
-];
-const W = 64;
-const H = 48;
-const pixels = new Uint8Array(W * H);
-const put = (x: number, y: number, i: number) => {
-  if (x >= 0 && y >= 0 && x < W && y < H) pixels[y * W + x] = i;
-};
-// Sun.
-for (let y = -6; y <= 6; y++)
-  for (let x = -6; x <= 6; x++) if (x * x + y * y <= 30) put(50 + x, 9 + y, 2);
-// Hill, with a shadow band and some flowers.
-for (let x = 0; x < W; x++) {
-  const top = 36 + Math.round(3 * Math.sin(x / 9));
-  for (let y = top; y < H; y++) put(x, y, y > top + 6 ? 6 : 5);
-}
-for (const [x, y] of [
-  [6, 37],
-  [14, 39],
-  [41, 36],
-  [57, 38],
-  [33, 40],
-])
-  put(x ?? 0, y ?? 0, 4);
-// The bunny.
-BUNNY.forEach((row, y) => {
-  [...row].forEach((ch, x) => {
-    if (ch !== ".") put(24 + x, 22 + y, KEY[ch] ?? 0);
-  });
-});
-
-/** Draw palette indices into a canvas, looking each up in the palette. */
-function paint(canvas: HTMLCanvasElement, source: Uint8Array, w: number, h: number) {
-  canvas.width = w;
-  canvas.height = h;
-  const image = new ImageData(w, h);
-  source.forEach((index, i) => {
-    if (index === 0) return;
-    const c = palette[index] ?? 0;
-    image.data.set([c >> 16, (c >> 8) & 255, c & 255, 255], i * 4);
-  });
-  canvas.getContext("2d")?.putImageData(image, 0, 0);
-}
 
 function redrawArt() {
   paint($<HTMLCanvasElement>("art"), pixels, W, H);
@@ -119,6 +57,7 @@ for (const button of document.querySelectorAll<HTMLElement>("[data-popover]")) {
 // The palette's edit button opens the color editor inside the panel.
 $("edit-toggle").addEventListener("click", () => {
   const open = $("editor").classList.toggle("open");
+  if (open) beginEditing();
   $("edit-toggle").classList.toggle("active", open);
   syncColorSliders();
 });
@@ -153,6 +92,7 @@ function renderSwatches() {
       b.title = index === 0 ? "transparent (erase)" : hex(color);
       b.onclick = () => {
         active = index;
+        beginEditing();
         redrawArt();
         syncColorSliders();
       };
@@ -182,16 +122,31 @@ const fromHsv = (h: number, s: number, v: number) => {
   };
   return (f(5) << 16) | (f(3) << 8) | f(1);
 };
+// The editor works on hue / saturation / value kept here, not read back
+// from the swatch each time: a gray has no hue and black no saturation, so
+// reading them back would make those thumbs jump.
+let editing = { original: palette[active] ?? 0, hsv: toHsv(palette[active] ?? 0) };
+
+/** Start editing the active swatch: "was" is its color now. */
+function beginEditing() {
+  editing = { original: palette[active] ?? 0, hsv: toHsv(palette[active] ?? 0) };
+}
+
 function syncColorSliders() {
-  const [h, s, v] = toHsv(palette[active] ?? 0);
+  const [h, s, v] = editing.hsv;
+  const now = hex(palette[active] ?? 0);
   const set = (id: string, t: number, background: string) => {
     const el = $(id);
     el.style.background = background;
-    (el.querySelector(".thumb") as HTMLElement).style.left = `${12 + t * (el.clientWidth - 24)}px`;
+    const thumb = el.querySelector(".thumb") as HTMLElement;
+    thumb.style.left = `${11 + t * (el.clientWidth - 22)}px`;
+    thumb.style.background = now; // the handle shows the color being made
   };
   set("hue", h, "linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)");
   set("sat", s, `linear-gradient(90deg, ${hex(fromHsv(h, 0, v))}, ${hex(fromHsv(h, 1, v))})`);
   set("val", v, `linear-gradient(90deg, #000, ${hex(fromHsv(h, s, 1))})`);
+  $("was").style.background = hex(editing.original);
+  $("now").style.background = now;
 }
 for (const id of ["hue", "sat", "val"]) {
   const el = $(id);
@@ -199,13 +154,11 @@ for (const id of ["hue", "sat", "val"]) {
     if (active === 0) return;
     const t = Math.min(
       1,
-      Math.max(0, (e.clientX - el.getBoundingClientRect().left - 12) / (el.clientWidth - 24)),
+      Math.max(0, (e.clientX - el.getBoundingClientRect().left - 11) / (el.clientWidth - 22)),
     );
-    let [h, s, v] = toHsv(palette[active] ?? 0);
-    if (id === "hue") h = t;
-    else if (id === "sat") s = t;
-    else v = t;
-    palette[active] = fromHsv(h, s, v);
+    const [h, s, v] = editing.hsv;
+    editing.hsv = id === "hue" ? [t, s, v] : id === "sat" ? [h, t, v] : [h, s, t];
+    palette[active] = fromHsv(...editing.hsv); // live: the drawing recolors as you drag
     redrawArt();
     syncColorSliders();
   };
@@ -217,6 +170,28 @@ for (const id of ["hue", "sat", "val"]) {
     if (el.hasPointerCapture(e.pointerId)) drag(e);
   });
 }
+
+/** Put the swatch back as it was when editing began. */
+function revert() {
+  palette[active] = editing.original;
+  beginEditing();
+  redrawArt();
+  syncColorSliders();
+}
+$("was").onclick = revert;
+$("revert").onclick = revert;
+// Keep the old swatch (and so the drawing) as it was; the color being made
+// becomes a new swatch, selected.
+$("add-new").onclick = () => {
+  if (active === 0) return;
+  const made = palette[active] ?? 0;
+  palette[active] = editing.original;
+  palette.push(made);
+  active = palette.length - 1;
+  beginEditing();
+  redrawArt();
+  syncColorSliders();
+};
 
 // ----- side bar sliders ----------------------------------------------------------
 
