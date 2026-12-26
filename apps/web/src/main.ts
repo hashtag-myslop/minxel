@@ -353,7 +353,7 @@ async function main() {
   document.addEventListener("keydown", (e) => {
     // Not while the library covers the drawing (or it's being left): an
     // undo there would change a drawing the user can't see.
-    if (switching || !library.classList.contains("hidden")) return;
+    if (switching || !library.classList.contains("hidden") || ui.busy) return;
     // Not while typing (a layer name, a slider value): those keys are text.
     // The field may be inside a component's shadow DOM, where `e.target` is
     // only the component, so look at the event's real origin.

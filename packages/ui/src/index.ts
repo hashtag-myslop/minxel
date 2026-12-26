@@ -11,20 +11,23 @@
  * `<mx-palette>`, …). Call `applyTheme(LIGHT_THEME)` once to set the
  * colors and fonts they read.
  */
-import "./brushes";
 import "./color-editor";
+import "./curve";
 import "./hotbar";
 import "./icon-button";
 import "./layers";
 import "./menu";
 import "./palette";
 import "./panel";
+import "./range";
+import "./tiles";
+import "./tip-editor";
 import "./toggle";
 import "./vslider";
 
-export type { Brushes, BrushTile } from "./brushes";
 export { cssColor, fromHsv, type Hsv, toHsv } from "./color";
 export type { ColorEditor } from "./color-editor";
+export type { Curve, CurveValues } from "./curve";
 export type { Hotbar, HotbarSlot } from "./hotbar";
 export type { IconButton } from "./icon-button";
 export { ICONS, type IconName, setIcon } from "./icons";
@@ -33,6 +36,9 @@ export type { Menu, MenuItem } from "./menu";
 export type { Palette, Swatch } from "./palette";
 export type { Panel } from "./panel";
 export { PanelGroup } from "./panel-group";
+export type { Range } from "./range";
 export { applyTheme, LIGHT_THEME } from "./theme";
+export type { Tile, Tiles } from "./tiles";
+export type { EditablePoint, TipEditor } from "./tip-editor";
 export type { Toggle } from "./toggle";
 export type { VSlider } from "./vslider";

@@ -252,6 +252,32 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   picture).
 - The old move up / move down / rename buttons are gone.
 
+**Brush studio (2026-12-26, owner):** a full-screen editor (it will grow
+in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts`.
+
+- **Libraries:** a complete brush is a **tip** + a **texture** (none yet:
+  "solid") + its **settings**. Tips (and later textures) are libraries of
+  their own, shared by brushes and reusable: editing a tip changes every
+  brush using it, and the studio says which; "copy" gives a brush its own.
+  Kept in this browser (`brush-library.ts`); the starting set is the old
+  presets, keeping their ids so hotbar shortcuts carry over.
+- **Layout:** brushes (new = copy of the selected one, delete asks) ·
+  the selected brush's settings (name; tip: library tiles, name, copy,
+  delete, new from round / square / line / triangle, and the tip editor;
+  shape: tip rotation, width, height; stroke: size, spacing, pixel perfect;
+  pressure: size and density curves, each switchable) · a scratch pad.
+- **Live:** every change goes straight into the library, checked by the
+  engine first (`core.brushProblem`); a refused change shows the engine's
+  reason and the controls snap back. The brushes panel, hotbar shortcuts
+  (owner: they update with the brush) and the pen follow along. Choosing a
+  brush in the studio makes it the pen's brush; its size sets the pen's.
+- **Pixel perfect** moved from a global switch into each brush.
+- **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
+  add one, select a point for its corner radius or to delete it; the
+  engine's own rendering shows behind the outline.
+- **Later:** textures (their own library), favorites, undo inside the
+  studio, sharing brushes.
+
 - **Not yet:** the customization screen and profiles, themes beyond light,
   a phone layout, hotkeys beyond undo.
   The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.

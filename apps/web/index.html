@@ -136,6 +136,79 @@
     #status .error { color: #b3261e; }
     #status span:empty { display: none; }
 
+    /* ----- the brush studio: a full-window panel, three columns ----- */
+    #studio {
+      position: fixed;
+      inset: 0;
+      width: auto;
+      max-height: none;
+      z-index: 5;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .studio {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(150px, 200px) minmax(280px, 400px) 1fr;
+      gap: 1px;
+      background: var(--mx-line);
+    }
+    .studio > section {
+      min-height: 0;
+      overflow-y: auto;
+      background: var(--mx-glass);
+      display: flex;
+      flex-direction: column;
+    }
+    /* Columns scroll; their contents keep their own height (a column of
+       flex items would otherwise squash them to fit). */
+    .studio > section > * { flex-shrink: 0; }
+    .studio-title, .studio h3 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 0;
+      padding: 6px 8px;
+      font-size: 13px;
+      color: var(--mx-text-strong);
+      background: var(--mx-title);
+    }
+    .studio h3 { margin-top: 8px; }
+    .studio-buttons { display: inline-flex; gap: 1px; flex-wrap: wrap; }
+    .studio-buttons button, .studio-buttons [disabled] {
+      font: inherit;
+      font-size: 12px;
+      border: none;
+      padding: 5px 8px;
+      background: var(--mx-slate);
+      color: var(--mx-sky);
+      cursor: pointer;
+    }
+    .studio-buttons button:active { background: var(--mx-sky); color: var(--mx-slate); }
+    .studio-buttons button[disabled] { opacity: 0.35; pointer-events: none; }
+    .studio-name, .studio-field {
+      font: inherit;
+      border: none;
+      background: var(--mx-paper);
+      color: var(--mx-text-strong);
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .studio-name { font-size: 16px; margin: 6px; }
+    .studio-field { flex: 1; font-size: 13px; }
+    .studio-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; font-size: 12px; }
+    .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
+    .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
+    #studio-pad {
+      flex: 1;
+      min-height: 200px;
+      width: 100%;
+      background: #fff;
+      image-rendering: pixelated;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
     /* ----- the library: a full-window overlay listing every drawing ----- */
     #library {
       position: fixed;
@@ -237,8 +310,9 @@
   </mx-panel>
 
   <mx-panel id="brushes-panel" heading="brushes">
+    <mx-icon-button slot="actions" id="edit-brush" icon="edit" quiet label="edit brushes"></mx-icon-button>
     <mx-icon-button slot="actions" id="brush-to-hotbar" icon="add" quiet label="add to the hotbar"></mx-icon-button>
-    <mx-brushes id="brushes"></mx-brushes>
+    <mx-tiles id="brushes"></mx-tiles>
   </mx-panel>
 
   <mx-panel id="layers-panel" heading="layers">
@@ -263,6 +337,71 @@
   </mx-panel>
 
   <input type="file" id="file-input" hidden>
+
+  <!-- The brush studio (src/brush-studio.ts): the full-screen brush editor.
+       Brushes on the left, the selected brush's settings in the middle, a
+       scratch pad to try it on the right. -->
+  <mx-panel id="studio" heading="brush studio">
+    <mx-icon-button slot="actions" id="studio-done" icon="done" label="done"></mx-icon-button>
+    <div class="studio">
+      <section class="studio-list">
+        <div class="studio-title">brushes
+          <span class="studio-buttons">
+            <button id="studio-new" title="a copy of the selected brush">new</button>
+            <button id="studio-delete">delete</button>
+          </span>
+        </div>
+        <mx-tiles id="studio-brushes" columns="2"></mx-tiles>
+      </section>
+
+      <section class="studio-settings">
+        <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
+        <div id="studio-problem" class="studio-problem" role="status"></div>
+
+        <h3>tip</h3>
+        <mx-tiles id="studio-tips" columns="5"></mx-tiles>
+        <div class="studio-row">
+          <input id="studio-tip-name" class="studio-field" aria-label="tip name" spellcheck="false" enterkeyhint="done">
+          <span class="studio-buttons">
+            <button id="studio-tip-copy" title="a copy of this tip, for this brush alone">copy</button>
+            <button id="studio-tip-delete">delete</button>
+          </span>
+        </div>
+        <div class="studio-row studio-starters">new tip: <span id="studio-tip-starters" class="studio-buttons"></span></div>
+        <p id="studio-tip-users" class="studio-note"></p>
+        <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
+
+        <h3>shape</h3>
+        <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+        <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+        <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+
+        <h3>stroke</h3>
+        <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+        <mx-range id="studio-spacing" label="spacing" min="0.05" max="10" step="0.01" digits="2" log></mx-range>
+        <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+
+        <h3>pressure</h3>
+        <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+        <mx-curve id="studio-psize-curve"></mx-curve>
+        <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+        <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+        <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+        <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+        <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+        <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+        <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+        <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+      </section>
+
+      <section class="studio-pad-column">
+        <div class="studio-title">try it
+          <span class="studio-buttons"><button id="studio-clear">clear</button></span>
+        </div>
+        <canvas id="studio-pad"></canvas>
+      </section>
+    </div>
+  </mx-panel>
 
   <!-- The library: every drawing. -->
   <div id="library" class="hidden">

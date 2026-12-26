@@ -1,0 +1,323 @@
+/**
+ * `<mx-tip-editor>`: edits a brush tip's outline: the points of its shape,
+ * each with an optional rounded corner (docs/brush-engine.md §4).
+ *
+ * The editing area shows tip units: the dashed square is the tip box
+ * (−0.5 to 0.5, the brush's full size), with room around it. Behind the
+ * outline the host can show `preview`, the tip as the real engine paints
+ * it, so the result is what you see (rounded corners included).
+ *
+ * - **Move** a point: drag it.
+ * - **Add** a point: tap a "+" in the middle of an edge.
+ * - **Select** a point (tap): its corner radius gets a slider below, and it
+ *   can be deleted (a tip keeps at least one point).
+ *
+ * Properties: `points` (`{ x, y, radius? }[]`, in order around the shape),
+ * `preview` (an image URL of the engine's rendering, covering −1 to 1
+ * units each way).
+ *
+ * Events: `tip-input` `{ points }` while a drag or slider moves (for live
+ * previews), `tip-change` `{ points }` when an edit is done (drop, add,
+ * delete, slider released).
+ */
+import { css, html, LitElement, nothing, svg } from "lit";
+import "./range";
+import { base, emit } from "./shared";
+
+export interface EditablePoint {
+  readonly x: number;
+  readonly y: number;
+  readonly radius?: number;
+}
+
+/** How far from the centre the editing area reaches, in tip units. */
+const VIEW = 0.8;
+/** Points snap to multiples of this (tip units): tidy numbers, still fine. */
+const SNAP = 0.005;
+/** The engine's limit on points per tip. */
+const MAX_POINTS = 256;
+
+export class TipEditor extends LitElement {
+  static override properties = {
+    points: { attribute: false },
+    preview: { type: String },
+    selected: { state: true },
+  };
+
+  declare points: readonly EditablePoint[];
+  declare preview: string;
+  /** Index of the selected point, or −1. */
+  declare selected: number;
+
+  /** The point being dragged and its pointer, if any. */
+  #drag: { index: number; pointerId: number } | null = null;
+
+  constructor() {
+    super();
+    this.points = [];
+    this.preview = "";
+    this.selected = -1;
+  }
+
+  override willUpdate(changed: Map<string, unknown>) {
+    // A different tip (or fewer points): keep the selection valid.
+    if (changed.has("points") && this.selected >= this.points.length) this.selected = -1;
+  }
+
+  static override styles = [
+    base,
+    css`
+      :host {
+        display: block;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        aspect-ratio: 1;
+        touch-action: none; /* drags move points, never scroll */
+        background: repeating-conic-gradient(#e6e6e6 0 25%, #f7f7f7 0 50%) 0 0 / 16px 16px;
+      }
+      image {
+        image-rendering: pixelated;
+        opacity: 0.85;
+      }
+      .grid {
+        stroke: rgba(60, 60, 80, 0.12);
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+      }
+      .box {
+        fill: none;
+        stroke: var(--mx-slate);
+        stroke-width: 1;
+        stroke-dasharray: 4 4;
+        vector-effect: non-scaling-stroke;
+        opacity: 0.6;
+      }
+      .outline {
+        fill: none;
+        stroke: var(--mx-slate);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+      }
+      .handle {
+        fill: var(--mx-paper);
+        stroke: var(--mx-slate);
+        stroke-width: 2;
+        vector-effect: non-scaling-stroke;
+        cursor: grab;
+      }
+      .handle.selected {
+        fill: var(--mx-sky);
+      }
+      .hit {
+        fill: transparent;
+        cursor: grab;
+      }
+      .corner {
+        fill: none;
+        stroke: var(--mx-focus);
+        stroke-width: 1;
+        stroke-dasharray: 3 3;
+        vector-effect: non-scaling-stroke;
+      }
+      .insert circle {
+        fill: var(--mx-paper);
+        stroke: var(--mx-slate);
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+        opacity: 0.8;
+      }
+      .insert path {
+        stroke: var(--mx-slate);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+      }
+      .insert {
+        cursor: copy;
+      }
+      .tools {
+        display: flex;
+        align-items: flex-end;
+        gap: 4px;
+        min-height: 46px;
+      }
+      .tools mx-range {
+        flex: 1;
+      }
+      .tools .hint {
+        flex: 1;
+        padding: 6px;
+        font-size: 12px;
+        color: var(--mx-text);
+      }
+      .tools button {
+        padding: 7px 10px;
+        margin: 0 4px 4px 0;
+        font-size: 13px;
+        background: var(--mx-title);
+        color: var(--mx-text-strong);
+      }
+      .tools button:disabled {
+        opacity: 0.4;
+      }
+    `,
+  ];
+
+  // ----- editing ------------------------------------------------------------------
+
+  /** The points with point `index` replaced by `point`. */
+  #with(index: number, point: EditablePoint): EditablePoint[] {
+    return this.points.map((p, i) => (i === index ? point : p));
+  }
+
+  /** Tip units under a pointer, snapped and kept inside the editing area. */
+  #unitsAt(e: PointerEvent): { x: number; y: number } {
+    const svgEl = this.renderRoot.querySelector("svg");
+    const box = svgEl?.getBoundingClientRect();
+    if (!box || box.width === 0) return { x: 0, y: 0 };
+    const at = (offset: number, size: number) => {
+      const u = (offset / size) * 2 * VIEW - VIEW;
+      return Math.min(VIEW, Math.max(-VIEW, Math.round(u / SNAP) * SNAP));
+    };
+    return { x: at(e.clientX - box.left, box.width), y: at(e.clientY - box.top, box.height) };
+  }
+
+  #grab(e: PointerEvent, index: number) {
+    if (!e.isPrimary || this.#drag) return;
+    e.stopPropagation();
+    this.selected = index;
+    this.#drag = { index, pointerId: e.pointerId };
+    (this.renderRoot.querySelector("svg") as SVGSVGElement).setPointerCapture(e.pointerId);
+  }
+
+  #move(e: PointerEvent) {
+    const drag = this.#drag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const old = this.points[drag.index];
+    if (!old) return;
+    const { x, y } = this.#unitsAt(e);
+    if (x === old.x && y === old.y) return;
+    this.points = this.#with(drag.index, { ...old, x, y });
+    emit(this, "tip-input", { points: this.points });
+  }
+
+  #drop(e: PointerEvent) {
+    if (!this.#drag || e.pointerId !== this.#drag.pointerId) return;
+    this.#drag = null;
+    emit(this, "tip-change", { points: this.points });
+  }
+
+  /** Insert a point in the middle of the edge after point `index`. */
+  #insert(index: number) {
+    const a = this.points[index];
+    const b = this.points[(index + 1) % this.points.length];
+    if (!a || !b || this.points.length >= MAX_POINTS) return;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const points = [...this.points];
+    points.splice(index + 1, 0, mid);
+    this.points = points;
+    this.selected = index + 1;
+    emit(this, "tip-change", { points });
+  }
+
+  #remove() {
+    if (this.selected < 0 || this.points.length <= 1) return;
+    this.points = this.points.filter((_, i) => i !== this.selected);
+    this.selected = -1;
+    emit(this, "tip-change", { points: this.points });
+  }
+
+  #radius(e: CustomEvent<{ value: number }>, done: boolean) {
+    e.stopPropagation();
+    const p = this.points[this.selected];
+    if (!p) return;
+    this.points = this.#with(this.selected, { ...p, radius: e.detail.value });
+    emit(this, done ? "tip-change" : "tip-input", { points: this.points });
+  }
+
+  // ----- rendering -------------------------------------------------------------------
+
+  override render() {
+    const pts = this.points;
+    const n = pts.length;
+    // The outline: a closed shape from 3 points, a line for 2 (a single
+    // point is all corner: its radius circle shows it).
+    const outline =
+      n >= 2 ? `M ${pts.map((p) => `${p.x} ${p.y}`).join(" L ")}${n >= 3 ? " Z" : ""}` : "";
+    // Insert markers: the middle of every edge (2 points: just the one).
+    const edges = n >= 3 ? n : n === 2 ? 1 : 0;
+    const gridLines = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75];
+    const sel = pts[this.selected];
+    return html`
+      <svg
+        viewBox="${-VIEW} ${-VIEW} ${2 * VIEW} ${2 * VIEW}"
+        @pointermove=${this.#move}
+        @pointerup=${this.#drop}
+        @pointercancel=${this.#drop}
+        @lostpointercapture=${this.#drop}
+        @pointerdown=${() => {
+          this.selected = -1; // a tap on empty space deselects
+        }}
+      >
+        ${
+          this.preview
+            ? svg`<image href=${this.preview} x="-1" y="-1" width="2" height="2"></image>`
+            : nothing
+        }
+        ${gridLines.map(
+          (g) =>
+            svg`<line class="grid" x1=${g} y1=${-VIEW} x2=${g} y2=${VIEW}></line><line class="grid" x1=${-VIEW} y1=${g} x2=${VIEW} y2=${g}></line>`,
+        )}
+        <rect class="box" x="-0.5" y="-0.5" width="1" height="1"></rect>
+        ${outline ? svg`<path class="outline" d=${outline}></path>` : nothing}
+        ${
+          sel?.radius
+            ? svg`<circle class="corner" cx=${sel.x} cy=${sel.y} r=${sel.radius}></circle>`
+            : nothing
+        }
+        ${
+          n < MAX_POINTS
+            ? Array.from({ length: edges }, (_, i) => {
+                const a = pts[i] as EditablePoint;
+                const b = pts[(i + 1) % n] as EditablePoint;
+                const [mx, my] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+                return svg`<g class="insert" @pointerdown=${(e: PointerEvent) => {
+                  e.stopPropagation();
+                  this.#insert(i);
+                }}>
+                  <circle cx=${mx} cy=${my} r="0.03"></circle>
+                  <path d="M ${mx - 0.018} ${my} H ${mx + 0.018} M ${mx} ${my - 0.018} V ${my + 0.018}"></path>
+                </g>`;
+              })
+            : nothing
+        }
+        ${pts.map(
+          (p, i) => svg`
+            <circle class="handle ${i === this.selected ? "selected" : ""}" cx=${p.x} cy=${p.y} r="0.035"></circle>
+            <circle class="hit" cx=${p.x} cy=${p.y} r="0.08"
+              @pointerdown=${(e: PointerEvent) => this.#grab(e, i)}></circle>`,
+        )}
+      </svg>
+      <div class="tools">
+        ${
+          sel
+            ? html`<mx-range
+                label="corner radius"
+                min="0"
+                max="0.5"
+                step="0.005"
+                digits="3"
+                .value=${sel.radius ?? 0}
+                @range-input=${(e: CustomEvent<{ value: number }>) => this.#radius(e, false)}
+                @range-change=${(e: CustomEvent<{ value: number }>) => this.#radius(e, true)}
+              ></mx-range>
+              <button ?disabled=${n <= 1} @click=${() => this.#remove()}>delete point</button>`
+            : html`<span class="hint">drag points to shape the tip; tap + to add one; tap a point for its corner.</span>`
+        }
+      </div>
+    `;
+  }
+}
+
+customElements.get("mx-tip-editor") ?? customElements.define("mx-tip-editor", TipEditor);

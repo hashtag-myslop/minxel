@@ -4,7 +4,8 @@
  * this module only knows the ids' shapes and the rules for lists of them,
  * so it can be tested without a page.
  *
- * Ids: `"eyedropper"`, `"eraser"`, and `"brush:<preset name>"`.
+ * Ids: `"eyedropper"`, `"eraser"`, and `"brush:<brush id>"` (an id in the
+ * brush library; the starting brushes' ids are the old preset names).
  * (More tools, like fill, join as they're built.)
  */
 
@@ -19,11 +20,12 @@ export const DEFAULT_HOTBAR: readonly string[] = [
   "brush:round",
 ];
 
-/** The id of the shortcut for brush preset `name`. */
-export const brushId = (name: string) => `brush:${name}`;
+/** The shortcut id for library brush `id`. */
+export const brushShortcut = (id: string) => `brush:${id}`;
 
-/** The preset name in a brush shortcut's id, or null if it isn't one. */
-export const brushName = (id: string) => (id.startsWith("brush:") ? id.slice(6) : null);
+/** The library brush id in a brush shortcut, or null if it isn't one. */
+export const shortcutBrush = (shortcut: string) =>
+  shortcut.startsWith("brush:") ? shortcut.slice(6) : null;
 
 /**
  * Make a stored hotbar safe to use: `stored` comes from localStorage, so it

@@ -1,11 +1,18 @@
 /**
- * Brush presets for the debug harness: a small sampler of what the tip
- * model can do. Brushes are app-level data (see docs/brush-engine.md §9);
- * a real UI would keep a library of these and let you edit them.
+ * The starting brush library: what a new user (or a damaged library) gets.
+ * A small sampler of what the tip model can do. Users edit, copy and add
+ * to these in the brush studio; brush-library.ts keeps them.
  *
+ * Tips are their own library entries, shared by brushes: the round tip
+ * below serves four brushes, and editing it changes all four.
  * Tip coordinates run from −0.5 to 0.5 across the brush's full size.
+ *
+ * Ids are permanent names other things refer to (the hotbar stores brush
+ * ids). These brush ids are the names the old built-in presets had, so
+ * shortcuts made before the library existed keep working.
  */
-import type { Brush, TipPoint } from "@minxel/core";
+import type { TipPoint } from "@minxel/core";
+import type { BrushAsset, BrushSettings, TipAsset } from "./brush-library";
 
 const round: TipPoint[] = [{ x: 0, y: 0, radius: 0.5 }];
 
@@ -20,7 +27,9 @@ const square: TipPoint[] = [
 const star: TipPoint[] = Array.from({ length: 10 }, (_, i) => {
   const r = i % 2 === 0 ? 0.5 : 0.2;
   const a = (i * 36 - 90) * (Math.PI / 180);
-  return { x: r * Math.cos(a), y: r * Math.sin(a) };
+  // Rounded to 3 decimals: tidy numbers in the tip editor.
+  const tidy = (v: number) => Math.round(v * 1000) / 1000;
+  return { x: tidy(r * Math.cos(a)), y: tidy(r * Math.sin(a)) };
 });
 
 /** A triangle with two rounded corners and one sharp one. */
@@ -30,40 +39,67 @@ const softTriangle: TipPoint[] = [
   { x: -0.5, y: 0.45, radius: 0.2 },
 ];
 
+/** A straight line: two points, no width of its own (squash or size give it some). */
+const line: TipPoint[] = [
+  { x: -0.5, y: 0 },
+  { x: 0.5, y: 0 },
+];
+
+export const SEED_TIPS: readonly TipAsset[] = [
+  { id: "round", name: "round", points: round },
+  { id: "square", name: "square", points: square },
+  { id: "star", name: "star", points: star },
+  { id: "soft-tri", name: "soft tri", points: softTriangle },
+  { id: "line", name: "line", points: line },
+];
+
+/** Every setting at its engine default; brushes below change what they need. */
+export const DEFAULT_SETTINGS: BrushSettings = {
+  size: 12,
+  spacing: 0.1,
+  innerRotation: 0,
+  squashX: 1,
+  squashY: 1,
+  pressureSize: null,
+  pressureDensity: null,
+  pixelPerfect: true,
+};
+
 /** Light pressure → 20% of full size. */
-const pressureToSize = { atZero: 0.2, atFull: 1 };
+const pressureToSize = { atZero: 0.2, atFull: 1, gamma: 1 };
 
-export interface Preset {
-  readonly name: string;
-  readonly brush: Brush;
-}
+const brush = (id: string, tip: string, settings: Partial<BrushSettings>): BrushAsset => ({
+  id,
+  name: id,
+  tip,
+  texture: null,
+  settings: { ...DEFAULT_SETTINGS, ...settings },
+});
 
-export const PRESETS: readonly Preset[] = [
-  { name: "pixel", brush: { tip: round, size: 1 } },
-  { name: "round", brush: { tip: round, size: 12, pressureSize: pressureToSize } },
-  { name: "square", brush: { tip: square, size: 12, pressureSize: pressureToSize } },
+export const SEED_BRUSHES: readonly BrushAsset[] = [
+  brush("pixel", "round", { size: 1 }),
+  brush("round", "round", { size: 12, pressureSize: pressureToSize }),
+  brush("square", "square", { size: 12, pressureSize: pressureToSize }),
   // A round tip squashed flat: turn the rotation slider to angle the nib.
-  { name: "nib", brush: { tip: round, size: 20, squashY: 0.2, pressureSize: pressureToSize } },
-  { name: "star", brush: { tip: star, size: 28, spacing: 0.6 } },
-  { name: "soft tri", brush: { tip: softTriangle, size: 20, pressureSize: pressureToSize } },
-  {
-    name: "hairline",
-    brush: {
-      tip: [
-        { x: -0.5, y: 0 },
-        { x: 0.5, y: 0 },
-      ],
-      size: 16,
-    },
-  },
+  brush("nib", "round", { size: 20, squashY: 0.2, pressureSize: pressureToSize }),
+  brush("star", "star", { size: 28, spacing: 0.6 }),
+  brush("soft tri", "soft-tri", { size: 20, pressureSize: pressureToSize }),
+  brush("hairline", "line", { size: 16 }),
   // Dots spaced apart; pressing harder packs them into a solid line.
-  {
-    name: "stipple",
-    brush: {
-      tip: round,
-      size: 6,
-      spacing: 2.5,
-      pressureDensity: { atZero: 1, atFull: 6 },
-    },
-  },
+  brush("stipple", "round", {
+    size: 6,
+    spacing: 2.5,
+    pressureDensity: { atZero: 1, atFull: 6, gamma: 1 },
+  }),
+];
+
+/** Starting shapes for a new tip, offered by the studio's "new tip". */
+export const TIP_STARTERS: readonly {
+  readonly name: string;
+  readonly points: readonly TipPoint[];
+}[] = [
+  { name: "round", points: round },
+  { name: "square", points: square },
+  { name: "line", points: line },
+  { name: "triangle", points: softTriangle.map(({ x, y }) => ({ x, y })) },
 ];
