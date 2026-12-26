@@ -13,7 +13,8 @@
  * - `data`: the drawing itself (`DocData`: `.minxel` bytes, view, pencil
  *   color), keyed by the same id, loaded only to open it;
  * - `state`: which drawing is open (key `current`).
- * A drawing's two records are always written together, in one transaction.
+ * A drawing's two records are always written together, in one transaction
+ * (`saveDoc`); renaming rewrites only its list entry (`saveMeta`).
  *
  * IndexedDB's API predates promises and reports results through
  * `onsuccess`/`onerror` callbacks, so the helpers below wrap the operations
@@ -73,10 +74,29 @@ export function newId(): string {
 
 let opening: Promise<IDBDatabase> | undefined;
 
-/** Open (creating or upgrading on first use) the database, once per page. */
+/**
+ * Where the store reports problems the user should act on: another tab
+ * blocking an update, or another tab having updated. The host sets it.
+ */
+let notify: (message: string) => void = () => {};
+export function onStorageNotice(callback: (message: string) => void): void {
+  notify = callback;
+}
+
+/**
+ * Open (creating or upgrading on first use) the database, once per page.
+ *
+ * **Other tabs.** Upgrading to a new version has to wait until every other
+ * tab has closed the old version. Until then the open request is "blocked"
+ * (and waits, it doesn't fail), so the user is told why nothing is loading.
+ * In turn, when a newer version opens elsewhere, this tab closes its copy
+ * so the upgrade can go ahead, and asks the user to reload.
+ */
 function db(): Promise<IDBDatabase> {
   opening ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onblocked = () =>
+      notify("minxel is updating its storage: close other minxel tabs to continue");
     // Runs the first time, or when the version number goes up.
     request.onupgradeneeded = (event) => {
       const database = request.result;
@@ -87,8 +107,18 @@ function db(): Promise<IDBDatabase> {
         migrateSessions(database, request.transaction, docs, data, state);
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => {
+        database.close();
+        notify("minxel was updated in another tab: reload this one to keep working");
+      };
+      resolve(database);
+    };
+    request.onerror = () => {
+      opening = undefined; // let a later call try again
+      reject(request.error);
+    };
   });
   return opening;
 }
@@ -155,7 +185,17 @@ async function run<T>(
   const database = await db();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(stores, mode);
-    const request = operation(transaction);
+    let request: IDBRequest<T> | undefined;
+    try {
+      request = operation(transaction);
+    } catch (error) {
+      // A write that throws (e.g. data the database can't store) must undo
+      // the writes queued before it in this transaction, or a drawing's two
+      // records could end up out of step.
+      transaction.abort();
+      reject(error);
+      return;
+    }
     transaction.oncomplete = () => resolve(request?.result);
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error);

@@ -488,9 +488,15 @@ freely (only the golden hashes need updating).
   can create, import, open, rename, duplicate and delete; "new" and "import"
   add drawings instead of replacing one. Version-1 storage (one session) is
   migrated on first load. A drawing that fails to open stays listed with the
-  reason, never deleted automatically. Thumbnails come from the engine
-  (`Document::thumbnail_rgba`: nearest-neighbor, cheap at any canvas size,
-  refreshed on every save that changed the drawing).
+  reason, never deleted automatically; at startup the next drawing that
+  opens is shown instead. Thumbnails come from the engine
+  (`Document::thumbnail_rgba`: any paint in a block shows, so thin lines
+  survive; cost grows with painted pixels), refreshed when the drawing is
+  left, the page hidden, or the library shown, not on every timed autosave.
+  Another tab blocking a storage upgrade, or upgrading it, shows a notice.
+  **Later:** autosave rewrites the whole `.minxel` bytes even when only the
+  view changed (now also on each library visit); store view and color
+  separately, or skip unchanged writes, if large histories make it slow.
   **Still open:** two tabs on the _same_ drawing overwrite each other (last
   writer wins). The real host needs an ownership or locking rule (e.g. Web
   Locks, or a BroadcastChannel that tells other tabs to step back).

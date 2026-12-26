@@ -404,8 +404,11 @@ export class MinxelDocument {
   /**
    * A small preview of the visible layers, for document lists: the canvas
    * shrunk by a whole-number step to fit within `maxSide` (default 128)
-   * pixels, each preview pixel one document pixel (crisp, not averaged).
-   * Cheap at any canvas size. Draw it with
+   * pixels. Each preview pixel shows paint from its block of the canvas if
+   * there is any (so thin lines survive), in exact palette colors. Cost
+   * grows with the painted pixels: tiny for sketches, tens of ms per fully
+   * painted layer on the largest canvases, so make one when a list needs
+   * it rather than on every save. Draw it with
    * `new ImageData(new Uint8ClampedArray(t.rgba.buffer), t.width)`.
    */
   thumbnail(maxSide = 128): { width: number; height: number; rgba: Uint8Array<ArrayBuffer> } {

@@ -32,9 +32,14 @@ export function renderLibrary(
         const { width, height, rgba } = meta.thumbnail;
         thumb.width = width;
         thumb.height = height;
-        // A copy into a fresh buffer: ImageData needs an unshared ArrayBuffer.
-        const pixels = new Uint8ClampedArray(rgba);
-        thumb.getContext("2d")?.putImageData(new ImageData(pixels, width), 0, 0);
+        try {
+          // A copy into a fresh buffer: ImageData needs an unshared ArrayBuffer.
+          const pixels = new Uint8ClampedArray(rgba);
+          thumb.getContext("2d")?.putImageData(new ImageData(pixels, width), 0, 0);
+        } catch {
+          // A damaged thumbnail record: show the card without a preview, so
+          // the drawing can still be opened or deleted.
+        }
       }
 
       const name = document.createElement("div");

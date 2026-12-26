@@ -763,30 +763,30 @@ impl Document {
     /// A small preview of the visible layers as RGBA (4 bytes per pixel,
     /// rows top to bottom), sized by `thumbnail_size`, for document lists.
     ///
-    /// Each thumbnail pixel shows one document pixel, every `step`-th one
-    /// (nearest neighbor, not averaged): pixel art stays crisp, and it costs
-    /// only the thumbnail's pixels times the layers, whatever the canvas
-    /// size, so hosts can refresh it on every save.
+    /// Each thumbnail pixel stands for a `step × step` block of the canvas
+    /// and shows paint from that block if there is any, so even one-pixel
+    /// lines survive shrinking (sampling one pixel per block would lose
+    /// them). Colors stay exact palette colors, never averaged. Built from
+    /// `for_each_visible_pixel`, the same flattening as everywhere else.
+    ///
+    /// Cost grows with the painted pixels of visible layers (empty tiles
+    /// are skipped): fractions of a millisecond for sketches, tens of
+    /// milliseconds per fully painted layer at the largest canvases. Hosts
+    /// shouldn't make one on every autosave; when the list needs it is enough.
     pub fn thumbnail_rgba(&self, max_side: u32) -> Vec<u8> {
-        let step = self.thumbnail_step(max_side);
-        let (w, h) = self.thumbnail_size(max_side);
+        let step = self.thumbnail_step(max_side) as usize;
+        let (tw, th) = self.thumbnail_size(max_side);
+        let mut out = vec![0u8; tw as usize * th as usize * 4];
+        let tw = tw as usize;
+        let w = self.width as usize;
         let lut = self.palette_rgba();
-        // Topmost layer first: the first paint found at a point wins.
-        let visible: Vec<_> = self.layers.iter().rev().filter(|l| l.visible()).collect();
-        let mut out = vec![0u8; w as usize * h as usize * 4];
-        for ty in 0..h {
-            for tx in 0..w {
-                let (x, y) = (tx * step, ty * step);
-                let top = visible
-                    .iter()
-                    .map(|l| l.raster().get(x, y))
-                    .find(|&index| index != TRANSPARENT);
-                if let Some(index) = top {
-                    let (o, l) = ((ty * w + tx) as usize * 4, index as usize * 4);
-                    out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
-                }
-            }
-        }
+        // Which block each pixel falls in; within a block, the last paint
+        // visited wins (the topmost layer's, as layers come bottom first).
+        self.for_each_visible_pixel(|offset, index| {
+            let (x, y) = (offset % w, offset / w);
+            let (o, l) = (((y / step) * tw + x / step) * 4, index as usize * 4);
+            out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
+        });
         out
     }
 
@@ -798,7 +798,7 @@ impl Document {
     ///
     /// Walks tiles, skipping empty ones and clipping edge tiles to the
     /// canvas, so empty areas and empty layers cost nothing. Used by
-    /// `composite_rgba` and PNG export.
+    /// `composite_rgba`, PNG export and thumbnails.
     pub(crate) fn for_each_visible_pixel(&self, mut visit: impl FnMut(usize, u8)) {
         let (w, h) = (self.width as usize, self.height as usize);
         let tile = TILE_SIZE as usize;
@@ -1327,6 +1327,22 @@ mod tests {
         let o = (20 * 100 + 50) * 4; // document (150, 60)
         assert_eq!(&t[o..o + 4], &[190, 50, 40, 255]);
         assert_eq!(t[7], 0); // (3, 0): unpainted, transparent
+        // One-pixel lines off the sampling grid still show (any paint in a
+        // 3 × 3 block shows in its thumbnail pixel).
+        let mut lines = Document::new(300, 120, &[RED]).unwrap();
+        lines.begin_edit().unwrap();
+        lines.draw_line((0, 1), (299, 1), 1).unwrap(); // row 1: block row 0
+        lines.draw_line((5, 0), (5, 119), 1).unwrap(); // column 5: block column 1
+        lines.end_edit().unwrap();
+        let t = lines.thumbnail_rgba(128);
+        assert!(
+            (0..100).all(|tx| t[tx * 4 + 3] == 255),
+            "the row shows across"
+        );
+        assert!(
+            (0..40).all(|ty| t[(ty * 100 + 1) * 4 + 3] == 255),
+            "the column shows down"
+        );
         // A canvas already small enough keeps its size; a hidden layer shows nothing.
         let small = Document::new(16, 8, &[RED]).unwrap();
         assert_eq!(small.thumbnail_size(128), (16, 8));
