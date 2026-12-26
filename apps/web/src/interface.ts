@@ -160,7 +160,10 @@ export function createInterface(host: InterfaceHost): Interface {
 
   currentColor.onclick = () => group.toggle(panels.palette);
   el("open-brushes").onclick = () => group.toggle(panels.brushes);
-  el("open-layers").onclick = () => group.toggle(panels.layers);
+  el("open-layers").onclick = () => {
+    group.toggle(panels.layers);
+    render(); // its thumbnails are only kept up to date while it's open
+  };
   el("open-actions").onclick = () => group.toggle(panels.actions);
   el("open-library").onclick = () => host.showLibrary();
 
@@ -473,28 +476,74 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- layers -------------------------------------------------------------------
 
-  type LayerEvent = CustomEvent<{ id: number; visible: boolean; step: number }>;
+  type LayerEvent = CustomEvent<{ id: number; visible: boolean; to: number; name: string }>;
   layers.addEventListener("layer-select", (e) =>
     act(() => doc.selectLayer((e as LayerEvent).detail.id)),
   );
-  layers.addEventListener("visibility", (e) => {
+  layers.addEventListener("layer-visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
   });
-  layers.addEventListener("move", (e) => {
-    const { id, step } = (e as LayerEvent).detail;
-    const ids = doc.layers().map((l) => l.id);
-    const to = ids.indexOf(id) + step;
-    if (to >= 0 && to < ids.length) act(() => doc.moveLayer(id, to));
+  layers.addEventListener("layer-move", (e) => {
+    // `to` counts rows from the top; the engine counts positions from the
+    // bottom of the stack.
+    const { id, to } = (e as LayerEvent).detail;
+    const count = doc.layers().length;
+    act(() => doc.moveLayer(id, count - 1 - to));
   });
-  layers.addEventListener("rename", (e) => {
-    const { id } = (e as LayerEvent).detail;
-    const current = doc.layers().find((l) => l.id === id);
-    const name = prompt("Layer name", current?.name);
-    if (name !== null) act(() => doc.renameLayer(id, name));
+  layers.addEventListener("layer-rename", (e) => {
+    const { id, name } = (e as LayerEvent).detail;
+    act(() => doc.renameLayer(id, name));
   });
-  layers.addEventListener("delete", (e) => act(() => doc.deleteLayer((e as LayerEvent).detail.id)));
+  layers.addEventListener("layer-delete", (e) =>
+    act(() => doc.deleteLayer((e as LayerEvent).detail.id)),
+  );
   el("add-layer").onclick = () => act(() => doc.addLayer());
+
+  // Layer thumbnails: one canvas per layer, kept here and shown by the list
+  // (the same canvas, redrawn in place). Each remembers what it was drawn
+  // from, the layer's pixel version and the palette version, so a stroke
+  // redraws only its own layer's thumbnail. Only while the panel is open:
+  // nobody sees them otherwise, and big layers cost a few ms each.
+  const thumbnails = new Map<number, { canvas: HTMLCanvasElement; drawn: string }>();
+  /** The thumbnail's longest side, in device pixels: the row's height (30 CSS px). */
+  const THUMB_SIDE = 30;
+
+  function thumbnailFor(id: number): HTMLCanvasElement {
+    let entry = thumbnails.get(id);
+    if (!entry) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 0; // empty until first drawn
+      entry = { canvas, drawn: "" };
+      thumbnails.set(id, entry);
+    }
+    return entry.canvas;
+  }
+
+  /** Redraw the thumbnails whose layer (or the palette) changed since they were drawn. */
+  function refreshThumbnails(ids: readonly number[]) {
+    // Drawn at the screen's real pixels, then shown at exactly that size:
+    // any CSS scaling of a pixel-art thumbnail would drop thin lines.
+    const dpr = window.devicePixelRatio || 1;
+    const side = Math.round(THUMB_SIDE * dpr);
+    for (const id of ids) {
+      const entry = thumbnails.get(id);
+      if (!entry) continue;
+      const key = `${doc.layerVersion(id)}:${doc.paletteVersion}:${side}`;
+      if (entry.drawn === key) continue;
+      entry.drawn = key;
+      const t = doc.layerThumbnail(id, side);
+      entry.canvas.width = t.width;
+      entry.canvas.height = t.height;
+      entry.canvas.style.width = `${t.width / dpr}px`;
+      entry.canvas.style.height = `${t.height / dpr}px`;
+      const pixels = new Uint8ClampedArray(t.rgba.buffer);
+      entry.canvas.getContext("2d")?.putImageData(new ImageData(pixels, t.width), 0, 0);
+    }
+    // Forget layers that are gone (a deleted layer brought back by undo
+    // just gets a new thumbnail).
+    for (const id of thumbnails.keys()) if (!ids.includes(id)) thumbnails.delete(id);
+  }
 
   // ----- actions and settings -----------------------------------------------------
 
@@ -616,8 +665,11 @@ export function createInterface(host: InterfaceHost): Interface {
     // Re-read only when they changed: render() also runs on every slider move.
     if (doc.layersVersion !== shownLayersVersion) {
       shownLayersVersion = doc.layersVersion;
-      layers.layers = [...doc.layers()].reverse();
+      layers.layers = [...doc.layers()]
+        .reverse()
+        .map((l) => ({ ...l, thumbnail: thumbnailFor(l.id) }));
     }
+    if (panels.layers.open) refreshThumbnails(layers.layers.map((l) => l.id));
     layers.active = doc.activeLayer;
 
     sizeSlider.label = `${size}px`;

@@ -179,6 +179,27 @@ impl WasmDocument {
         Ok(self.inner.thumbnail_rgba(int(max_side, "thumbnail size")?))
     }
 
+    /// A small RGBA preview of one layer, shown or hidden, the same size as
+    /// `thumbnailRgba`. See `Document::layer_thumbnail_rgba`.
+    #[wasm_bindgen(js_name = layerThumbnailRgba)]
+    pub fn layer_thumbnail_rgba(&self, id: f64, max_side: f64) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .layer_thumbnail_rgba(layer_id(id)?, int(max_side, "thumbnail size")?)
+            .map_err(js)
+    }
+
+    /// Changes whenever the layer's pixels do. See `Raster::version`.
+    #[wasm_bindgen(js_name = layerVersion)]
+    pub fn layer_version(&self, id: f64) -> Result<u32, JsError> {
+        let id = layer_id(id)?;
+        let layer = self
+            .inner
+            .layer(id)
+            .ok_or(Error::NoSuchLayer(id))
+            .map_err(js)?;
+        Ok(layer.raster().version())
+    }
+
     /// The visible layers as an indexed PNG, each pixel enlarged to a
     /// `scale × scale` block. See `Document::export_png`.
     #[wasm_bindgen(js_name = exportPng)]

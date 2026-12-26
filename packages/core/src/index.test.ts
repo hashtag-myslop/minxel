@@ -279,6 +279,23 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("makes per-layer thumbnails and reports per-layer changes", () => {
+    const doc = newDoc(); // 16×8
+    const bottom = doc.activeLayer;
+    const before = doc.layerVersion(bottom);
+    doc.beginEdit();
+    doc.drawLine(0, 0, 0, 0, 2); // one red pixel, top left
+    doc.endEdit();
+    expect(doc.layerVersion(bottom)).not.toBe(before);
+    const top = doc.addLayer();
+    const t = doc.layerThumbnail(bottom, 8); // 16×8 → 8×4, 2×2 blocks
+    expect([t.width, t.height, t.rgba.length]).toEqual([8, 4, 8 * 4 * 4]);
+    expect(Array.from(t.rgba.subarray(0, 4))).toEqual([0xbe, 0x32, 0x28, 255]);
+    expect(Array.from(doc.layerThumbnail(top, 8).rgba.subarray(0, 4))).toEqual([0, 0, 0, 0]);
+    expect(() => doc.layerThumbnail(999)).toThrow("no layer");
+    doc.dispose();
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

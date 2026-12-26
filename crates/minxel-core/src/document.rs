@@ -834,6 +834,20 @@ impl Document {
     /// (native; slower in WebAssembly). Hosts shouldn't make one on every
     /// autosave; when a list is about to show it is enough.
     pub fn thumbnail_rgba(&self, max_side: u32) -> Vec<u8> {
+        self.thumbnail_of(self.layers.iter().filter(|l| l.visible()), max_side)
+    }
+
+    /// A small preview of one layer alone, shown or hidden, by the same
+    /// rules as `thumbnail_rgba` (same size, `thumbnail_size`): for a layer
+    /// list. Its cost is that layer's painted pixels; `Layer::raster()`'s
+    /// `version()` says when it's worth making again.
+    pub fn layer_thumbnail_rgba(&self, id: LayerId, max_side: u32) -> Result<Vec<u8>, Error> {
+        let layer = self.layer(id).ok_or(Error::NoSuchLayer(id))?;
+        Ok(self.thumbnail_of(std::iter::once(layer), max_side))
+    }
+
+    /// The thumbnail of `layers` (bottom first), flattened by `for_each_pixel_of`.
+    fn thumbnail_of<'a>(&self, layers: impl Iterator<Item = &'a Layer>, max_side: u32) -> Vec<u8> {
         let step = self.thumbnail_step(max_side) as usize;
         let (tw, th) = self.thumbnail_size(max_side);
         let mut out = vec![0u8; tw as usize * th as usize * 4];
@@ -842,7 +856,7 @@ impl Document {
         let lut = self.palette_rgba();
         // Which block each pixel falls in; within a block, the last paint
         // visited wins (the topmost layer's, as layers come bottom first).
-        self.for_each_visible_pixel(|offset, index| {
+        self.for_each_pixel_of(layers, |offset, index| {
             let (x, y) = (offset % w, offset / w);
             let (o, l) = (((y / step) * tw + x / step) * 4, index as usize * 4);
             out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
@@ -863,11 +877,21 @@ impl Document {
     /// Walks tiles, skipping empty ones and clipping edge tiles to the
     /// canvas, so empty areas and empty layers cost nothing. Used by
     /// `composite_rgba`, PNG export and thumbnails.
-    pub(crate) fn for_each_visible_pixel(&self, mut visit: impl FnMut(usize, u8)) {
+    pub(crate) fn for_each_visible_pixel(&self, visit: impl FnMut(usize, u8)) {
+        self.for_each_pixel_of(self.layers.iter().filter(|l| l.visible()), visit);
+    }
+
+    /// `for_each_visible_pixel`'s walk over any `layers` (bottom first),
+    /// e.g. a single layer for its thumbnail.
+    fn for_each_pixel_of<'a>(
+        &self,
+        layers: impl Iterator<Item = &'a Layer>,
+        mut visit: impl FnMut(usize, u8),
+    ) {
         let (w, h) = (self.width as usize, self.height as usize);
         let tile = TILE_SIZE as usize;
         let resolve = self.palette.resolve_table();
-        for layer in self.layers.iter().filter(|l| l.visible()) {
+        for layer in layers {
             let raster = layer.raster();
             let tiles_x = raster.tiles_x() as usize;
             for t in 0..raster.tile_count() {
@@ -1497,6 +1521,56 @@ mod tests {
         let layer = d.active_layer();
         d.set_layer_visible(layer, false).unwrap();
         assert!(d.thumbnail_rgba(128).iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn layer_thumbnails_show_one_layer_hidden_or_not() {
+        let mut d = doc(); // 100×80
+        let bottom = d.active_layer();
+        dot(&mut d, 0, 0, 1);
+        let top = d.add_layer().unwrap();
+        dot(&mut d, 99, 79, 2);
+        d.set_layer_visible(bottom, false).unwrap();
+        // At max side 10: a 10×8 thumbnail, each pixel a 10×10 block.
+        assert_eq!(d.thumbnail_size(10), (10, 8));
+        let b = d.layer_thumbnail_rgba(bottom, 10).unwrap();
+        assert_eq!(
+            &b[..4],
+            &[34, 32, 52, 255],
+            "hidden, but its own thumbnail shows it"
+        );
+        assert_eq!(
+            &b[b.len() - 4..],
+            &[0, 0, 0, 0],
+            "the top layer's paint isn't in it"
+        );
+        let t = d.layer_thumbnail_rgba(top, 10).unwrap();
+        assert_eq!(&t[..4], &[0, 0, 0, 0]);
+        assert_eq!(&t[t.len() - 4..], &[190, 50, 40, 255]);
+        assert_eq!(
+            d.layer_thumbnail_rgba(LayerId(99), 10),
+            Err(Error::NoSuchLayer(LayerId(99)))
+        );
+    }
+
+    #[test]
+    fn a_layers_raster_version_changes_with_its_pixels_only() {
+        let mut d = doc();
+        let bottom = d.active_layer();
+        let top = d.add_layer().unwrap();
+        let version = |d: &Document, id| d.layer(id).unwrap().raster().version();
+        let (b0, t0) = (version(&d, bottom), version(&d, top));
+        dot(&mut d, 1, 1, 1); // on top
+        assert_ne!(version(&d, top), t0);
+        assert_eq!(version(&d, bottom), b0);
+        let t1 = version(&d, top);
+        d.undo().unwrap();
+        assert_ne!(version(&d, top), t1, "undo changes pixels too");
+        // Selecting, hiding or renaming isn't a pixel change.
+        let t2 = version(&d, top);
+        d.set_layer_visible(top, false).unwrap();
+        d.rename_layer(top, "x".into()).unwrap();
+        assert_eq!(version(&d, top), t2);
     }
 
     #[test]

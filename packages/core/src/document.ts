@@ -468,6 +468,30 @@ export class MinxelDocument {
     return { width, height, rgba };
   }
 
+  /**
+   * A small preview of one layer, whether shown or hidden, made the same way
+   * and the same size as `thumbnail` (for a layer list). Costs about as much
+   * as that layer's painted pixels: remake it only when `layerVersion`
+   * (or the palette) has changed.
+   */
+  layerThumbnail(
+    layerId: number,
+    maxSide = 64,
+  ): { width: number; height: number; rgba: Uint8Array<ArrayBuffer> } {
+    const [width = 0, height = 0] = this.#wasm.thumbnailSize(maxSide);
+    const rgba = this.#wasm.layerThumbnailRgba(layerId, maxSide) as Uint8Array<ArrayBuffer>;
+    return { width, height, rgba };
+  }
+
+  /**
+   * A number that changes whenever this layer's pixels change (strokes,
+   * undo, redo). Compare it with one seen earlier; the value itself means
+   * nothing. Reading it is free and consumes nothing.
+   */
+  layerVersion(layerId: number): number {
+    return this.#wasm.layerVersion(layerId);
+  }
+
   /** Free the document's WebAssembly memory. The object is unusable afterwards. */
   dispose(): void {
     this.#wasm.free();

@@ -220,6 +220,22 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   brushes; favorites list at the top of the brush list (after the major
   tools like eyedropper and eraser).
 
+**Layers panel (2026-12-26, owner requests):**
+
+- **Thumbnails:** each row shows its layer alone (hidden or not) on the
+  transparency checker, drawn by the engine at the screen's real pixels
+  (`Document::layer_thumbnail_rgba`, the library thumbnails' block rule, so
+  thin lines survive). Only redrawn while the panel is open, and only for
+  layers whose pixels changed (`Raster::version`) or after a palette change.
+- **Reordering:** drag a row by its ≡ handle. The list rearranges while
+  dragging; the drop is one move, so one undo step.
+- **Renaming:** tap the selected layer's name and type in place (Return
+  keeps, Escape cancels). Tapping another layer's name selects it, so most
+  of each row stays a target for selecting.
+- **Deleting:** the trash button asks "delete <name>?" in the panel
+  (delete / cancel). Deleting can also be undone, like before.
+- The old move up / move down / rename buttons are gone.
+
 - **Not yet:** the customization screen and profiles, themes beyond light,
-  layer thumbnails, a phone layout, hotkeys beyond undo.
+  a phone layout, hotkeys beyond undo.
   The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.

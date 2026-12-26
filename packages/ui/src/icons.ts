@@ -12,10 +12,8 @@
  */
 import {
   addSharp,
-  arrowDownSharp,
   arrowRedoSharp,
   arrowUndoSharp,
-  arrowUpSharp,
   brushSharp,
   checkmarkSharp,
   closeSharp,
@@ -30,6 +28,7 @@ import {
   imagesSharp,
   layersSharp,
   pinSharp,
+  reorderThreeSharp,
   saveSharp,
   trashSharp,
 } from "ionicons/icons";
@@ -49,7 +48,6 @@ const eraser = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" cl
 
 export const ICONS = {
   add: svg(addSharp),
-  down: svg(arrowDownSharp),
   brush: svg(brushSharp),
   close: svg(closeSharp),
   done: svg(checkmarkSharp),
@@ -64,11 +62,11 @@ export const ICONS = {
   open: svg(folderOpenSharp),
   pin: svg(pinSharp),
   redo: svg(arrowRedoSharp),
+  reorder: svg(reorderThreeSharp),
   save: svg(saveSharp),
   settings: svg(cogSharp),
   trash: svg(trashSharp),
   undo: svg(arrowUndoSharp),
-  up: svg(arrowUpSharp),
   visible: svg(eyeSharp),
 } as const;
 

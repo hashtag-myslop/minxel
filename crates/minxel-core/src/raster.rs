@@ -45,6 +45,12 @@ pub struct Raster {
     /// marking a tile a cheap check instead of a search of the list, which
     /// matters because it happens on every pixel write.
     is_dirty: Vec<bool>,
+    /// Bumped on every change to the pixels (wrapping), never reset: "has
+    /// this layer changed since I last looked?" is one comparison. Unlike
+    /// the dirty list, reading it doesn't consume anything, so several
+    /// observers (e.g. a renderer and the layer thumbnails) can each keep
+    /// their own last-seen value.
+    version: u32,
 }
 
 impl Raster {
@@ -60,6 +66,7 @@ impl Raster {
             tiles: vec![None; count],
             dirty: Vec::new(),
             is_dirty: vec![false; count],
+            version: 0,
         }
     }
 
@@ -154,6 +161,12 @@ impl Raster {
     }
 
     /// Total number of tiles.
+    /// Changes whenever the pixels do (see the field). Compare it with an
+    /// earlier value; the number itself means nothing.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
@@ -248,6 +261,7 @@ impl Raster {
     }
 
     fn mark_dirty(&mut self, index: usize) {
+        self.version = self.version.wrapping_add(1);
         if !self.is_dirty[index] {
             self.is_dirty[index] = true;
             self.dirty.push(index);
