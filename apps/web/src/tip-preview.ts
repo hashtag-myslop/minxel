@@ -82,6 +82,13 @@ export class TipPreview {
     this.#tip.width = tipImage.width;
     this.#tip.height = tipImage.height;
     this.#tip.getContext("2d")?.putImageData(tipImage, 0, 0);
+    // Center on the paint, not on the scratch square: rounding decides
+    // where in the square the dab lands, and magnified that offset shows
+    // (a 1 px dab would sit off in a corner, and jump as sizes change).
+    const bounds = paintedBounds(tipImage);
+    const center = bounds
+      ? { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 }
+      : { x: tipImage.width / 2, y: tipImage.height / 2 };
     /** CSS px per pixel of `#tip`. */
     const shown = scale / detail;
 
@@ -99,11 +106,11 @@ export class TipPreview {
       ctx.translate(side / 2, side / 2);
       ctx.rotate(view.rotation);
       ctx.scale(shown * dpr, shown * dpr);
-      ctx.translate(-this.#tip.width / 2, -this.#tip.height / 2);
+      ctx.translate(-center.x, -center.y);
       ctx.imageSmoothingEnabled = false; // pixel art: hard edges, never blurred
       ctx.drawImage(this.#tip, 0, 0);
       // The pixel view's grid, on the tip's own pixel boundaries.
-      if (tiny) drawGrid(ctx, this.#tip.width, BOX / shown);
+      if (tiny) drawGrid(ctx, center, BOX / shown);
       ctx.restore();
     }
 
@@ -113,7 +120,8 @@ export class TipPreview {
     this.#box.style.top = `${box.top + box.height / 2 - BOX / 2}px`;
 
     // ----- the outline, where the tip runs past the box ---------------------
-    this.#drawOutline(shown, view.rotation, dpr);
+    if (bounds) this.#drawOutline(shown, view.rotation, dpr, bounds, center);
+    else this.#outline.hidden = true;
   }
 
   hide() {
@@ -128,12 +136,12 @@ export class TipPreview {
    * painted pixel that borders an unpainted one becomes a line. Drawn
    * twice, light then dark, to show on any color.
    */
-  #drawOutline(shown: number, rotation: number, dpr: number) {
+  #drawOutline(shown: number, rotation: number, dpr: number, bounds: Bounds, center: Point) {
     const overlay = this.#outline;
     const tip = this.#tip;
     overlay.hidden = true;
     // Quick out: if even the tip's whole square fits, nothing sticks out.
-    if (tip.width * shown <= BOX) return;
+    if (tip.width * shown <= BOX / 2) return;
 
     // Which tip pixels are painted (alpha > 0).
     const tctx = tip.getContext("2d");
@@ -143,31 +151,19 @@ export class TipPreview {
     const painted = (x: number, y: number) =>
       x >= 0 && y >= 0 && x < tw && y < th && (alpha[(y * tw + x) * 4 + 3] ?? 0) > 0;
 
-    // Does any painted pixel reach past the box? Its corner furthest out,
-    // turned with the view, measured from the box's middle in CSS px.
-    let left = tw;
-    let right = 0;
-    let top = th;
-    let bottom = 0;
-    for (let y = 0; y < th; y++) {
-      for (let x = 0; x < tw; x++) {
-        if (!painted(x, y)) continue;
-        left = Math.min(left, x);
-        right = Math.max(right, x + 1);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y + 1);
-      }
-    }
+    // Does any painted pixel reach past the box? The paint's corner
+    // furthest out, turned with the view, measured from the box's middle
+    // (where `center` is shown) in CSS px.
     const [cos, sin] = [Math.cos(rotation), Math.sin(rotation)];
     const reach = Math.max(
-      ...[left, right].flatMap((x) =>
-        [top, bottom].map((y) => {
-          const [dx, dy] = [(x - tw / 2) * shown, (y - th / 2) * shown];
+      ...[bounds.left, bounds.right].flatMap((x) =>
+        [bounds.top, bounds.bottom].map((y) => {
+          const [dx, dy] = [(x - center.x) * shown, (y - center.y) * shown];
           return Math.max(Math.abs(dx * cos - dy * sin), Math.abs(dx * sin + dy * cos));
         }),
       ),
     );
-    if (right <= left || reach <= BOX / 2) return; // all inside the box
+    if (reach <= BOX / 2) return; // all inside the box
 
     overlay.hidden = false;
     const w = Math.round(window.innerWidth * dpr);
@@ -203,7 +199,7 @@ export class TipPreview {
     ctx.translate((box.left + box.width / 2) * dpr, (box.top + box.height / 2) * dpr);
     ctx.rotate(rotation);
     ctx.scale(shown * dpr, shown * dpr);
-    ctx.translate(-tw / 2, -th / 2);
+    ctx.translate(-center.x, -center.y);
     // Line widths in device pixels, whatever the scale.
     const unit = 1 / (shown * dpr);
     ctx.lineJoin = "miter";
@@ -222,22 +218,54 @@ function segment(path: Path2D, x0: number, y0: number, x1: number, y1: number) {
   path.lineTo(x1, y1);
 }
 
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** The painted part of a tip image, in its pixels (right/bottom exclusive). */
+interface Bounds {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/** Where `image` has paint (alpha above 0), or null if nowhere. */
+function paintedBounds(image: ImageData): Bounds | null {
+  const { width, height, data } = image;
+  let [left, right, top, bottom] = [width, 0, height, 0];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if ((data[(y * width + x) * 4 + 3] ?? 0) === 0) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x + 1);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + 1);
+    }
+  }
+  return right > left ? { left, right, top, bottom } : null;
+}
+
 /**
- * Pixel grid lines over the tip's square (`size` tip pixels a side) and
- * `reach` tip pixels around it, so the grid fills the box whatever the
- * tip's size.
+ * Pixel grid lines on whole tip-pixel boundaries, `reach` tip pixels
+ * around `center` in every direction, so the grid fills the box.
  */
-function drawGrid(ctx: CanvasRenderingContext2D, size: number, reach: number) {
-  const from = Math.floor(size / 2 - reach);
-  const to = Math.ceil(size / 2 + reach);
-  // One device pixel wide, whatever the current scale.
-  const unit = 1 / ctx.getTransform().a;
+function drawGrid(ctx: CanvasRenderingContext2D, center: Point, reach: number) {
+  const [x0, x1] = [Math.floor(center.x - reach), Math.ceil(center.x + reach)];
+  const [y0, y1] = [Math.floor(center.y - reach), Math.ceil(center.y + reach)];
+  // One device pixel wide, whatever the current scale. (The transform's
+  // scale is the length of its x axis: `a` alone shrinks as it turns.)
+  const t = ctx.getTransform();
+  const unit = 1 / Math.hypot(t.a, t.b);
   ctx.beginPath();
-  for (let i = from; i <= to; i++) {
-    ctx.moveTo(i, from);
-    ctx.lineTo(i, to);
-    ctx.moveTo(from, i);
-    ctx.lineTo(to, i);
+  for (let x = x0; x <= x1; x++) {
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x, y1);
+  }
+  for (let y = y0; y <= y1; y++) {
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
   }
   ctx.lineWidth = unit;
   ctx.strokeStyle = "rgba(60, 60, 80, 0.28)";
