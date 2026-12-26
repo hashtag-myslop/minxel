@@ -148,6 +148,7 @@ async function main() {
 
   /** Run an action, report engine errors, then refresh the panels. */
   function act(action: () => void) {
+    if (switching) return; // leaving this drawing: changes now would be lost
     try {
       action();
       $("error").textContent = "";
@@ -188,7 +189,7 @@ async function main() {
     ) {
       return;
     }
-    switching = true; // from here, drawing input and repeat taps are ignored
+    switching = true; // from here, input (strokes, keys, panel actions) and repeat taps are ignored
     try {
       await saveNow({ thumbnail: true });
       discarding = true; // no autosave may write this drawing on the way out
@@ -217,6 +218,7 @@ async function main() {
       savedAt: now,
       size: bytes.length,
       thumbnail: added.thumbnail(),
+      thumbnailAt: now,
     };
     await saveDoc(entry, { bytes, color: pencil }); // no view: fitted when opened
     return entry.id;
@@ -788,9 +790,12 @@ async function main() {
   // of the page: fine for the harness, worth revisiting for long sessions.)
   let lastSaved: { revision: number; bytes: Uint8Array } | undefined;
 
-  // The revision the stored thumbnail shows. A drawing loaded with one
-  // already has a current thumbnail.
-  let thumbnailRevision = meta.thumbnail ? doc.revision : undefined;
+  // The revision the document had when loaded: what the stored copy is.
+  const loadedRevision = doc.revision;
+  // The revision the stored thumbnail shows, if it's current (see
+  // DocMeta.thumbnailAt): then nothing needs redrawing until an edit.
+  let thumbnailRevision =
+    meta.thumbnail && meta.thumbnailAt === meta.savedAt ? doc.revision : undefined;
 
   /**
    * Save the open drawing to the library now. Problems are reported in
@@ -798,19 +803,21 @@ async function main() {
    * save (`switchTo`) can stop; `autosave` below wraps it for event
    * handlers, which ignore the throw.
    *
-   * `thumbnail`: also refresh the library thumbnail if the drawing changed
-   * since the last one. Not on the timed autosave while drawing (on big,
-   * full canvases a thumbnail costs tens of ms); on leaving, hiding the
-   * page, and showing the library, which is when it's looked at.
+   * `thumbnail`: also refresh the library thumbnail if it's out of date.
+   * Only when the library is about to be looked at (showing it, moving to
+   * another drawing): a thumbnail of a big, fully painted canvas can take
+   * well over 100 ms, too slow for the timed autosave while drawing or the
+   * save when the page is hidden (which must finish before iOS may freeze
+   * the page). A drawing saved without one is marked stale (see
+   * DocMeta.thumbnailAt), so the next look redraws it.
    */
   async function saveNow(options: { thumbnail?: boolean } = {}): Promise<void> {
     clearTimeout(saveTimer);
     if (discarding || doc.isEditing) return; // a stroke's end triggers a save anyway
     let bytes: Uint8Array;
-    // The first save of a visit counts as a change only for a drawing with
-    // no thumbnail yet (migrated from old storage): it needs one. Otherwise
-    // the stored copy is exactly what was loaded.
-    const changed = lastSaved ? lastSaved.revision !== doc.revision : !meta.thumbnail;
+    // Changed since the stored copy: the last save this visit, or what was
+    // loaded.
+    const changed = doc.revision !== (lastSaved?.revision ?? loadedRevision);
     try {
       bytes = lastSaved && !changed ? lastSaved.bytes : doc.save();
       lastSaved = { revision: doc.revision, bytes };
@@ -823,8 +830,9 @@ async function main() {
       meta.savedAt = Date.now();
       meta.size = bytes.length;
     }
-    if ((options.thumbnail || !meta.thumbnail) && thumbnailRevision !== doc.revision) {
+    if (options.thumbnail && thumbnailRevision !== doc.revision) {
       meta.thumbnail = doc.thumbnail();
+      meta.thumbnailAt = meta.savedAt;
       thumbnailRevision = doc.revision;
     }
     delete meta.problem; // it opened, so it isn't a problem any more
@@ -842,10 +850,6 @@ async function main() {
   const autosave = () => {
     saveNow().catch(() => {});
   };
-  /** The same, refreshing the thumbnail: for leaving or hiding the page. */
-  const autosaveWithThumbnail = () => {
-    saveNow({ thumbnail: true }).catch(() => {});
-  };
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "hidden") return;
@@ -854,10 +858,10 @@ async function main() {
       stroke = null;
       act(() => doc.endStroke());
     }
-    autosaveWithThumbnail();
+    autosave();
   });
   // Backup for browsers that unload without a visibility change.
-  window.addEventListener("pagehide", autosaveWithThumbnail);
+  window.addEventListener("pagehide", autosave);
 
   picker.value = hex(doc.palette().find((c) => c.index === color)?.color ?? 0);
   renderPanels();
@@ -905,16 +909,9 @@ async function openLibrary(core: MinxelCore): Promise<{
     for (const id of candidates) {
       const stored = await loadDoc(id);
       if (!stored) continue;
+      let doc: MinxelDocument;
       try {
-        const doc = core.openDocument(stored.data.bytes);
-        if (id !== current) await setCurrent(id);
-        return {
-          doc,
-          meta: stored.meta,
-          restored: stored.data,
-          ...(problems.length ? { problem: problems.join("; ") } : {}),
-          autosaveOff: false,
-        };
+        doc = core.openDocument(stored.data.bytes);
       } catch (error) {
         // Keep it, marked with why, and try the next one.
         stored.meta.problem = message(error);
@@ -922,7 +919,18 @@ async function openLibrary(core: MinxelCore): Promise<{
           `couldn't open "${stored.meta.name}" (${message(error)}); it's kept in the library`,
         );
         await saveMeta(stored.meta).catch(() => {});
+        continue;
       }
+      // Remember it as the open one. Not essential: if this fails, the
+      // next visit finds it again the same way.
+      if (id !== current) await setCurrent(id).catch(() => {});
+      return {
+        doc,
+        meta: stored.meta,
+        restored: stored.data,
+        ...(problems.length ? { problem: problems.join("; ") } : {}),
+        autosaveOff: false,
+      };
     }
   } catch (error) {
     // The storage itself failed. The drawings may well still be there, so
@@ -941,6 +949,7 @@ async function openLibrary(core: MinxelCore): Promise<{
     const bytes = doc.save();
     meta.size = bytes.length;
     meta.thumbnail = doc.thumbnail();
+    meta.thumbnailAt = meta.savedAt;
     await saveDoc(meta, { bytes, color: DEFAULT_COLOR });
     await setCurrent(meta.id);
   } catch (error) {

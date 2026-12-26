@@ -406,9 +406,10 @@ export class MinxelDocument {
    * shrunk by a whole-number step to fit within `maxSide` (default 128)
    * pixels. Each preview pixel shows paint from its block of the canvas if
    * there is any (so thin lines survive), in exact palette colors. Cost
-   * grows with the painted pixels: tiny for sketches, tens of ms per fully
-   * painted layer on the largest canvases, so make one when a list needs
-   * it rather than on every save. Draw it with
+   * grows with the painted pixels: tiny for sketches, ~10 ms per fully
+   * painted 2048² layer, ~170 ms per fully painted 8192² layer (native;
+   * slower in WebAssembly), so make one when a list needs it rather than
+   * on every save. Draw it with
    * `new ImageData(new Uint8ClampedArray(t.rgba.buffer), t.width)`.
    */
   thumbnail(maxSide = 128): { width: number; height: number; rgba: Uint8Array<ArrayBuffer> } {

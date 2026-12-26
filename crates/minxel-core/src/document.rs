@@ -770,9 +770,10 @@ impl Document {
     /// `for_each_visible_pixel`, the same flattening as everywhere else.
     ///
     /// Cost grows with the painted pixels of visible layers (empty tiles
-    /// are skipped): fractions of a millisecond for sketches, tens of
-    /// milliseconds per fully painted layer at the largest canvases. Hosts
-    /// shouldn't make one on every autosave; when the list needs it is enough.
+    /// are skipped): fractions of a millisecond for sketches, ~10 ms per
+    /// fully painted 2048² layer, ~170 ms per fully painted 8192² layer
+    /// (native; slower in WebAssembly). Hosts shouldn't make one on every
+    /// autosave; when a list is about to show it is enough.
     pub fn thumbnail_rgba(&self, max_side: u32) -> Vec<u8> {
         let step = self.thumbnail_step(max_side) as usize;
         let (tw, th) = self.thumbnail_size(max_side);

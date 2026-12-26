@@ -34,6 +34,12 @@ export interface DocMeta {
   /** A small RGBA preview (see `MinxelDocument.thumbnail`). */
   thumbnail?: { width: number; height: number; rgba: Uint8Array };
   /**
+   * The `savedAt` the thumbnail shows. Equal to `savedAt`: current. Older,
+   * or missing: the drawing changed since (thumbnails aren't made on every
+   * save), and the next look at the library should make a new one.
+   */
+  thumbnailAt?: number;
+  /**
    * Set when this drawing failed to open: why. Such drawings stay in the
    * library (never deleted except by the user), in case a later version of
    * minxel can read them.
@@ -73,6 +79,12 @@ export function newId(): string {
 }
 
 let opening: Promise<IDBDatabase> | undefined;
+/**
+ * Set once another tab has upgraded the database and this tab closed its
+ * copy: every later operation fails with this, so whatever reports the
+ * failure tells the user what to do.
+ */
+let closedReason: string | undefined;
 
 /**
  * Where the store reports problems the user should act on: another tab
@@ -93,10 +105,14 @@ export function onStorageNotice(callback: (message: string) => void): void {
  * so the upgrade can go ahead, and asks the user to reload.
  */
 function db(): Promise<IDBDatabase> {
+  if (closedReason) return Promise.reject(new Error(closedReason));
   opening ??= new Promise((resolve, reject) => {
+    let blocked = false;
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onblocked = () =>
+    request.onblocked = () => {
+      blocked = true;
       notify("minxel is updating its storage: close other minxel tabs to continue");
+    };
     // Runs the first time, or when the version number goes up.
     request.onupgradeneeded = (event) => {
       const database = request.result;
@@ -111,8 +127,10 @@ function db(): Promise<IDBDatabase> {
       const database = request.result;
       database.onversionchange = () => {
         database.close();
-        notify("minxel was updated in another tab: reload this one to keep working");
+        closedReason = "minxel was updated in another tab: reload this one to keep working";
+        notify(closedReason);
       };
+      if (blocked) notify(""); // the other tabs closed: the notice is done
       resolve(database);
     };
     request.onerror = () => {

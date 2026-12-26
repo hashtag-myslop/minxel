@@ -491,8 +491,9 @@ freely (only the golden hashes need updating).
   reason, never deleted automatically; at startup the next drawing that
   opens is shown instead. Thumbnails come from the engine
   (`Document::thumbnail_rgba`: any paint in a block shows, so thin lines
-  survive; cost grows with painted pixels), refreshed when the drawing is
-  left, the page hidden, or the library shown, not on every timed autosave.
+  survive; cost grows with painted pixels, ~170 ms native per fully painted
+  8192² layer), made when the library is shown or the drawing left, not on
+  autosaves (`thumbnailAt` marks a stale one, so the next look redraws it).
   Another tab blocking a storage upgrade, or upgrading it, shows a notice.
   **Later:** autosave rewrites the whole `.minxel` bytes even when only the
   view changed (now also on each library visit); store view and color
