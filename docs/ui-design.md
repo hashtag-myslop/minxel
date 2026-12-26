@@ -232,8 +232,10 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Renaming:** tap the selected layer's name and type in place (Return
   keeps, Escape cancels). Tapping another layer's name selects it, so most
   of each row stays a target for selecting.
-- **Deleting:** the trash button asks "delete <name>?" in the panel
-  (delete / cancel). Deleting can also be undone, like before.
+- **Deleting:** the trash button (title bar, beside "+") asks "delete
+  <name>?" under the rows (delete / cancel). Deleting can also be undone.
+- Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
+  picture).
 - The old move up / move down / rename buttons are gone.
 
 - **Not yet:** the customization screen and profiles, themes beyond light,

@@ -1,8 +1,7 @@
 /**
  * `<mx-layers>`: the layer list, top of the stack first, rows butted
  * together. Each row: a thumbnail of the layer, its name, a visibility
- * toggle, and a handle (≡) to drag it up or down the stack. Under the list,
- * a button deletes the selected layer, after asking.
+ * toggle, and a handle (≡) to drag it up or down the stack.
  *
  * - **Selecting:** tap a row.
  * - **Renaming:** tap the *selected* layer's name: it's a text field. Return
@@ -12,8 +11,8 @@
  * - **Reordering:** drag a row by its handle. The list rearranges while the
  *   row moves, and only the drop is reported, so a drag is one move (and
  *   one undo step), however far it goes.
- * - **Deleting:** the trash button asks "delete <name>?" in place, with
- *   delete and cancel.
+ * - **Deleting:** the host's delete button calls `askToDelete()`; the list
+ *   then asks "delete <name>?" under the rows, with delete and cancel.
  *
  * Properties: `layers` (`LayerRow[]`, **top first**), `active` (the
  * selected layer's id).
@@ -80,12 +79,13 @@ export class Layers extends LitElement {
     css`
       :host {
         display: block;
-        --mx-tap: 30px;
+        --mx-tap: 34px;
       }
       .row {
         display: flex;
         align-items: center;
         gap: 6px;
+        min-height: 45px;
         padding-left: 4px;
         border-bottom: 1px solid var(--mx-line);
         cursor: pointer;
@@ -106,8 +106,8 @@ export class Layers extends LitElement {
          unblurred, in a fixed box whatever the canvas's shape. */
       .thumb {
         flex: none;
-        width: 40px;
-        height: 30px;
+        width: 60px;
+        height: 45px;
         display: grid;
         place-items: center;
         background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 8px 8px;
@@ -123,11 +123,11 @@ export class Layers extends LitElement {
       .name {
         flex: 1;
         min-width: 0;
-        padding: 7px 4px;
+        padding: 8px 4px;
         border: none;
         background: none;
         font: inherit;
-        font-size: 14px;
+        font-size: 15px;
         color: var(--mx-text-strong);
         text-overflow: ellipsis;
         pointer-events: none;
@@ -143,9 +143,9 @@ export class Layers extends LitElement {
       }
       .handle {
         flex: none;
-        width: var(--mx-tap);
-        height: var(--mx-tap);
-        padding: 6px;
+        width: 40px;
+        height: 45px;
+        padding: 10px 8px;
         color: var(--mx-slate);
         cursor: grab;
         touch-action: none; /* a drag here moves the row, never scrolls */
@@ -154,12 +154,12 @@ export class Layers extends LitElement {
         width: 100%;
         height: 100%;
       }
+      /* The delete question, under the rows while it's asked. */
       .tools {
         display: flex;
-        justify-content: flex-end;
         align-items: center;
         gap: 4px;
-        padding: 2px 2px 2px 8px;
+        padding: 3px 3px 3px 8px;
         font-size: 13px;
         color: var(--mx-text-strong);
       }
@@ -177,12 +177,13 @@ export class Layers extends LitElement {
         background: var(--mx-slate);
         color: var(--mx-sky);
       }
-      mx-icon-button[disabled] {
-        opacity: 0.35;
-        pointer-events: none;
-      }
     `,
   ];
+
+  /** Ask "delete <name>?" about the selected layer (the answer sends `layer-delete`). */
+  askToDelete() {
+    if (this.layers.length > 1) this.confirming = true;
+  }
 
   // ----- renaming ---------------------------------------------------------------
 
@@ -308,31 +309,23 @@ export class Layers extends LitElement {
           `,
         )}
       </div>
-      <div class="tools">
-        ${
-          this.confirming && selected
-            ? html`
-              <span class="question">delete “${selected.name}”?</span>
-              <button class="word" @click=${() => (this.confirming = false)}>cancel</button>
-              <button
-                class="word danger"
-                @click=${() => {
-                  this.confirming = false;
-                  emit(this, "layer-delete", { id });
-                }}
-              >
-                delete
-              </button>
-            `
-            : html`<mx-icon-button
-              quiet
-              icon="trash"
-              label="delete layer"
-              ?disabled=${this.layers.length <= 1}
-              @click=${() => (this.confirming = true)}
-            ></mx-icon-button>`
-        }
-      </div>
+      ${
+        this.confirming && selected
+          ? html`<div class="tools">
+            <span class="question">delete “${selected.name}”?</span>
+            <button class="word" @click=${() => (this.confirming = false)}>cancel</button>
+            <button
+              class="word danger"
+              @click=${() => {
+                this.confirming = false;
+                emit(this, "layer-delete", { id });
+              }}
+            >
+              delete
+            </button>
+          </div>`
+          : nothing
+      }
     `;
   }
 }

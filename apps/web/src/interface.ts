@@ -499,6 +499,8 @@ export function createInterface(host: InterfaceHost): Interface {
     act(() => doc.deleteLayer((e as LayerEvent).detail.id)),
   );
   el("add-layer").onclick = () => act(() => doc.addLayer());
+  // Asks first (in the list); the answer comes back as `layer-delete`.
+  el("delete-layer").onclick = () => layers.askToDelete();
 
   // Layer thumbnails: one canvas per layer, kept here and shown by the list
   // (the same canvas, redrawn in place). Each remembers what it was drawn
@@ -506,8 +508,8 @@ export function createInterface(host: InterfaceHost): Interface {
   // redraws only its own layer's thumbnail. Only while the panel is open:
   // nobody sees them otherwise, and big layers cost a few ms each.
   const thumbnails = new Map<number, { canvas: HTMLCanvasElement; drawn: string }>();
-  /** The thumbnail's longest side, in device pixels: the row's height (30 CSS px). */
-  const THUMB_SIDE = 30;
+  /** The box a thumbnail fits in, in CSS px (layers.ts `.thumb`). */
+  const THUMB_BOX = { width: 60, height: 45 };
 
   function thumbnailFor(id: number): HTMLCanvasElement {
     let entry = thumbnails.get(id);
@@ -525,7 +527,16 @@ export function createInterface(host: InterfaceHost): Interface {
     // Drawn at the screen's real pixels, then shown at exactly that size:
     // any CSS scaling of a pixel-art thumbnail would drop thin lines.
     const dpr = window.devicePixelRatio || 1;
-    const side = Math.round(THUMB_SIDE * dpr);
+    // The engine shrinks by a whole-number step to fit a longest side. Pick
+    // the smallest step that fits the box both ways, then ask for the
+    // longest side that step gives (so wide and tall canvases both fill it
+    // as far as whole steps allow).
+    const step = Math.max(
+      1,
+      Math.ceil(doc.width / (THUMB_BOX.width * dpr)),
+      Math.ceil(doc.height / (THUMB_BOX.height * dpr)),
+    );
+    const side = Math.ceil(Math.max(doc.width, doc.height) / step);
     for (const id of ids) {
       const entry = thumbnails.get(id);
       if (!entry) continue;
@@ -671,6 +682,8 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     if (panels.layers.open) refreshThumbnails(layers.layers.map((l) => l.id));
     layers.active = doc.activeLayer;
+    // The engine refuses to delete the last layer.
+    el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
 
     sizeSlider.label = `${size}px`;
     rotationSlider.label = `${rotation}°`;
