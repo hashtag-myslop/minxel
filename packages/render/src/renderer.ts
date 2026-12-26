@@ -31,6 +31,16 @@
  */
 import { TILE_SIZE } from "@minxel/core";
 import {
+  type CanvasStyle,
+  FRAME_SHADER,
+  FRAME_VERTEX,
+  FULLSCREEN_VERTEX,
+  LIGHT_CANVAS,
+  rgb,
+  shadowReach,
+  WORKSPACE_SHADER,
+} from "./canvas-style";
+import {
   fitState,
   interpolateView,
   nearestQuarterTurn,
@@ -73,8 +83,11 @@ export interface RenderSource {
 }
 
 export interface RendererOptions {
-  /** Color around the document, as CSS-style 0–1 RGB. */
-  workspace?: readonly [number, number, number];
+  /**
+   * How the canvas sits on the workspace (checkerboard, sheet, edge,
+   * shadows). Default: the light theme, `LIGHT_CANVAS`. See `Renderer.canvasStyle`.
+   */
+  canvas?: CanvasStyle;
   /** Show the pixel grid when zoomed in far (default true). See `Renderer.grid`. */
   grid?: boolean;
 }
@@ -133,22 +146,6 @@ void main() {
 }`;
 
 /**
- * Drawn under the layers: a checkerboard marking transparent areas. It uses
- * screen pixels (gl_FragCoord), so the squares stay the same size at any
- * zoom, like most painting apps.
- */
-const CHECKER_SHADER = `#version 300 es
-precision highp float;
-in vec2 v_doc;
-out vec4 color;
-
-void main() {
-  ivec2 cell = ivec2(gl_FragCoord.xy) / 8;
-  bool dark = ((cell.x + cell.y) & 1) == 1;
-  color = dark ? vec4(0.78, 0.78, 0.78, 1.0) : vec4(0.92, 0.92, 0.92, 1.0);
-}`;
-
-/**
  * Drawn over the layers at high zoom: a line along every document pixel
  * edge, for pixel art, one screen pixel wide.
  *
@@ -200,6 +197,8 @@ interface Program {
   program: WebGLProgram;
   matrix: WebGLUniformLocation | null;
   docSize: WebGLUniformLocation | null;
+  /** Other uniforms, looked up once on first use (see `#uniform`). */
+  uniforms: Map<string, WebGLUniformLocation | null>;
 }
 
 export class Renderer {
@@ -209,11 +208,12 @@ export class Renderer {
   #canvas: HTMLCanvasElement;
   #source: RenderSource;
   #gl: WebGL2RenderingContext;
-  #workspace: readonly [number, number, number];
+  #canvasStyle: CanvasStyle;
 
   // GPU resources. Recreated if the browser loses the WebGL context.
   #layerProgram!: Program;
-  #checkerProgram!: Program;
+  #workspaceProgram!: Program;
+  #frameProgram!: Program;
   #gridProgram!: Program;
   #gridOpacity: WebGLUniformLocation | null = null;
   #gridPxPerDoc: WebGLUniformLocation | null = null;
@@ -245,7 +245,7 @@ export class Renderer {
     this.#canvas = canvas;
     this.#source = source;
     this.#gl = gl;
-    this.#workspace = options.workspace ?? [0.13, 0.13, 0.15];
+    this.#canvasStyle = options.canvas ?? LIGHT_CANVAS;
     this.#grid = options.grid ?? true;
 
     // Each layer is one texture the size of the whole document. WebGL2 only
@@ -421,6 +421,19 @@ export class Renderer {
     this.#grid = on;
   }
 
+  /**
+   * How the canvas sits on the workspace (see canvas-style.ts). Set it to
+   * change themes; the next frame redraws.
+   */
+  get canvasStyle(): CanvasStyle {
+    return this.#canvasStyle;
+  }
+
+  set canvasStyle(style: CanvasStyle) {
+    this.#canvasStyle = style;
+    this.#dirty = true;
+  }
+
   /** Release GPU resources and listeners. The renderer is unusable afterwards. */
   dispose(): void {
     this.#disposed = true;
@@ -532,18 +545,68 @@ export class Renderer {
     const gl = this.#gl;
     const { clientWidth, clientHeight } = this.#canvas;
     gl.viewport(0, 0, this.#canvas.width, this.#canvas.height);
-    gl.clearColor(...this.#workspace, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
 
     const matrix = this.viewport.clipMatrix(clientWidth, clientHeight);
     const docSize = [this.#source.width, this.#source.height] as const;
+    const style = this.#canvasStyle;
+    // Screen (device) pixels per CSS pixel, per axis (#resizeIfNeeded rounds
+    // the canvas's width and height separately), and per document pixel.
+    const devicePerCss = [
+      this.#canvas.width / Math.max(1, clientWidth),
+      this.#canvas.height / Math.max(1, clientHeight),
+    ] as const;
+    const scale = this.viewport.scale;
+    const pxPerDoc = [scale * devicePerCss[0], scale * devicePerCss[1]] as const;
 
-    // Checkerboard first, then each visible layer on top. Layer pixels are
-    // either opaque or discarded, so no blending is needed: later draws simply
-    // overwrite earlier ones.
-    this.#useProgram(this.#checkerProgram, matrix, docSize);
+    // 1. The workspace: the checkerboard (meaning "transparent") everywhere,
+    //    fixed to the screen. It covers every pixel, so no clear is needed.
+    gl.useProgram(this.#workspaceProgram.program);
+    gl.uniform1f(
+      this.#uniform(this.#workspaceProgram, "u_cell"),
+      style.checker.size * devicePerCss[0],
+    );
+    gl.uniform3f(this.#uniform(this.#workspaceProgram, "u_light"), ...rgb(style.checker.light));
+    gl.uniform3f(this.#uniform(this.#workspaceProgram, "u_dark"), ...rgb(style.checker.dark));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+    // 2. The canvas: its sheet, edge and shadows, blended over the
+    //    workspace (premultiplied alpha). Drawn on the document rectangle
+    //    grown by the shadows' reach.
+    const frame = this.#frameProgram;
+    this.#useProgram(frame, matrix, docSize);
+    gl.uniform1f(
+      this.#uniform(frame, "u_margin"),
+      (shadowReach(style) * devicePerCss[0]) / pxPerDoc[0],
+    );
+    gl.uniform2f(this.#uniform(frame, "u_pxPerDoc"), ...pxPerDoc);
+    gl.uniform3f(this.#uniform(frame, "u_sheetColor"), ...rgb(style.sheet.color));
+    gl.uniform3f(
+      this.#uniform(frame, "u_sheet"),
+      style.sheet.peak,
+      style.sheet.corner,
+      style.sheet.base,
+    );
+    gl.uniform3f(this.#uniform(frame, "u_edgeColor"), ...rgb(style.edge.color));
+    gl.uniform1f(this.#uniform(frame, "u_edgeWidth"), style.edge.width * devicePerCss[0]);
+    for (const [i, name] of ["u_shadow0", "u_shadow1"].entries()) {
+      const shadow = style.shadows[i];
+      const d = devicePerCss[0];
+      gl.uniform4f(
+        this.#uniform(frame, name),
+        (shadow?.blur ?? 0) * d,
+        (shadow?.offsetY ?? 0) * d,
+        shadow?.alpha ?? 0,
+        0,
+      );
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+
+    // 3. Each visible layer on top. Layer pixels are either opaque or
+    //    discarded, so no blending is needed: later draws simply overwrite
+    //    earlier ones.
     this.#useProgram(this.#layerProgram, matrix, docSize);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.#paletteTexture);
@@ -561,15 +624,7 @@ export class Renderer {
     if (this.#grid && fade > 0) {
       this.#useProgram(this.#gridProgram, matrix, docSize);
       gl.uniform1f(this.#gridOpacity, GRID_OPACITY * fade);
-      // The zoom in device pixels: the canvas's own pixels per CSS pixel,
-      // times the view's CSS zoom. Per axis, because #resizeIfNeeded rounds
-      // the canvas's width and height separately.
-      const scale = this.viewport.scale;
-      gl.uniform2f(
-        this.#gridPxPerDoc,
-        scale * (this.#canvas.width / Math.max(1, clientWidth)),
-        scale * (this.#canvas.height / Math.max(1, clientHeight)),
-      );
+      gl.uniform2f(this.#gridPxPerDoc, ...pxPerDoc);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -582,6 +637,12 @@ export class Renderer {
     gl.useProgram(p.program);
     gl.uniformMatrix3fv(p.matrix, false, matrix);
     gl.uniform2f(p.docSize, docSize[0], docSize[1]);
+  }
+
+  /** A uniform's location in `p`, looked up once. */
+  #uniform(p: Program, name: string): WebGLUniformLocation | null {
+    if (!p.uniforms.has(name)) p.uniforms.set(name, this.#gl.getUniformLocation(p.program, name));
+    return p.uniforms.get(name) ?? null;
   }
 
   /** Match the canvas's pixel buffer to its on-screen size × device pixel ratio. */
@@ -601,7 +662,8 @@ export class Renderer {
   #createResources(): void {
     const gl = this.#gl;
     this.#layerProgram = this.#createProgram(LAYER_SHADER);
-    this.#checkerProgram = this.#createProgram(CHECKER_SHADER);
+    this.#workspaceProgram = this.#createProgram(WORKSPACE_SHADER, FULLSCREEN_VERTEX);
+    this.#frameProgram = this.#createProgram(FRAME_SHADER, FRAME_VERTEX);
     this.#gridProgram = this.#createProgram(GRID_SHADER);
     this.#gridOpacity = gl.getUniformLocation(this.#gridProgram.program, "u_opacity");
     this.#gridPxPerDoc = gl.getUniformLocation(this.#gridProgram.program, "u_pxPerDoc");
@@ -633,7 +695,8 @@ export class Renderer {
     this.#layerTextures.clear();
     gl.deleteTexture(this.#paletteTexture);
     gl.deleteProgram(this.#layerProgram.program);
-    gl.deleteProgram(this.#checkerProgram.program);
+    gl.deleteProgram(this.#workspaceProgram.program);
+    gl.deleteProgram(this.#frameProgram.program);
     gl.deleteProgram(this.#gridProgram.program);
     gl.deleteVertexArray(this.#vertexArray);
   }
@@ -651,10 +714,10 @@ export class Renderer {
     return texture;
   }
 
-  #createProgram(fragmentSource: string): Program {
+  #createProgram(fragmentSource: string, vertexSource = VERTEX_SHADER): Program {
     const gl = this.#gl;
     const program = gl.createProgram();
-    gl.attachShader(program, this.#compile(gl.VERTEX_SHADER, VERTEX_SHADER));
+    gl.attachShader(program, this.#compile(gl.VERTEX_SHADER, vertexSource));
     gl.attachShader(program, this.#compile(gl.FRAGMENT_SHADER, fragmentSource));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -664,6 +727,7 @@ export class Renderer {
       program,
       matrix: gl.getUniformLocation(program, "u_matrix"),
       docSize: gl.getUniformLocation(program, "u_docSize"),
+      uniforms: new Map(),
     };
   }
 
