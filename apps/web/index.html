@@ -78,21 +78,14 @@
       align-items: center;
       width: var(--mx-tap);
     }
-    .hotbar { display: flex; flex-direction: column; gap: 1px; padding: 4px 0; }
-    .shortcut {
-      width: var(--mx-tap);
-      height: var(--mx-tap);
-      padding: 0;
-      border: none;
-      background: var(--mx-paper);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
+    /* The hotbar: the user's shortcuts. On short screens it scrolls rather
+       than push the sliders off screen (a phone layout comes later). */
+    #hotbar {
+      padding: 4px 0;
+      /* Room for the sliders (~300px) and the top bars above the centered
+         side bar (~2 × 46px): it stays clear of the top-right buttons. */
+      --mx-hotbar-max-height: max(70px, calc(100dvh - 400px));
     }
-    .shortcut canvas { width: 28px; height: 12px; image-rendering: pixelated; }
-    .shortcut.active { box-shadow: inset 0 0 0 2px var(--mx-slate); }
-    /* Brush shortcuts only where the screen is tall enough. */
-    @media (max-height: 560px) { .hotbar .shortcut { display: none; } }
     #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
     #undo-redo[hidden] { display: none; }
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
@@ -214,10 +207,8 @@
   <!-- Right edge: size, the hotbar, rotation (and undo/redo, if turned on). -->
   <aside id="sidebar" class="glass">
     <mx-vslider id="size"></mx-vslider>
-    <div class="hotbar" id="hotbar">
-      <mx-icon-button id="eyedropper" icon="eyedrop" label="eyedropper" toggle></mx-icon-button>
-      <mx-icon-button id="eraser" icon="eraser" label="eraser" toggle></mx-icon-button>
-    </div>
+    <!-- Shortcuts the user arranges: long-press to edit (interface.ts). -->
+    <mx-hotbar id="hotbar"></mx-hotbar>
     <mx-vslider id="rotation" label-below></mx-vslider>
     <div id="undo-redo" hidden>
       <mx-icon-button id="undo" icon="undo" quiet label="undo"></mx-icon-button>
@@ -236,6 +227,7 @@
   </mx-panel>
 
   <mx-panel id="brushes-panel" heading="brushes" pinnable>
+    <mx-icon-button slot="actions" id="brush-to-hotbar" icon="add" quiet label="add to the hotbar"></mx-icon-button>
     <mx-brushes id="brushes"></mx-brushes>
   </mx-panel>
 
@@ -248,7 +240,13 @@
     <mx-menu id="actions-menu"></mx-menu>
   </mx-panel>
 
+  <!-- Opened by the hotbar's "+" while arranging it. -->
+  <mx-panel id="hotbar-panel" heading="add to hotbar">
+    <mx-menu id="hotbar-menu"></mx-menu>
+  </mx-panel>
+
   <mx-panel id="settings-panel" heading="settings" pinnable>
+    <mx-menu id="settings-menu"></mx-menu>
     <mx-toggle id="grid-toggle" label="pixel grid"></mx-toggle>
     <mx-toggle id="undo-toggle" label="undo / redo buttons"></mx-toggle>
   </mx-panel>

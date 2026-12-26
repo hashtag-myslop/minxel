@@ -53,7 +53,8 @@ palette is the only saturated color on screen**.
 - **The hotbar:** the space between the side bar's sliders holds
   **customizable tool shortcuts**: by default the eyedropper and eraser; on
   displays tall enough, brush shortcuts too. (The eraser moves out of the
-  top bar; the palette's transparent swatch also erases.)
+  top bar; the palette's transparent swatch also erases.) Built as
+  user-arranged shortcuts: see "Hotbar editing" in §5.
 - **Rotation stays a slider** (no dial).
 - **Fonts:** Courier is the identity (wordmark, titles, labels); a sturdier
   system monospace for small text and numbers where Courier gets spindly.
@@ -145,8 +146,6 @@ two-finger tap undo, three-finger tap redo.
 
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
   per architecture.md §6).
-- **Hotbar editing (priority, owner 2026-12-26):** how shortcuts are added,
-  removed and reordered.
 - **Pinned panels overlap (tabled, owner 2026-12-26):** panels open in the
   same spot, so a pinned one covers the next (pinned layers hides brushes).
   Little in minxel needs pinning yet; revisit with the customization screen.
@@ -169,7 +168,8 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   (`apps/web/src/preview-source.ts`); the document records it once, when
   the drag ends: one undo step per drag.
 - **Hotbar:** eyedropper (picks the topmost visible paint), eraser (toggles
-  transparent and back), two brush shortcuts.
+  transparent and back), two brush shortcuts. (Since made editable: see
+  "Hotbar editing" below.)
 - **Settings** (actions → settings): pixel grid, undo / redo buttons (off by
   default; for devices without multi-touch), kept in this browser.
 
@@ -195,6 +195,31 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   Unused colors are removed without asking. Afterwards the pen moves to the
   replacement, or to the neighboring color, rather than to the eraser.
 
+**Hotbar editing (2026-12-26):** the hotbar is `<mx-hotbar>`; its contents
+are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
+
+- **Shortcuts:** the eyedropper, the eraser, and any brush preset (shown by
+  its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
+  Tapping a brush shortcut also leaves the eraser.
+- **Arranging:** long-press a shortcut (or right-click, or settings → "edit
+  hotbar", which works even when the bar is empty). Each shortcut gets a ×;
+  dragging reorders (a long press then a drag does it in one gesture); "+"
+  opens "add to hotbar", listing what isn't on the bar; ✓, or a tap on the
+  drawing, finishes. The tap that finishes draws nothing, and neither do
+  fingers that join it (they pan and zoom). The ×, + and ✓ only count when
+  pressed after editing began, so the opening long press can't hit them.
+  They also work from the keyboard.
+- **From the brushes panel:** the "+" in its title bar adds the selected
+  brush.
+- **Short screens:** the hotbar scrolls rather than push the sliders off
+  (`--mx-hotbar-max-height`), also while editing (a dragged shortcut
+  scrolls it near either end), until the phone layout.
+- **Later:** more tools as they exist (fill), and the hotbar becoming part
+  of the customization screen's profiles.
+- **Brush favorites (owner, for the brush editor):** a way to "favorite"
+  brushes; favorites list at the top of the brush list (after the major
+  tools like eyedropper and eraser).
+
 - **Not yet:** the customization screen and profiles, themes beyond light,
-  hotbar editing, layer thumbnails, a phone layout, hotkeys beyond undo.
+  layer thumbnails, a phone layout, hotkeys beyond undo.
   The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.

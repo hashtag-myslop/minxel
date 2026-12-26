@@ -423,6 +423,10 @@ async function main() {
     /** Whether the browser cancelled any of its touches (e.g. iPad palm
      * rejection when the Pencil lands). A cancelled gesture is never a tap. */
     cancelled: boolean;
+    /** Whether its first finger was used up by the interface (a tap that
+     * closed something, or an eyedropper pick). Later fingers may still pan
+     * and zoom, but the gesture never draws and is never an undo/redo tap. */
+    usedUp: boolean;
     /** Whether this gesture grabbed the canvas mid snap-glide. If so, it may
      * snap without the usual zoom-out test (see snapToFitIfZoomedOut). */
     interruptedSnap: boolean;
@@ -477,12 +481,18 @@ async function main() {
     canvas.setPointerCapture(e.pointerId);
     const at = renderer.clientToView(e.clientX, e.clientY);
     // A tap on the drawing closes unpinned panels; with the eyedropper armed,
-    // it picks the color there instead of drawing. (Not for a finger joining
-    // a gesture already under way.)
+    // it picks the color there instead of drawing, and while the hotbar is
+    // being arranged it just ends that. (Not for a finger joining a gesture
+    // already under way.)
+    let usedUp = false;
     if (touches.size === 0) {
       const p = renderer.screenToDoc(e.clientX, e.clientY);
-      if (ui.canvasPointer(p.x, p.y)) return;
+      usedUp = ui.canvasPointer(p.x, p.y);
     }
+    // A used-up pen or mouse press is done. A used-up finger still joins the
+    // touch gesture below, so a second finger landing next pans or zooms
+    // rather than starting a stroke of its own.
+    if (usedUp && e.pointerType !== "touch") return;
 
     if (e.pointerType === "pen") {
       penSeen = true;
@@ -501,12 +511,15 @@ async function main() {
         landed: new Map(),
         view: renderer.viewport.state,
         cancelled: false,
+        usedUp,
         interruptedSnap: renderer.isAnimating,
       };
       gesture.landed.set(e.pointerId, at);
       touches.set(e.pointerId, at);
       gesture.maxFingers = Math.max(gesture.maxFingers, touches.size);
-      if (!penSeen && touches.size === 1 && !stroke) {
+      if (gesture.usedUp) {
+        // Never a stroke: the gesture began with a used-up finger.
+      } else if (!penSeen && touches.size === 1 && !stroke) {
         startStroke(e, true);
       } else if (stroke?.fromTouch) {
         // A second finger arrived: the first one was starting a gesture, not
@@ -578,6 +591,7 @@ async function main() {
     const isTap =
       g !== null &&
       !g.cancelled &&
+      !g.usedUp &&
       g.maxFingers >= 2 &&
       g.maxMove < TAP_MAX_MOVE &&
       performance.now() - g.startTime < TAP_MAX_MS;

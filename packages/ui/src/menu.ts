@@ -3,7 +3,8 @@
  * between them. A row can offer `choices` (e.g. export scales), shown as
  * small buttons at its end.
  *
- * Property: `items` (`{ id, label, icon?, choices? }`).
+ * Property: `items` (`{ id, label, icon?, image?, choices? }`; `image` is a
+ * picture URL shown in place of an icon, e.g. a brush stroke).
  * Event: `choose` `{ id, choice? }` (`choice` when a choice button was tapped).
  */
 import { css, html, LitElement, nothing } from "lit";
@@ -15,6 +16,7 @@ export interface MenuItem {
   readonly id: string;
   readonly label: string;
   readonly icon?: IconName;
+  readonly image?: string;
   readonly choices?: readonly string[];
 }
 
@@ -54,6 +56,13 @@ export class Menu extends LitElement {
         color: var(--mx-text-strong);
         text-align: left;
       }
+      .main img {
+        /* Shrunk to fit, never stretched: any picture shape works. */
+        max-width: 36px;
+        max-height: 20px;
+        image-rendering: pixelated;
+        flex: none;
+      }
       .main svg {
         width: 18px;
         height: 18px;
@@ -78,7 +87,7 @@ export class Menu extends LitElement {
     return html`${this.items.map(
       (item) => html`<div class="row">
         <button class="main" @click=${() => emit(this, "choose", { id: item.id })}>
-          ${item.icon ? unsafeSVG(ICONS[item.icon]) : nothing}${item.label}
+          ${item.image ? html`<img src=${item.image} alt="" />` : item.icon ? unsafeSVG(ICONS[item.icon]) : nothing}${item.label}
         </button>
         ${(item.choices ?? []).map(
           (choice) =>

@@ -54,6 +54,8 @@ export class Panel extends LitElement {
         background: var(--mx-title);
         border-bottom: 1px solid var(--mx-line);
         --mx-tap: 30px;
+        /* The same height with or without buttons in it. */
+        min-height: var(--mx-tap);
       }
       h2 {
         flex: 1;
