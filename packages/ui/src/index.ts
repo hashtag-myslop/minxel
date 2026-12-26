@@ -13,6 +13,7 @@
  */
 import "./brushes";
 import "./color-editor";
+import "./hotbar";
 import "./icon-button";
 import "./layers";
 import "./menu";
@@ -24,6 +25,7 @@ import "./vslider";
 export type { Brushes, BrushTile } from "./brushes";
 export { cssColor, fromHsv, type Hsv, toHsv } from "./color";
 export type { ColorEditor } from "./color-editor";
+export type { Hotbar, HotbarSlot } from "./hotbar";
 export type { IconButton } from "./icon-button";
 export { ICONS, type IconName, setIcon } from "./icons";
 export type { LayerRow, Layers } from "./layers";

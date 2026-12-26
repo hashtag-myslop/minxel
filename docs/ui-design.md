@@ -145,8 +145,6 @@ two-finger tap undo, three-finger tap redo.
 
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
   per architecture.md §6).
-- **Hotbar editing (priority, owner 2026-12-26):** how shortcuts are added,
-  removed and reordered.
 - **Pinned panels overlap (tabled, owner 2026-12-26):** panels open in the
   same spot, so a pinned one covers the next (pinned layers hides brushes).
   Little in minxel needs pinning yet; revisit with the customization screen.
@@ -195,6 +193,24 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   Unused colors are removed without asking. Afterwards the pen moves to the
   replacement, or to the neighboring color, rather than to the eraser.
 
+**Hotbar editing (2026-12-26):** the hotbar is `<mx-hotbar>`; its contents
+are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
+
+- **Shortcuts:** the eyedropper, the eraser, and any brush preset (shown by
+  its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
+  Tapping a brush shortcut also leaves the eraser.
+- **Arranging:** long-press a shortcut (or right-click, or settings → "edit
+  hotbar", which works even when the bar is empty). Each shortcut gets a ×;
+  dragging reorders (a long press then a drag does it in one gesture); "+"
+  opens "add to hotbar", listing what isn't on the bar; ✓, or a tap on the
+  drawing, finishes. The tap that finishes draws nothing.
+- **From the brushes panel:** the "+" in its title bar adds the selected
+  brush.
+- **Short screens:** the hotbar scrolls rather than push the sliders off
+  (`--mx-hotbar-max-height`), until the phone layout.
+- **Later:** more tools as they exist (fill), and the hotbar becoming part
+  of the customization screen's profiles.
+
 - **Not yet:** the customization screen and profiles, themes beyond light,
-  hotbar editing, layer thumbnails, a phone layout, hotkeys beyond undo.
+  layer thumbnails, a phone layout, hotkeys beyond undo.
   The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.
