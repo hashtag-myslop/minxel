@@ -13,9 +13,7 @@
  * `editing`, and the hotbar changes (a long press also picks the slot up,
  * so pressing, then dragging, moves it in one go):
  * - each slot gets a small × on its corner, overhanging the bar:
- *   `hotbar-remove` `{ id }`. An × only counts when the press on it began
- *   after editing did, so the long press that opened editing can't remove
- *   anything, however the finger rolls before lifting;
+ *   `hotbar-remove` `{ id }`;
  * - dragging a slot up or down reorders: `hotbar-move` `{ id, to }`, sent
  *   each time it passes another slot (the host reorders `slots` and the
  *   dragged slot follows the pointer through the list);
@@ -23,6 +21,10 @@
  *   offer what can be added;
  * - a ✓ slot: `hotbar-edit` `{ editing: false }`.
  * The host decides when editing ends (✓, or e.g. a tap on the drawing).
+ *
+ * The editing controls (×, + and ✓) only count when the press on them
+ * began after editing did. So the long press that opened editing can't
+ * trigger one, however the finger rolls before lifting.
  *
  * Properties: `slots` (`HotbarSlot[]`, in order), `editing`, `full`.
  * Style: `--mx-hotbar-max-height` caps the column's height (it scrolls).
@@ -71,8 +73,8 @@ export class Hotbar extends LitElement {
   #press: { timer: number; x: number; y: number } | null = null;
   /** Set when a long press fired, so the click that ends it isn't a tap. */
   #swallowClick = false;
-  /** The × the latest press began on while editing (see `#remove`). */
-  #pressedRemove: Element | null = null;
+  /** The editing control the latest press began on, if any (see `#control`). */
+  #pressedControl: Element | null = null;
 
   constructor() {
     super();
@@ -194,19 +196,22 @@ export class Hotbar extends LitElement {
   // the host reorders the slots and Lit moves their elements around, which
   // could cost a slot its pointer capture. The column never moves.
 
-  /** An × was tapped: remove its slot, if that press began on this ×. */
-  #remove(e: Event, id: string) {
+  /**
+   * An editing control (×, + or ✓) was tapped: send `name` with `detail`,
+   * but only if the press began on this control while editing.
+   */
+  #control(e: Event, name: string, detail?: unknown) {
     e.stopPropagation();
-    const pressedHere = this.#pressedRemove === e.currentTarget;
-    this.#pressedRemove = null;
-    if (pressedHere) emit(this, "hotbar-remove", { id });
+    const pressedHere = this.#pressedControl === e.currentTarget;
+    this.#pressedControl = null;
+    if (pressedHere) emit(this, name, detail);
   }
 
   #down(e: PointerEvent) {
     this.#swallowClick = false;
-    // Remember an × pressed while editing; the opening long press began
-    // before editing, so it never qualifies.
-    this.#pressedRemove = this.editing ? (e.target as Element).closest(".remove") : null;
+    // Remember an editing control pressed while editing; the opening long
+    // press began before editing, so it never qualifies.
+    this.#pressedControl = this.editing ? (e.target as Element).closest(".control") : null;
     const column = e.currentTarget as HTMLElement;
     const slot = (e.target as Element).closest<HTMLElement>(".slot.use");
     const id = slot?.dataset.id;
@@ -301,11 +306,11 @@ export class Hotbar extends LitElement {
             ${
               this.editing
                 ? html`<span
-                  class="remove"
+                  class="remove control"
                   role="button"
                   aria-label="remove ${s.label}"
                   title="remove"
-                  @click=${(e: Event) => this.#remove(e, s.id)}
+                  @click=${(e: Event) => this.#control(e, "hotbar-remove", { id: s.id })}
                   >${unsafeSVG(ICONS.close)}</span
                 >`
                 : nothing
@@ -318,14 +323,18 @@ export class Hotbar extends LitElement {
               ${
                 this.full
                   ? nothing
-                  : html`<button class="slot tool" title="add a shortcut" @click=${() => emit(this, "hotbar-add")}>
+                  : html`<button
+                    class="slot tool control"
+                    title="add a shortcut"
+                    @click=${(e: Event) => this.#control(e, "hotbar-add")}
+                  >
                     ${unsafeSVG(ICONS.add)}
                   </button>`
               }
               <button
-                class="slot tool"
+                class="slot tool control"
                 title="done"
-                @click=${() => emit(this, "hotbar-edit", { editing: false })}
+                @click=${(e: Event) => this.#control(e, "hotbar-edit", { editing: false })}
               >
                 ${unsafeSVG(ICONS.done)}
               </button>
