@@ -28,7 +28,8 @@ fn stroke(d: &mut Document, from: (i32, i32), to: (i32, i32), color: u8) {
 /// A document exercising every kind of state the format must carry:
 /// several layers, a hidden one, a renamed and moved one, a deleted layer
 /// with its own history (inside the layers chain), an undone add (an Insert
-/// on the redo stack), palette adds/recolors/removals, and redo entries on a
+/// on the redo stack), palette adds/recolors/removals (one replaced by
+/// another color), and redo entries on a
 /// layer chain.
 fn messy_document() -> Document {
     let mut d = Document::new(150, 90, &[INK, RED]).unwrap(); // 3×2 tiles, partial edges
@@ -39,6 +40,9 @@ fn messy_document() -> Document {
     let gold = d.add_color(GOLD).unwrap();
     d.set_color(2, Rgb::new(10, 200, 30)).unwrap();
     d.remove_color(1).unwrap(); // ink unlisted, but still used by pixels
+    let spare = d.add_color(Rgb::new(0, 90, 160)).unwrap();
+    stroke(&mut d, (0, 10), (149, 10), spare);
+    d.remove_color_replacing(spare, gold).unwrap(); // its pixels now show gold
 
     let middle = d.add_layer().unwrap();
     stroke(&mut d, (5, 5), (5, 80), gold);
@@ -174,6 +178,76 @@ fn layer_pngs_open_in_ordinary_decoders() {
     reader.next_frame(&mut buf).unwrap();
     assert_eq!(&buf[0..4], &[190, 50, 40, 255]); // red, opaque
     assert_eq!(buf[7], 0); // the next pixel: transparent (alpha 0)
+}
+
+#[test]
+fn layer_pngs_show_replaced_colors_as_minxel_does() {
+    let mut d = Document::new(8, 4, &[INK, RED, GOLD]).unwrap();
+    stroke(&mut d, (0, 0), (0, 0), 2);
+    stroke(&mut d, (1, 0), (1, 0), 3);
+    d.remove_color_replacing(2, 1).unwrap(); // red → ink
+    d.remove_color_replacing(3, TRANSPARENT).unwrap(); // gold → nothing
+    let png_bytes = entry(&d.to_bytes().unwrap(), "layers/1.png");
+    let mut decoder = png::Decoder::new(Cursor::new(&png_bytes[..]));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    assert_eq!(&buf[0..4], &[34, 32, 52, 255]); // shows ink
+    assert_eq!(buf[7], 0); // gold's pixel: transparent
+    // minxel itself still knows what the pixels really hold.
+    let loaded = round_trip(&d);
+    assert_eq!(loaded.layers()[0].raster().get(0, 0), 2);
+    assert_eq!(loaded.color_at(0, 0), 1);
+}
+
+#[test]
+fn impossible_replacements_in_history_are_refused() {
+    // A palette chain of one entry: undoing an add, i.e. "slot 3 is an
+    // unlisted gold". Bytes: [undo count 1][3 r g b listed=0][replaced? 0][redo 0]…
+    let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
+    d.add_color(GOLD).unwrap();
+    let good = d.to_bytes().unwrap();
+    // Turn the "not replaced" flag on, followed by the replacing slot.
+    let with_target = |target: u8, listed: u8| {
+        repack(&good, move |name, mut data| {
+            if name == "history.bin" {
+                assert_eq!((data[0], data[1], data[5], data[6]), (1, 3, 0, 0));
+                data[5] = listed;
+                data[6] = 1;
+                data.insert(7, target);
+            }
+            Some(data)
+        })
+    };
+    assert!(
+        Document::from_bytes(&with_target(1, 0)).is_ok(),
+        "a valid one loads"
+    );
+    assert!(load_error(&with_target(3, 0)).contains("replaced by itself"));
+    assert!(load_error(&with_target(1, 1)).contains("in the palette but also replaced"));
+    assert!(load_error(&with_target(9, 0)).contains("missing slot 9"));
+}
+
+#[test]
+fn version_1_files_still_load() {
+    // Version 1 palette entries end after `listed`; version 2 adds a
+    // replacement flag. Make a v2 file whose palette chain is a single
+    // entry, then strip that flag to get the v1 layout:
+    // [undo count 1][index r g b listed][flag 0][redo count 0]...
+    let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
+    d.set_color(2, GOLD).unwrap();
+    let v2 = d.to_bytes().unwrap();
+    let v1 = repack(&v2, |name, mut data| {
+        if name == "history.bin" {
+            assert_eq!((data[0], data[6]), (1, 0), "layout as expected");
+            data.remove(6);
+        }
+        Some(data)
+    });
+    let v1 = with_manifest(&v1, |m| m["version"] = 1.into());
+    let loaded = Document::from_bytes(&v1).unwrap();
+    assert_same(&d, &loaded);
 }
 
 #[test]
@@ -436,6 +510,20 @@ fn rejects_inconsistent_manifests() {
         (
             "invalid color",
             Box::new(|m| m["palette"][0]["color"] = "#+fffff".into()),
+        ),
+        (
+            "missing slot",
+            Box::new(|m| m["palette"][0]["replacedBy"] = 200.into()),
+        ),
+        // Red (index 2) is listed: a listed color can't also be replaced.
+        (
+            "in the palette but also replaced",
+            Box::new(|m| m["palette"][1]["replacedBy"] = 1.into()),
+        ),
+        // The removed blue (index 4) pointing at itself.
+        (
+            "replaced by itself",
+            Box::new(|m| m["palette"][3]["replacedBy"] = 4.into()),
         ),
         (
             "longer than 256 bytes",

@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>minxel. (ui mockup)</title>
+  <!--
+    UI MOCKUP. A static page for deciding how minxel looks and where things
+    go, before building the real UI. Nothing here draws or saves: tapping
+    opens the panels, swatches select, sliders slide. Open /mockup.html on
+    the dev server.
+
+    The visual language comes from the owner's earlier projects (minxel and
+    Paintbunny); the layout borrows from Procreate. See docs/ui-design.md.
+  -->
+  <style>
+    /* ----- design tokens -------------------------------------------------- */
+    :root {
+      /* Neutrals: light grays, from the old minxel. The drawing's palette is
+         the only saturated color on screen. */
+      --paper: #ffffff;
+      --alt: #f5f5f5;
+      --base: #dcdcdc;
+      --line: #bdbdc2;
+      --text: #66666b;     /* labels */
+      --text-strong: #2c2c30;
+      --ink: #000000;      /* the wordmark, slider thumbs */
+      /* The one accent pair, from the old minxel's icon buttons: a slate
+         button with a pale-blue glyph, swapped when active. */
+      --slate: #464656;
+      --sky: #c4d9ff;
+      /* Paintbunny's teal, kept for focus rings only. */
+      --focus: #00b0c4;
+      /* Panels: an opaque title bar over a translucent body (old minxel). */
+      --title: #e6e6e8;
+      --glass: rgba(245, 245, 245, 0.78);
+      --shadow: 0 0 1.4mm rgba(0, 0, 0, 0.3);
+      /* Thin: everything a touch target needs and no more. */
+      --tap: 34px;
+      /* Fonts: Courier is the identity (the wordmark, titles, labels).
+         Small numbers use the system's monospace, which stays legible
+         where Courier gets spindly. */
+      --identity: "Courier New", Courier, monospace;
+      --small: ui-monospace, "SF Mono", Menlo, monospace;
+      font-family: var(--identity);
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    * { border-radius: 0; } /* sharp corners, everywhere */
+
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    }
+    /* The workspace is the checkerboard: transparency, everywhere. */
+    body {
+      background-color: var(--base);
+      background-image:
+        linear-gradient(45deg, var(--paper) 25%, transparent 25%, transparent 75%, var(--paper) 75%),
+        linear-gradient(45deg, var(--paper) 25%, transparent 25%, transparent 75%, var(--paper) 75%);
+      background-size: 40px 40px;
+      background-position: 0 0, 20px 20px;
+    }
+
+    /* ----- the drawing: glass-like, over the checker ------------------------ */
+    /* No real glass (no blur: cheap chips): a faint translucent sheet and a
+       soft shadow, so the checker shows through what isn't painted. */
+    #art {
+      position: fixed; left: 50%; top: 50%;
+      transform: translate(-50%, -50%) rotate(-4deg);
+      width: min(68vw, 68vh * 4 / 3); aspect-ratio: 4 / 3;
+      image-rendering: pixelated;
+      /* The drawing's edge is the canvas's edge: no padding. The chosen
+         direction from /canvas-lab.html: a wide radial sheet over a little
+         base translucency, a hairline edge (half a CSS px: one pixel on
+         retina) and lifted shadows. */
+      background:
+        radial-gradient(ellipse farthest-corner at center, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.02)),
+        rgba(255, 255, 255, 0.05);
+      box-shadow: 0 0 0 0.5px #fcfcfc, 0 0 36px rgba(0, 0, 0, 0.2), 0 4px 6px rgba(0, 0, 0, 0.26);
+    }
+
+    /* ----- shared pieces --------------------------------------------------- */
+    .glass { background: var(--glass); box-shadow: var(--shadow); }
+    .bar {
+      position: fixed; display: flex; align-items: center;
+      top: max(6px, env(safe-area-inset-top));
+    }
+    .bar.left { left: max(6px, env(safe-area-inset-left)); }
+    .bar.right { right: max(6px, env(safe-area-inset-right)); }
+
+    .wordmark {
+      font-weight: 800; font-size: 21px; line-height: 1; color: var(--ink);
+      padding: 0 6px 2px 7px; letter-spacing: -0.5px;
+    }
+    .doc-name { color: var(--text); padding: 0 8px; white-space: nowrap; font-size: 14px; }
+
+    /* Icon buttons: slate with a sky glyph; active swaps them. */
+    .icon-button {
+      width: var(--tap); height: var(--tap); padding: 7px;
+      display: grid; place-items: center; flex: none;
+      border: none; background: var(--slate); color: var(--sky);
+      touch-action: manipulation; cursor: pointer;
+    }
+    .icon-button + .icon-button { margin-left: 1px; }
+    .icon-button.quiet { background: transparent; color: var(--slate); }
+    .icon-button.active, .icon-button:active { background: var(--sky); color: var(--slate); }
+    .icon-button svg { width: 100%; height: 100%; }
+    /* Ionicons' own styling hooks: most icons are solid shapes, a few (like
+       "add") are stroked lines that rely on these classes. */
+    .ionicon { fill: currentColor; stroke: currentColor; }
+    .ionicon-fill-none { fill: none; }
+    .ionicon-stroke-width { stroke-width: 32px; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+    /* The current color: a plain square, the color is the button. */
+    .current-color { width: var(--tap); height: var(--tap); border: none; margin-left: 1px; cursor: pointer; }
+
+    /* ----- the side bar: right edge, in the right thumb's reach ------------ */
+    #sidebar {
+      position: fixed; right: max(6px, env(safe-area-inset-right)); top: 50%;
+      transform: translateY(-50%);
+      display: flex; flex-direction: column; align-items: center;
+      width: var(--tap);
+    }
+    .vslider { position: relative; width: var(--tap); height: 132px; touch-action: none; cursor: pointer; }
+    .vslider .track {
+      position: absolute; left: 50%; top: 11px; bottom: 11px; width: 4px;
+      transform: translateX(-50%); background: var(--line);
+    }
+    .vslider .thumb {
+      position: absolute; left: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+      border-radius: 50%; background: var(--ink); /* the one round thing: a thumb is grabbed */
+      box-shadow: 0 1px 1.2mm rgba(0, 0, 0, 0.45);
+    }
+    .slider-label {
+      font-family: var(--small); font-size: 11px; font-weight: 500; color: var(--text-strong);
+      line-height: 18px;
+    }
+    /* The hotbar: tool shortcuts between the sliders. Customizable; brush
+       shortcuts shown only where the screen is tall enough. */
+    .hotbar { display: flex; flex-direction: column; gap: 1px; padding: 4px 0; }
+    .hotbar .icon-button + .icon-button { margin-left: 0; }
+    .shortcut {
+      width: var(--tap); height: var(--tap); padding: 0; border: none; cursor: pointer;
+      background: var(--paper); display: grid; place-items: center;
+    }
+    .shortcut canvas { width: 26px; height: 18px; image-rendering: pixelated; }
+    .shortcut.active { box-shadow: inset 0 0 0 2px var(--slate); }
+    @media (max-height: 560px) { .hotbar .shortcut { display: none; } }
+
+    /* ----- panels: opaque title bar, translucent body (old minxel) --------- */
+    /* They open just left of the side bar, which stays reachable. */
+    .popover {
+      position: fixed; right: calc(max(6px, env(safe-area-inset-right)) + var(--tap) + 6px);
+      top: calc(max(6px, env(safe-area-inset-top)) + var(--tap) + 6px);
+      width: 260px; max-height: calc(100vh - 90px); overflow: auto;
+      display: none; flex-direction: column;
+    }
+    .popover.open { display: flex; }
+    .popover header {
+      display: flex; align-items: center; background: var(--title);
+      border-bottom: 1px solid var(--line);
+    }
+    .popover h2 { flex: 1; margin: 0; padding: 0 8px; font-size: 14px; font-weight: 700; color: var(--text-strong); }
+    .popover header .icon-button { width: 30px; height: 30px; padding: 7px; }
+
+    /* Palette: swatches butted together; the selected one larger, in front
+       of the others (as in the old minxel). */
+    .swatches { display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px; }
+    .swatch {
+      aspect-ratio: 1; border: none; padding: 0; cursor: pointer; position: relative;
+      transition: transform 80ms;
+    }
+    .swatch.active { transform: scale(1.32); z-index: 1; box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.5); }
+    .swatch.eraser { background: repeating-conic-gradient(#bdbdbd 0 25%, #f0f0f0 0 50%) 0 0 / 12px 12px; }
+    .swatch.add { background: var(--paper); color: var(--slate); display: grid; place-items: center; }
+    .swatch.add svg { width: 20px; height: 20px; }
+
+    /* Color editor, inside the palette panel, after the standalone minxel:
+       bars across the whole panel, labels above them, handles that show
+       the color being made. */
+    .editor { display: none; flex-direction: column; border-top: 1px solid var(--line); }
+    .editor.open { display: flex; }
+    .bar-label { font-size: 12px; padding: 3px 6px 0; }
+    /* Slim bars (thick enough to read the colors on) with the handles
+       overhanging them. Handles have no border, only a shadow. */
+    .hslider { position: relative; height: 12px; margin: 6px 0; touch-action: none; }
+    .hslider .thumb {
+      position: absolute; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+      border-radius: 50%; box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.55);
+    }
+    /* Was / now: the color before editing and the color being made. */
+    .was-now { display: grid; grid-template-columns: 1fr 1fr; height: 30px; }
+    .was-now > * {
+      border: none; font: inherit; font-size: 12px; display: flex; align-items: flex-end;
+      padding: 2px 5px; color: var(--paper); text-shadow: 0 0 2px rgba(0, 0, 0, 0.7);
+    }
+    .was-now button { cursor: pointer; }
+    .editor-actions { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+    .editor-actions button {
+      border: none; background: transparent; font: inherit; font-size: 13px; padding: 7px 4px;
+      color: var(--text-strong); cursor: pointer;
+    }
+    .editor-actions button + button { border-left: 1px solid var(--line); }
+    .editor-actions button:active { background: var(--sky); }
+
+    /* Brushes: tiles butted together, each showing its own stroke. */
+    .brushes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); }
+    .brush-tile {
+      display: flex; flex-direction: column; align-items: center; gap: 1px;
+      background: var(--alt); border: none; padding: 4px 2px 3px;
+      font: inherit; font-size: 12px; color: var(--text); cursor: pointer;
+    }
+    .brush-tile canvas { width: 72px; height: 40px; image-rendering: pixelated; }
+    .brush-tile.active { background: var(--sky); color: var(--slate); }
+
+    /* Layers: rows butted together, a thumbnail, a name and visibility. */
+    .layer-row { display: flex; align-items: center; gap: 6px; padding: 3px 3px 3px 4px; border-bottom: 1px solid var(--line); }
+    .layer-row.active { background: var(--sky); }
+    .layer-row canvas {
+      width: 44px; height: 33px; image-rendering: pixelated;
+      background: repeating-conic-gradient(#d8d8d8 0 25%, #f4f4f4 0 50%) 0 0 / 8px 8px;
+      box-shadow: 0 0 0 1px var(--line);
+    }
+    .layer-row .name { flex: 1; color: var(--text-strong); font-size: 14px; }
+    .layer-row .icon-button { width: 30px; height: 30px; padding: 7px; }
+
+    /* Menu lists (actions). */
+    .menu { display: flex; flex-direction: column; }
+    .menu button {
+      display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: none;
+      background: transparent; font: inherit; font-size: 14px; color: var(--text-strong);
+      text-align: left; cursor: pointer;
+    }
+    .menu button + button { border-top: 1px solid var(--line); }
+    .menu button:active { background: var(--sky); }
+    .menu svg { width: 18px; height: 18px; fill: var(--slate); }
+    .popover.actions { left: max(6px, env(safe-area-inset-left)); right: auto; width: 200px; }
+
+    #mockup-note {
+      position: fixed; left: max(6px, env(safe-area-inset-left)); bottom: max(6px, env(safe-area-inset-bottom));
+      padding: 3px 6px; font-family: var(--small); font-size: 11px; font-weight: 500; max-width: 50vw;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="art" width="64" height="48"></canvas>
+
+  <!-- Top left: who and where. -->
+  <div class="bar left glass">
+    <span class="wordmark">minxel.</span>
+    <button class="icon-button" data-icon="library" title="library"></button>
+    <button class="icon-button" data-icon="more" data-popover="actions" title="actions"></button>
+    <span class="doc-name">bunny study</span>
+  </div>
+
+  <!-- Top right: what you're drawing with. (The eraser lives in the hotbar,
+       and the palette's transparent swatch erases too.) -->
+  <div class="bar right glass">
+    <button class="icon-button active" data-icon="brush" data-popover="brushes" title="brushes"></button>
+    <button class="icon-button" data-icon="layers" data-popover="layers" title="layers"></button>
+    <button class="current-color" id="current-color" data-popover="palette" title="palette"></button>
+  </div>
+
+  <!-- Right edge: size, the hotbar, rotation. -->
+  <aside id="sidebar" class="glass">
+    <div class="slider-label" id="size-label">4px</div>
+    <div class="vslider" id="size-slider" title="size"><div class="track"></div><div class="thumb"></div></div>
+    <div class="hotbar" id="hotbar">
+      <button class="icon-button" data-icon="eyedrop" data-tool title="eyedropper"></button>
+      <button class="icon-button" data-icon="eraser" data-tool title="eraser"></button>
+    </div>
+    <div class="vslider" id="turn-slider" title="brush rotation"><div class="track"></div><div class="thumb"></div></div>
+    <div class="slider-label" id="turn-label">0°</div>
+  </aside>
+
+  <!-- Panels. -->
+  <section class="popover glass" id="palette">
+    <header>
+      <h2>palette</h2>
+      <button class="icon-button quiet" data-icon="edit" id="edit-toggle" title="edit color"></button>
+      <button class="icon-button quiet" data-icon="pin" data-pin title="keep open"></button>
+    </header>
+    <div class="swatches" id="swatches"></div>
+    <div class="editor" id="editor">
+      <div class="was-now">
+        <button id="was" title="revert to this">was</button>
+        <div id="now">now</div>
+      </div>
+      <div class="bar-label">hue</div>
+      <div class="hslider" id="hue"><div class="thumb"></div></div>
+      <div class="bar-label">saturation</div>
+      <div class="hslider" id="sat"><div class="thumb"></div></div>
+      <div class="bar-label">value</div>
+      <div class="hslider" id="val"><div class="thumb"></div></div>
+      <div class="editor-actions">
+        <button id="revert" title="put the swatch back as it was">revert</button>
+        <button id="add-new" title="keep the old swatch; add this as a new color">add as new</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="popover glass" id="brushes">
+    <header>
+      <h2>brushes</h2>
+      <button class="icon-button quiet" data-icon="pin" data-pin title="keep open"></button>
+    </header>
+    <div class="brushes" id="brush-tiles"></div>
+  </section>
+
+  <section class="popover glass" id="layers">
+    <header>
+      <h2>layers</h2>
+      <button class="icon-button quiet" data-icon="add" title="add layer"></button>
+      <button class="icon-button quiet" data-icon="pin" data-pin title="keep open"></button>
+    </header>
+    <div id="layer-rows"></div>
+  </section>
+
+  <section class="popover glass actions" id="actions">
+    <div class="menu">
+      <button><span data-icon="save"></span>save .minxel</button>
+      <button><span data-icon="download"></span>export png</button>
+      <button><span data-icon="open"></span>import…</button>
+      <button><span data-icon="add"></span>new drawing</button>
+      <button><span data-icon="settings"></span>settings</button>
+    </div>
+  </section>
+
+  <div id="mockup-note" class="glass">ui mockup: nothing draws or saves. tap the top-right buttons.</div>
+
+  <script type="module" src="/src/mockup.ts"></script>
+</body>
+</html>

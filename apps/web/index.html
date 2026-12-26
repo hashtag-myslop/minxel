@@ -3,26 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>minxel</title>
+  <title>minxel.</title>
   <!--
-    DEBUG HARNESS for the engine and renderer. Its job is to let a human
-    exercise the document model and the GPU renderer by hand. It is not the
-    real UI: that arrives as @minxel/ui in a later phase and replaces this page.
+    The minxel web app. The interface is made of @minxel/ui components
+    (packages/ui), arranged here and wired to the document in
+    src/interface.ts. Design: docs/ui-design.md. Colors, fonts and sizes
+    are the theme's CSS variables (--mx-*), set from src/main.ts.
   -->
   <style>
     html, body {
       margin: 0;
       height: 100%;
       overflow: hidden;
-      font: 13px/1.4 ui-monospace, Menlo, monospace;
-      background: #222;
-      color: #ddd;
+      font-family: var(--mx-font);
+      font-weight: 600;
+      color: var(--mx-text);
       -webkit-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
     }
+    * { border-radius: 0; box-sizing: border-box; } /* sharp corners, everywhere */
 
-    /* The canvas fills the window; panels float over it. */
+    /* The canvas fills the window; the interface floats over it. The
+       renderer draws the workspace checkerboard (transparency) itself. */
     #canvas {
       position: fixed;
       inset: 0;
@@ -33,102 +36,229 @@
     }
     #canvas.panning { cursor: grab; }
 
-    .float {
+    .glass { background: var(--mx-glass); box-shadow: var(--mx-shadow); }
+
+    /* ----- top bars ----- */
+    .bar {
       position: fixed;
-      background: rgba(30, 30, 40, 0.88);
-      border-radius: 6px;
-      padding: 8px;
+      display: flex;
+      align-items: center;
+      top: max(6px, env(safe-area-inset-top));
     }
-    #toolbar {
-      top: max(8px, env(safe-area-inset-top));
-      left: max(8px, env(safe-area-inset-left));
-      display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
-      max-width: calc(100vw - 32px);
+    .bar.left { left: max(6px, env(safe-area-inset-left)); }
+    .bar.right { right: max(6px, env(safe-area-inset-right)); }
+    .bar mx-icon-button + mx-icon-button, .bar mx-icon-button + button { margin-left: 1px; }
+    .wordmark {
+      font-weight: 800;
+      font-size: 21px;
+      line-height: 1;
+      color: var(--mx-ink);
+      padding: 0 6px 2px 7px;
+      letter-spacing: -0.5px;
     }
-    #panel {
-      top: max(8px, env(safe-area-inset-top));
-      right: max(8px, env(safe-area-inset-right));
-      width: 240px;
-      max-height: calc(100vh - 80px);
-      overflow-y: auto;
-      display: flex; flex-direction: column; gap: 12px;
+    #doc-name { padding: 0 8px; font-size: 14px; white-space: nowrap; }
+    /* The current color: a plain square, the color is the button. */
+    #current-color {
+      width: var(--mx-tap);
+      height: var(--mx-tap);
+      border: none;
+      padding: 0;
+      cursor: pointer;
     }
-    #panel.hidden > :not(#toggle-panel) { display: none; }
+    #current-color.transparent { background: repeating-conic-gradient(#bdbdbd 0 25%, #f0f0f0 0 50%) 0 0 / 12px 12px; }
+
+    /* ----- the side bar: right edge, in the right thumb's reach ----- */
+    #sidebar {
+      position: fixed;
+      right: max(6px, env(safe-area-inset-right));
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: var(--mx-tap);
+    }
+    .hotbar { display: flex; flex-direction: column; gap: 1px; padding: 4px 0; }
+    .shortcut {
+      width: var(--mx-tap);
+      height: var(--mx-tap);
+      padding: 0;
+      border: none;
+      background: var(--mx-paper);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .shortcut canvas { width: 28px; height: 12px; image-rendering: pixelated; }
+    .shortcut.active { box-shadow: inset 0 0 0 2px var(--mx-slate); }
+    /* Brush shortcuts only where the screen is tall enough. */
+    @media (max-height: 560px) { .hotbar .shortcut { display: none; } }
+    #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
+    #undo-redo[hidden] { display: none; }
+    mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
+    [hidden] { display: none !important; }
+
+    /* The brush tip, shown beside the side bar while its sliders move:
+       one dab of the current brush, at the size it would land on screen. */
+    #tip-preview {
+      position: fixed;
+      right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      z-index: 3;
+    }
+    #tip-preview canvas { image-rendering: pixelated; display: block; }
+
+    /* ----- panels: beside the side bar, which stays reachable ----- */
+    mx-panel {
+      position: fixed;
+      right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
+      top: calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px);
+      width: 264px;
+      max-height: calc(100vh - 90px); /* below the top bars, scrolling if taller */
+      z-index: 2;
+    }
+    #actions-panel, #settings-panel { left: max(6px, env(safe-area-inset-left)); right: auto; width: 290px; }
+
+    /* ----- status: small, bottom left ----- */
     #status {
-      bottom: max(8px, env(safe-area-inset-bottom));
-      left: max(8px, env(safe-area-inset-left));
-      max-width: calc(100vw - 32px);
-      color: #aaa;
+      position: fixed;
+      left: max(6px, env(safe-area-inset-left));
+      bottom: max(6px, env(safe-area-inset-bottom));
+      max-width: calc(100vw - 80px);
+      padding: 2px 6px;
+      font-family: var(--mx-font-small);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--mx-text-strong);
     }
-    #status .error { color: #f88; }
+    #status .error { color: #b3261e; }
+    #status span:empty { display: none; }
 
-    h2 { margin: 0 0 6px; font-size: 12px; color: #999; font-weight: normal; text-transform: uppercase; }
-
-    button, input[type="color"] {
-      font: inherit;
-      color: #eee;
-      background: #3a3a4a;
-      border: 1px solid #555;
-      border-radius: 4px;
-      padding: 4px 8px;
-      touch-action: manipulation;
-    }
-    button:disabled { opacity: 0.4; }
-    input[type="color"] { padding: 0; width: 40px; height: 28px; vertical-align: middle; }
-    #chain { color: #9ab0ff; }
-
-    .swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-    .swatch { width: 30px; height: 30px; padding: 0; }
-    .swatch.active { outline: 2px solid #fff; outline-offset: 1px; }
-    .swatch.eraser { background: repeating-conic-gradient(#888 0 25%, #bbb 0 50%) 0 0 / 10px 10px; }
-
-    .layers { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
-    .layer { display: flex; gap: 6px; align-items: center; }
-    .layer button { flex: 1; text-align: left; }
-    .layer.active button { background: #5b6ee1; border-color: #8a9af0; }
-    .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-    #presets button.active { background: #5b6ee1; border-color: #8a9af0; }
-    #rotation-control {
-      bottom: max(8px, env(safe-area-inset-bottom));
-      right: max(8px, env(safe-area-inset-right));
-      display: flex; flex-direction: column; gap: 4px; align-items: stretch;
-    }
-    #rotation-control input { width: min(320px, 60vw); touch-action: none; }
-
-    /* The library: a full-window overlay listing every drawing. */
+    /* ----- the library: a full-window overlay listing every drawing ----- */
     #library {
       position: fixed;
       inset: 0;
-      background: rgba(20, 20, 26, 0.97);
+      z-index: 10;
+      background: var(--mx-glass);
       overflow-y: auto;
-      padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-        max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right))
+        max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
     }
-    #library { z-index: 10; } /* above the floating panels, which come later in the page */
     #library.hidden { display: none; }
-    #library .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-    #library .bar h2 { margin: 0 auto 0 0; font-size: 14px; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
-    .card { background: #2c2c38; border: 1px solid #444; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-    .card.open { border-color: #8a9af0; }
-    .card .thumb {
-      width: 100%; height: 128px; object-fit: contain;
-      image-rendering: pixelated; /* thumbnails are pixel art too: no blurring when enlarged */
-      background: repeating-conic-gradient(#555 0 25%, #666 0 50%) 0 0 / 12px 12px;
-      border-radius: 3px;
+    #library .title {
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      background: var(--mx-title);
+      margin-bottom: 6px;
     }
-    .card .name { color: #eee; overflow-wrap: anywhere; }
-    .card .detail { color: #999; font-size: 12px; }
-    .card .detail.problem { color: #f88; }
-    #doc-name { color: #eee; }
+    #library .title h2 { margin: 0 auto 0 0; padding: 0 8px; font-size: 16px; color: var(--mx-text-strong); }
+    #library .title button {
+      font: inherit;
+      font-size: 14px;
+      border: none;
+      padding: 8px 12px;
+      background: var(--mx-slate);
+      color: var(--mx-sky);
+      cursor: pointer;
+    }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; }
+    .card { background: var(--mx-alt); box-shadow: var(--mx-shadow); display: flex; flex-direction: column; }
+    .card.open { box-shadow: inset 0 0 0 2px var(--mx-slate), var(--mx-shadow); }
+    .card .thumb-button { display: block; width: 100%; border: none; padding: 0; background: none; cursor: pointer; }
+    .card .thumb {
+      display: block;
+      width: 100%;
+      height: 128px;
+      object-fit: contain;
+      image-rendering: pixelated; /* thumbnails are pixel art too: no blurring when enlarged */
+      background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 12px 12px;
+    }
+    .card .name { color: var(--mx-text-strong); padding: 4px 6px 0; overflow-wrap: anywhere; }
+    .card .detail { font-family: var(--mx-font-small); font-weight: 500; font-size: 11px; padding: 0 6px 4px; }
+    .card .detail.problem { color: #b3261e; }
+    .card .row { display: flex; flex-wrap: wrap; gap: 1px; background: var(--mx-line); margin-top: auto; }
+    .card .row button {
+      flex: 1;
+      font: inherit;
+      font-size: 12px;
+      border: none;
+      padding: 6px 2px;
+      background: var(--mx-title);
+      color: var(--mx-text-strong);
+      cursor: pointer;
+    }
+    .card .row button:active { background: var(--mx-sky); }
   </style>
 </head>
 <body>
   <canvas id="canvas"></canvas>
 
+  <!-- Top left: who and where. -->
+  <div class="bar left glass">
+    <span class="wordmark">minxel.</span>
+    <mx-icon-button id="open-library" icon="library" label="library"></mx-icon-button>
+    <mx-icon-button id="open-actions" icon="more" label="actions"></mx-icon-button>
+    <span id="doc-name"></span>
+  </div>
+
+  <!-- Top right: what you draw with. -->
+  <div class="bar right glass">
+    <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
+    <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
+    <button id="current-color" title="palette"></button>
+  </div>
+
+  <!-- Right edge: size, the hotbar, rotation (and undo/redo, if turned on). -->
+  <aside id="sidebar" class="glass">
+    <mx-vslider id="size"></mx-vslider>
+    <div class="hotbar" id="hotbar">
+      <mx-icon-button id="eyedropper" icon="eyedrop" label="eyedropper" toggle></mx-icon-button>
+      <mx-icon-button id="eraser" icon="eraser" label="eraser" toggle></mx-icon-button>
+    </div>
+    <mx-vslider id="rotation" label-below></mx-vslider>
+    <div id="undo-redo" hidden>
+      <mx-icon-button id="undo" icon="undo" quiet label="undo"></mx-icon-button>
+      <mx-icon-button id="redo" icon="redo" quiet label="redo"></mx-icon-button>
+    </div>
+  </aside>
+
+  <!-- While the size or rotation slider moves: the brush tip, beside it. -->
+  <div id="tip-preview" class="glass" hidden><canvas></canvas></div>
+
+  <!-- Panels. -->
+  <mx-panel id="palette-panel" heading="palette" pinnable>
+    <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet toggle label="edit color"></mx-icon-button>
+    <mx-icon-button slot="actions" id="remove-color" icon="trash" quiet label="remove color"></mx-icon-button>
+    <mx-palette id="palette"></mx-palette>
+  </mx-panel>
+
+  <mx-panel id="brushes-panel" heading="brushes" pinnable>
+    <mx-brushes id="brushes"></mx-brushes>
+  </mx-panel>
+
+  <mx-panel id="layers-panel" heading="layers" pinnable>
+    <mx-icon-button slot="actions" id="add-layer" icon="add" quiet label="add layer"></mx-icon-button>
+    <mx-layers id="layers"></mx-layers>
+  </mx-panel>
+
+  <mx-panel id="actions-panel" heading="drawing">
+    <mx-menu id="actions-menu"></mx-menu>
+  </mx-panel>
+
+  <mx-panel id="settings-panel" heading="settings" pinnable>
+    <mx-toggle id="grid-toggle" label="pixel grid"></mx-toggle>
+    <mx-toggle id="undo-toggle" label="undo / redo buttons"></mx-toggle>
+  </mx-panel>
+
+  <input type="file" id="file-input" hidden>
+
+  <!-- The library: every drawing. -->
   <div id="library" class="hidden">
-    <div class="bar">
-      <h2>Library</h2>
+    <div class="title">
+      <h2>library</h2>
       <button id="library-new">new drawing</button>
       <button id="library-import">import…</button>
       <button id="library-close">close</button>
@@ -136,76 +266,7 @@
     <div class="cards" id="library-cards"></div>
   </div>
 
-  <div id="toolbar" class="float">
-    <button id="open-library" title="All your drawings">library</button>
-    <button id="new-doc" title="Start a new drawing (this one stays in the library)">new</button>
-    <span id="doc-name"></span>
-    <button id="undo">undo</button>
-    <button id="redo">redo</button>
-    <span>chain: <span id="chain">–</span></span>
-  </div>
-
-  <div id="panel" class="float">
-    <button id="toggle-panel">hide panel</button>
-    <section>
-      <h2>Brush</h2>
-      <div class="row" id="presets"></div>
-      <label class="row">size <input type="range" id="size" min="1" max="120" value="12"> <span id="size-value"></span></label>
-      <div class="row">
-        <label title="One-pixel stamps draw clean pixel lines, without L-shaped corners"><input type="checkbox" id="pixel-perfect" checked> pixel perfect</label>
-        <label title="Show the pixel grid when zoomed in far"><input type="checkbox" id="grid" checked> grid</label>
-      </div>
-    </section>
-    <section>
-      <h2>Palette</h2>
-      <div class="swatches" id="palette"></div>
-      <div class="row">
-        <input type="color" id="picker" title="Pick a color, then add it or apply it">
-        <button id="add-color">add</button>
-        <button id="set-color">recolor</button>
-        <button id="remove-color">remove</button>
-      </div>
-    </section>
-    <section>
-      <h2>File</h2>
-      <div class="row">
-        <button id="save-file" title="Download this drawing as a .minxel file">save</button>
-        <label title="Include undo history. Without it the file is smaller, and opens with nothing to undo."><input type="checkbox" id="save-history" checked> with history</label>
-      </div>
-      <div class="row">
-        <button id="open-file" title="Add a .minxel file to the library and open it">import…</button>
-        <input type="file" id="file-input" hidden>
-      </div>
-      <div class="row">
-        <button id="export-png" title="Download the visible layers as an indexed PNG">export PNG</button>
-        <label>at <select id="export-scale">
-          <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
-          <option value="8">8×</option><option value="16">16×</option>
-        </select></label>
-      </div>
-    </section>
-    <section>
-      <h2>Layers (top first)</h2>
-      <div class="layers" id="layers"></div>
-      <div class="row">
-        <button id="add-layer">add</button>
-        <button id="delete-layer">delete</button>
-        <button id="layer-up">up</button>
-        <button id="layer-down">down</button>
-        <button id="rename-layer">rename</button>
-      </div>
-    </section>
-  </div>
-
-  <!-- Rotation, in right-thumb reach (the owner is left-handed). It's read on
-       every pen sample, so turning it mid-stroke rotates the brush along the
-       stroke. -->
-  <div id="rotation-control" class="float">
-    <label>rotation <span id="rotation-value">0°</span></label>
-    <input type="range" id="rotation" min="-180" max="180" value="0">
-  </div>
-
-  <div id="status" class="float"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
+  <div id="status" class="glass"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -195,10 +195,7 @@ impl Document {
         let mut palette = Palette::default();
         for &color in colors {
             palette
-                .push(Slot {
-                    color,
-                    listed: true,
-                })
+                .push(Slot::new(color, true))
                 .expect("room for every color was checked above");
         }
         let first = LayerId(1);
@@ -507,16 +504,13 @@ impl Document {
         // add then unlists it again, and the slot itself is never destroyed.
         // (So slots can run out even with few colors listed, until reclaiming
         // removed slots exists. See "Culling" in docs/architecture.md.)
-        let index = self
-            .palette
-            .push(Slot {
-                color,
-                listed: false,
-            })
-            .ok_or_else(|| Error::PaletteFull {
-                listed: self.palette.listed().count(),
-            })?;
-        self.change_slot(index, color, true);
+        let index =
+            self.palette
+                .push(Slot::new(color, false))
+                .ok_or_else(|| Error::PaletteFull {
+                    listed: self.palette.listed().count(),
+                })?;
+        self.change_slot(index, Slot::new(color, true));
         Ok(index)
     }
 
@@ -524,21 +518,84 @@ impl Document {
     pub fn set_color(&mut self, index: u8, color: Rgb) -> Result<(), Error> {
         self.ensure_idle()?;
         self.listed_slot(index)?;
-        self.change_slot(index, color, true);
+        self.change_slot(index, Slot::new(color, true));
         Ok(())
     }
 
     /// Remove a color from the palette. Pixels that use it keep it (see the
-    /// module docs).
+    /// module docs). To change those pixels too, use
+    /// `remove_color_replacing`; `color_in_use` says whether any would.
     pub fn remove_color(&mut self, index: u8) -> Result<(), Error> {
         self.ensure_idle()?;
         let slot = self.listed_slot(index)?;
-        self.change_slot(index, slot.color, false);
+        self.change_slot(index, Slot::new(slot.color, false));
         Ok(())
     }
 
-    fn change_slot(&mut self, index: u8, color: Rgb, listed: bool) {
-        let slot = Slot { color, listed };
+    /// Remove a color and show `replacement` wherever it was used: another
+    /// listed color, or `TRANSPARENT` to erase it. Recorded as one palette
+    /// change, so one undo restores the color *and* its pixels. (The pixels
+    /// keep their index; the removed slot just points at the replacement.
+    /// See `Palette::resolve`.) Later edits to the replacement's color show
+    /// on these pixels too, since they're now that color.
+    ///
+    /// `NoSuchColor` if either index isn't a listed color, or they're the same.
+    pub fn remove_color_replacing(&mut self, index: u8, replacement: u8) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let slot = self.listed_slot(index)?;
+        if replacement != TRANSPARENT {
+            if replacement == index {
+                return Err(Error::NoSuchColor(replacement));
+            }
+            self.listed_slot(replacement)?;
+        }
+        self.change_slot(
+            index,
+            Slot {
+                replaced_by: Some(replacement),
+                ..Slot::new(slot.color, false)
+            },
+        );
+        Ok(())
+    }
+
+    /// Whether any pixel on any layer (hidden ones included) shows the color
+    /// at `index`, directly or through a replaced color that points at it.
+    /// Undo history isn't searched: it's only the drawing as it is now.
+    ///
+    /// Scans every painted tile, so it costs about as much as a thumbnail.
+    /// Meant for occasional questions like "may I remove this quietly?".
+    pub fn color_in_use(&self, index: u8) -> bool {
+        if index == TRANSPARENT {
+            return false;
+        }
+        let resolve = self.palette.resolve_table();
+        self.layers.iter().any(|layer| {
+            let raster = layer.raster();
+            (0..raster.tile_count())
+                .filter_map(|t| raster.tile(t))
+                .any(|pixels| pixels.iter().any(|&p| resolve[p as usize] == index))
+        })
+    }
+
+    /// The color showing at canvas pixel (x, y), as a palette index: the
+    /// topmost visible layer's paint there, with replacements followed, or
+    /// `TRANSPARENT` if there's none or the point is off the canvas. What an
+    /// eyedropper picks.
+    pub fn color_at(&self, x: i32, y: i32) -> u8 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return TRANSPARENT;
+        }
+        self.layers
+            .iter()
+            .rev() // topmost first
+            .filter(|l| l.visible())
+            .map(|l| self.palette.resolve(l.raster().get(x as u32, y as u32)))
+            .find(|&index| index != TRANSPARENT)
+            .unwrap_or(TRANSPARENT)
+    }
+
+    fn change_slot(&mut self, index: u8, slot: Slot) {
         // A no-op change would only clutter history.
         if self.palette.slot(index) != Some(&slot) {
             self.palette_history
@@ -716,13 +773,15 @@ impl Document {
 
     /// The palette as a lookup table: 256 entries of RGBA, 4 bytes each.
     /// Entry 0 (transparent) and entries for missing slots are all zeros.
+    /// A replaced color's entry holds its replacement's color, or zeros
+    /// (transparent) if it was replaced by transparency.
     ///
     /// The GPU renderer uploads this as a 256×1 texture. The CPU compositor
     /// below uses the same table, so the two can't disagree about colors.
     pub fn palette_rgba(&self) -> [u8; 1024] {
         let mut table = [0u8; 1024];
         for i in 1..=255u8 {
-            if let Some(c) = self.palette.color(i) {
+            if let Some(c) = self.palette.color(self.palette.resolve(i)) {
                 let o = i as usize * 4;
                 table[o..o + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
             }
@@ -797,12 +856,17 @@ impl Document {
     /// higher layer, so writing each visit over the last leaves the topmost
     /// paint. (Layers are hard-edged indices, so there's no blending.)
     ///
+    /// Indices arrive resolved (`Palette::resolve`): a replaced color comes
+    /// as its replacement, and one replaced by transparency isn't visited at
+    /// all, so lower layers show through it just as they do on screen.
+    ///
     /// Walks tiles, skipping empty ones and clipping edge tiles to the
     /// canvas, so empty areas and empty layers cost nothing. Used by
     /// `composite_rgba`, PNG export and thumbnails.
     pub(crate) fn for_each_visible_pixel(&self, mut visit: impl FnMut(usize, u8)) {
         let (w, h) = (self.width as usize, self.height as usize);
         let tile = TILE_SIZE as usize;
+        let resolve = self.palette.resolve_table();
         for layer in self.layers.iter().filter(|l| l.visible()) {
             let raster = layer.raster();
             let tiles_x = raster.tiles_x() as usize;
@@ -814,7 +878,7 @@ impl Document {
                 // Edge tiles may extend past the canvas: clip them.
                 for ty in 0..tile.min(h - y0) {
                     for tx in 0..tile.min(w - x0) {
-                        let index = pixels[ty * tile + tx];
+                        let index = resolve[pixels[ty * tile + tx] as usize];
                         if index != TRANSPARENT {
                             visit((y0 + ty) * w + x0 + tx, index);
                         }
@@ -1063,6 +1127,89 @@ mod tests {
         d.remove_color(2).unwrap();
         d.begin_edit().unwrap();
         assert!(d.set_pixel(0, 0, 2).is_ok());
+    }
+
+    #[test]
+    fn replacing_a_color_shows_the_replacement_and_one_undo_restores_it() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        dot(&mut d, 3, 3, 2); // RED
+        assert!(d.color_in_use(2));
+        assert!(!d.color_in_use(1));
+
+        d.remove_color_replacing(2, 1).unwrap(); // RED → INK
+        // The pixel itself still holds 2; it *shows* INK everywhere.
+        assert_eq!(pixel(&d, layer, 3, 3), 2);
+        assert_eq!(d.color_at(3, 3), 1);
+        assert_eq!(&d.palette_rgba()[8..12], &[34, 32, 52, 255]);
+        assert_eq!(
+            &d.composite_rgba()[(3 * 100 + 3) * 4..][..4],
+            &[34, 32, 52, 255]
+        );
+        assert!(
+            d.color_in_use(1),
+            "INK is now used, through the replacement"
+        );
+        assert!(d.palette().listed().all(|(i, _)| i != 2));
+        // Palette chain only: the layer's history wasn't touched.
+        assert_eq!(d.active_chain(), Chain::Palette);
+        assert_eq!(d.history_lens(Chain::Layer(layer)), Some((1, 0)));
+
+        assert!(d.undo().unwrap());
+        assert_eq!(d.color_at(3, 3), 2);
+        assert_eq!(&d.palette_rgba()[8..12], &[190, 50, 40, 255]);
+    }
+
+    #[test]
+    fn replacing_with_transparency_lets_lower_layers_show() {
+        let mut d = doc();
+        dot(&mut d, 0, 0, 1); // INK below
+        d.add_layer().unwrap();
+        dot(&mut d, 0, 0, 2); // RED above
+        d.remove_color_replacing(2, TRANSPARENT).unwrap();
+        assert_eq!(d.color_at(0, 0), 1);
+        assert_eq!(&d.palette_rgba()[8..12], &[0, 0, 0, 0]);
+        assert_eq!(&d.composite_rgba()[..4], &[34, 32, 52, 255]);
+        assert!(!d.color_in_use(2));
+    }
+
+    #[test]
+    fn replacements_follow_later_changes_to_their_target() {
+        let mut d = doc();
+        dot(&mut d, 0, 0, 2);
+        d.remove_color_replacing(2, 1).unwrap();
+        d.set_color(1, Rgb::new(1, 2, 3)).unwrap();
+        assert_eq!(&d.composite_rgba()[..4], &[1, 2, 3, 255]);
+        // And removing the target too passes its pixels along again.
+        let green = d.add_color(Rgb::new(0, 200, 0)).unwrap();
+        d.remove_color_replacing(1, green).unwrap();
+        assert_eq!(d.color_at(0, 0), green);
+    }
+
+    #[test]
+    fn a_replacement_must_be_another_listed_color() {
+        let mut d = doc();
+        assert_eq!(d.remove_color_replacing(2, 2), Err(Error::NoSuchColor(2)));
+        assert_eq!(d.remove_color_replacing(2, 9), Err(Error::NoSuchColor(9)));
+        d.remove_color(1).unwrap();
+        assert_eq!(d.remove_color_replacing(2, 1), Err(Error::NoSuchColor(1)));
+        assert_eq!(d.remove_color_replacing(9, 2), Err(Error::NoSuchColor(9)));
+    }
+
+    #[test]
+    fn color_at_reads_the_topmost_visible_layer() {
+        let mut d = doc();
+        dot(&mut d, 5, 5, 1);
+        let top = d.add_layer().unwrap();
+        dot(&mut d, 5, 5, 2);
+        assert_eq!(d.color_at(5, 5), 2);
+        d.set_layer_visible(top, false).unwrap();
+        assert_eq!(d.color_at(5, 5), 1);
+        assert_eq!(d.color_at(6, 5), TRANSPARENT);
+        assert_eq!(d.color_at(-1, 5), TRANSPARENT);
+        assert_eq!(d.color_at(100, 5), TRANSPARENT);
+        // Hidden layers still count as "in use".
+        assert!(d.color_in_use(2));
     }
 
     #[test]

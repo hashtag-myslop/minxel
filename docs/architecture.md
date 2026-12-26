@@ -77,6 +77,17 @@ A document has several independent history **chains**:
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
+- **Replacing a removed color is a palette change (Decided 2026-12-26).**
+  Removing a color the drawing uses asks for a replacement (another color,
+  or transparent). Rewriting the pixels would put an entry on every layer's
+  chain, and undoing the removal (palette chain) wouldn't bring them back.
+  Instead the removed slot records `replaced_by`, and everything that turns
+  indices into colors (the palette table the renderer uses, flattening,
+  export, the eyedropper) follows it. One palette-chain entry, one undo, no
+  layer touched. Replaced pixels then follow the replacement's later
+  recolors, as if painted with it. The pixels keep the old index until
+  something rewrites them; the planned history-free cleanup can fold them
+  into the replacement (see "Culling").
 - **Removed colors can still be painted with (Decided, permissive).** The engine
   accepts any existing slot for pixel edits, because replaying old strokes and
   an eyedropper need colors that have since left the palette. Hiding removed
@@ -180,10 +191,16 @@ or touches.**
 | `packages/core` (`@minxel/core`)     | TS       | loads the WASM, wraps generated bindings in a hand-written typed API     |
 | `packages/render` (`@minxel/render`) | TS       | WebGL2 compositing, palette-lookup shader, viewport                      |
 | `packages/input` (`@minxel/input`)   | TS       | pointer events, pressure, coalesced samples, sent in batches to the core |
-| `packages/ui` (`@minxel/ui`)         | TS       | default UI as web components (`<minxel-painter>`)                        |
+| `packages/ui` (`@minxel/ui`)         | TS       | default UI as Lit web components (`<mx-panel>`, `<mx-palette>`, …)       |
 | `apps/web`                           | TS       | dev/demo app; later a Tauri desktop shell                                |
 
-`input` and `ui` are created when their phases begin, not before.
+`input` is created when its phase begins, not before. **`ui` exists since
+phase 5 (2026-12-26):** **Lit** web components (owner's choice over plain DOM
+or Preact: custom elements embed in any host page or framework, with sealed
+styles that still take the theme's CSS variables). The components are
+presentational (properties in, events out, no engine calls); `apps/web`
+arranges them and wires them to a document (`src/interface.ts`). A single
+`<minxel-editor>` element wrapping them for hosts is a later step.
 
 Why Rust for the core:
 
@@ -392,7 +409,7 @@ freely (only the golden hashes need updating).
 | 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)          | done (#2) |
 | 3     | File format (`.minxel`) and autosave (#3); file download/open + PNG export | done      |
 | 4     | Brush engine (#4, #5); stroke records deferred (see below)                 | core done |
-| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | planned   |
+| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | started   |
 | 6     | Embedding API, packaging, Tauri desktop shell                              | planned   |
 
 ### Requirements collected along the way
@@ -421,6 +438,11 @@ freely (only the golden hashes need updating).
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
     corners, as in Aseprite. `docs/brush-engine.md` §10b.
+- **Fill tool (owner, 2026-12-26).** A bucket fill. An empty canvas shows
+  the workspace's checkerboard through (transparency); filling makes a
+  background.
+- **Real UI (owner, 2026-12-26).** Visual language and layout decisions live
+  in `docs/ui-design.md`.
 - **Document navigator window (owner).** A small overview of the whole
   document, with zoom in/out buttons that step through **whole-number zoom
   levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are

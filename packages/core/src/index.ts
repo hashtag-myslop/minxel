@@ -18,7 +18,7 @@ import { MinxelDocument } from "./document";
 
 export type { Brush, PressureCurve, StrokeSample, TipPoint } from "./brush";
 export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
-export { MinxelDocument, TILE_SIZE } from "./document";
+export { MAX_BRUSH_SIZE, MinxelDocument, TILE_SIZE } from "./document";
 
 export interface NewDocumentOptions {
   width: number;

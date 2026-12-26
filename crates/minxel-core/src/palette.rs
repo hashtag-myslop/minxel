@@ -6,6 +6,12 @@
 //! to it. Removing a color *unlists* it: it leaves the palette UI but keeps its
 //! color, so anything that still uses it keeps rendering correctly. See
 //! docs/architecture.md, "History chains".
+//!
+//! A removed color can also be **replaced**: its slot then points at another
+//! slot (or at transparency), and every pixel using it shows that instead.
+//! The pixels themselves are untouched; only the palette changed. That keeps
+//! the whole replacement one palette-chain entry, so a single undo brings the
+//! color and its pixels back, and no layer's history is involved.
 
 use crate::history::Revert;
 
@@ -46,6 +52,21 @@ pub struct Slot {
     pub color: Rgb,
     /// Whether the slot appears in the palette UI. Unlisted slots still render.
     pub listed: bool,
+    /// Set when the color was removed *and replaced*: pixels using this slot
+    /// show the slot named here instead (`Some(TRANSPARENT)`: nothing). Only
+    /// unlisted slots are replaced. See `Palette::resolve`.
+    pub replaced_by: Option<u8>,
+}
+
+impl Slot {
+    /// A slot with no replacement.
+    pub const fn new(color: Rgb, listed: bool) -> Self {
+        Self {
+            color,
+            listed,
+            replaced_by: None,
+        }
+    }
 }
 
 /// The palette itself.
@@ -59,10 +80,7 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            slots: vec![Slot {
-                color: Rgb::new(0, 0, 0),
-                listed: false,
-            }],
+            slots: vec![Slot::new(Rgb::new(0, 0, 0), false)],
         }
     }
 }
@@ -100,6 +118,36 @@ impl Palette {
             .skip(1)
             .filter(|(_, s)| s.listed)
             .map(|(i, s)| (i as u8, s.color))
+    }
+
+    /// The index whose color pixels painted with `index` actually show:
+    /// `index` itself, unless its color was replaced, in which case the
+    /// replacement's (followed again if that was replaced too). Returns
+    /// `TRANSPARENT` for transparency, and for unknown indices.
+    ///
+    /// Replacements made through `Document` can't form a loop (a slot is only
+    /// ever replaced by a listed one, which has no replacement itself), but a
+    /// crafted file could write one. So the walk stops after `MAX_SLOTS`
+    /// steps and treats a loop as transparent rather than hanging.
+    pub fn resolve(&self, mut index: u8) -> u8 {
+        for _ in 0..MAX_SLOTS {
+            match self.slot(index) {
+                None => return TRANSPARENT,
+                Some(Slot {
+                    replaced_by: Some(next),
+                    ..
+                }) => index = *next,
+                Some(_) => return index,
+            }
+        }
+        TRANSPARENT
+    }
+
+    /// `resolve` for every index at once: entry `i` is `resolve(i)`. For
+    /// loops over many pixels, where one table lookup per pixel beats walking
+    /// replacements each time.
+    pub fn resolve_table(&self) -> [u8; MAX_SLOTS] {
+        std::array::from_fn(|i| self.resolve(i as u8))
     }
 
     /// Whether pixels may use `index`: transparency or any existing slot.
@@ -165,10 +213,7 @@ mod tests {
     #[test]
     fn palette_fills_up_at_255_colors() {
         let mut p = Palette::default();
-        let slot = Slot {
-            color: Rgb::new(1, 2, 3),
-            listed: true,
-        };
+        let slot = Slot::new(Rgb::new(1, 2, 3), true);
         for expected in 1..=255u8 {
             assert_eq!(p.push(slot), Some(expected));
         }
@@ -180,16 +225,53 @@ mod tests {
         let mut p = Palette::default();
         let red = Rgb::new(255, 0, 0);
         let blue = Rgb::new(0, 0, 255);
-        p.push(Slot {
-            color: red,
-            listed: true,
-        });
-        p.push(Slot {
-            color: blue,
-            listed: false,
-        });
+        p.push(Slot::new(red, true));
+        p.push(Slot::new(blue, false));
         assert_eq!(p.listed().collect::<Vec<_>>(), vec![(1, red)]);
         // Unlisted slots still have their color.
         assert_eq!(p.color(2), Some(blue));
+    }
+
+    #[test]
+    fn resolve_follows_replacements() {
+        let mut p = Palette::default();
+        let (a, b, c) = (Rgb::new(1, 0, 0), Rgb::new(2, 0, 0), Rgb::new(3, 0, 0));
+        p.push(Slot::new(a, true)); // 1: plain
+        p.push(Slot {
+            replaced_by: Some(1),
+            ..Slot::new(b, false)
+        }); // 2 → 1
+        p.push(Slot {
+            replaced_by: Some(2),
+            ..Slot::new(c, false)
+        }); // 3 → 2 → 1
+        p.push(Slot {
+            replaced_by: Some(TRANSPARENT),
+            ..Slot::new(c, false)
+        }); // 4 → nothing
+        assert_eq!(p.resolve(0), TRANSPARENT);
+        assert_eq!(p.resolve(1), 1);
+        assert_eq!(p.resolve(2), 1);
+        assert_eq!(p.resolve(3), 1);
+        assert_eq!(p.resolve(4), TRANSPARENT);
+        assert_eq!(p.resolve(9), TRANSPARENT, "unknown index");
+        let table = p.resolve_table();
+        assert_eq!(&table[..6], &[0, 1, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_replacement_loop_resolves_to_transparent() {
+        // Only a crafted file can do this; it must not hang.
+        let mut p = Palette::default();
+        let c = Rgb::new(1, 2, 3);
+        p.push(Slot {
+            replaced_by: Some(2),
+            ..Slot::new(c, false)
+        });
+        p.push(Slot {
+            replaced_by: Some(1),
+            ..Slot::new(c, false)
+        });
+        assert_eq!(p.resolve(1), TRANSPARENT);
     }
 }

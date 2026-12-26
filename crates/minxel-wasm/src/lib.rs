@@ -44,6 +44,12 @@ pub fn tile_size() -> u32 {
     minxel_core::raster::TILE_SIZE
 }
 
+/// The largest brush `size` the engine accepts, in document pixels (1024).
+#[wasm_bindgen(js_name = maxBrushSize)]
+pub fn max_brush_size() -> f64 {
+    minxel_core::brush::MAX_BRUSH_SIZE
+}
+
 /// Engine errors become JS `Error` objects carrying the engine's message, so
 /// a failed call throws in JS like any other error.
 fn js(err: Error) -> JsError {
@@ -225,6 +231,40 @@ impl WasmDocument {
         self.inner
             .remove_color(int(index, "palette index")?)
             .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = removeColorReplacing)]
+    pub fn remove_color_replacing(&mut self, index: f64, replacement: f64) -> Result<(), JsError> {
+        self.inner
+            .remove_color_replacing(
+                int(index, "palette index")?,
+                int(replacement, "replacement index")?,
+            )
+            .map_err(js)
+    }
+
+    /// 256 bytes: entry i is the index whose color pixels painted with i
+    /// show (i itself unless that color was replaced).
+    #[wasm_bindgen(js_name = resolveTable)]
+    pub fn resolve_table(&self) -> Vec<u8> {
+        self.inner.palette().resolve_table().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = colorInUse)]
+    pub fn color_in_use(&self, index: f64) -> Result<bool, JsError> {
+        Ok(self.inner.color_in_use(int(index, "palette index")?))
+    }
+
+    /// The color showing at a document point. Takes the pointer's fractional
+    /// position and rounds down to the pixel it's in; anything that isn't a
+    /// finite number is off the canvas.
+    #[wasm_bindgen(js_name = colorAt)]
+    pub fn color_at(&self, x: f64, y: f64) -> u8 {
+        if !(x.is_finite() && y.is_finite()) {
+            return 0;
+        }
+        // `as i32` saturates huge values, which are off the canvas anyway.
+        self.inner.color_at(x.floor() as i32, y.floor() as i32)
     }
 
     // ----- layers ----------------------------------------------------------
@@ -459,7 +499,10 @@ impl WasmDocument {
             .collect()
     }
 
-    /// The palette as 1024 bytes: 256 RGBA entries, index 0 transparent.
+    /// The palette as 1024 bytes: 256 RGBA entries, one per index. Alpha is 0
+    /// (transparent) for index 0, missing slots and colors replaced by
+    /// transparency; replaced colors hold their replacement's color.
+    /// (`Document::palette_rgba`.)
     #[wasm_bindgen(js_name = paletteRgba)]
     pub fn palette_rgba(&self) -> Vec<u8> {
         self.inner.palette_rgba().to_vec()

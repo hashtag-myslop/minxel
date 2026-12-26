@@ -41,6 +41,13 @@ export type Chain =
 /** Width and height of a tile, in pixels. Tiles are numbered row by row. */
 export const TILE_SIZE = 64;
 
+/**
+ * The largest brush `size` the engine accepts, in document pixels. (Like
+ * `TILE_SIZE`, a plain constant so it's usable before the engine loads; a
+ * test checks it matches the engine.)
+ */
+export const MAX_BRUSH_SIZE = 1024;
+
 /** A tile whose pixels changed. See {@link MinxelDocument.takeDirtyTiles}. */
 export interface DirtyTile {
   readonly layerId: number;
@@ -124,6 +131,44 @@ export class MinxelDocument {
    */
   removeColor(index: number): void {
     this.#wasm.removeColor(index);
+  }
+
+  /**
+   * Remove a color and show `replacement` wherever it was used: another
+   * palette color, or 0 to erase it. One palette change: a single undo
+   * brings back the color and everything painted with it. (The pixels keep
+   * their index; the removed color just points at its replacement, so they
+   * also follow later changes to the replacement's color.)
+   */
+  removeColorReplacing(index: number, replacement: number): void {
+    this.#wasm.removeColorReplacing(index, replacement);
+  }
+
+  /**
+   * Where each palette index's pixels get their color: entry `i` is `i`
+   * itself, or for a color removed with a replacement, the replacement's
+   * index (0: transparent). 256 entries.
+   */
+  resolveTable(): Uint8Array {
+    return this.#wasm.resolveTable();
+  }
+
+  /**
+   * Whether any pixel on any layer, hidden ones included, shows this color.
+   * Scans the painted parts of every layer: fine for a button press, too
+   * slow for every frame.
+   */
+  colorInUse(index: number): boolean {
+    return this.#wasm.colorInUse(index);
+  }
+
+  /**
+   * The palette index showing at document point (x, y), fractions rounded
+   * down: the topmost visible layer's paint there, or 0 (transparent) if
+   * there's none or the point is off the canvas. What an eyedropper picks.
+   */
+  colorAt(x: number, y: number): number {
+    return this.#wasm.colorAt(x, y);
   }
 
   // ----- layers -------------------------------------------------------------
@@ -351,7 +396,12 @@ export class MinxelDocument {
     return tiles;
   }
 
-  /** The palette as 256 RGBA entries (1024 bytes). Index 0 is transparent. */
+  /**
+   * The palette as 256 RGBA entries (1024 bytes), one per palette index.
+   * Removed colors that were replaced hold their replacement's color.
+   * Alpha is 0 (transparent) for index 0, missing slots and colors replaced
+   * by transparency, and 255 for everything else.
+   */
   paletteRgba(): Uint8Array<ArrayBuffer> {
     // A fresh copy, like compositeRgba (see the note there).
     return this.#wasm.paletteRgba() as Uint8Array<ArrayBuffer>;

@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@minxel/core": "workspace:*",
-    "@minxel/render": "workspace:*"
+    "@minxel/render": "workspace:*",
+    "@minxel/ui": "workspace:*"
   },
   "devDependencies": {
     "vite": "^8.4.5"

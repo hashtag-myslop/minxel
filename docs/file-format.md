@@ -1,4 +1,4 @@
-# The `.minxel` file format, version 1
+# The `.minxel` file format, version 2
 
 This is the specification for minxel working files: documents saved with their
 palette, layers and full history. It's written so someone could read or write
@@ -57,17 +57,29 @@ Every pixel is a **palette index**, 0–255. Index 0 means transparent. Indices
 1 and up refer to **palette slots**, which hold an opaque RGB color. A slot can
 be _listed_ (offered in the palette UI) or _unlisted_ (removed from the UI but
 kept, because pixels or history may still use it). Unlisted slots render
-exactly like listed ones.
+exactly like listed ones, unless they were **replaced**.
+
+A removed color can be _replaced_ by another slot, or by transparency: its
+`replacedBy` names the slot (0 = transparent), and every pixel holding the
+removed index shows that slot instead, as if it held that index. A
+replacement can itself have been replaced; follow the chain until a slot has
+none. (minxel never writes a loop; a reader that finds one should treat those
+pixels as transparent. minxel walks at most 256 steps.) The pixels keep their
+own index, which is how undoing the removal brings them back.
 
 ## `manifest.json`
 
 ```json
 {
   "format": "minxel",
-  "version": 1,
+  "version": 2,
   "width": 512,
   "height": 384,
-  "palette": [{ "color": "#222034", "listed": true }, { "color": "#be3228", "listed": false }],
+  "palette": [
+    { "color": "#222034", "listed": true },
+    { "color": "#be3228", "listed": false },
+    { "color": "#5a6988", "listed": false, "replacedBy": 1 }
+  ],
   "layers": [
     { "id": 1, "name": "sky", "visible": true },
     { "id": 3, "name": "Layer 3", "visible": false }
@@ -78,16 +90,16 @@ exactly like listed ones.
 }
 ```
 
-| Field             | Meaning                                                                                                               |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `format`          | always `"minxel"`                                                                                                     |
-| `version`         | format version; this document describes `1`. Readers must refuse versions they don't know.                            |
-| `width`, `height` | canvas size in pixels, 1–8192 each                                                                                    |
-| `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`.                      |
-| `layers`          | live layers, **bottom first**. `id`s are unique positive integers.                                                    |
-| `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                           |
-| `activeChain`     | which history chain undo/redo act on: `{"kind":"layer","layer":<id>}`, `{"kind":"palette"}` or `{"kind":"layers"}`    |
-| `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history |
+| Field             | Meaning                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`          | always `"minxel"`                                                                                                                            |
+| `version`         | format version; this document describes `2`. Readers must refuse versions they don't know.                                                   |
+| `width`, `height` | canvas size in pixels, 1–8192 each                                                                                                           |
+| `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`. Optional `replacedBy`: see the pixel model. |
+| `layers`          | live layers, **bottom first**. `id`s are unique positive integers.                                                                           |
+| `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                                                  |
+| `activeChain`     | which history chain undo/redo act on: `{"kind":"layer","layer":<id>}`, `{"kind":"palette"}` or `{"kind":"layers"}`                           |
+| `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history                        |
 
 Readers should ignore fields they don't recognize.
 
@@ -97,9 +109,12 @@ One per entry in `layers`, named by layer id. Each is a PNG with:
 
 - color type **3 (indexed)**, bit depth **8**, the canvas's width and height;
 - a `PLTE` chunk containing **every** palette slot including index 0
-  (`palette.length + 1` entries; entry 0's RGB is meaningless);
-- a `tRNS` chunk of one byte, `0`, making index 0 transparent and everything
-  else opaque.
+  (`palette.length + 1` entries; entry 0's RGB is meaningless). A replaced
+  slot's entry holds the color it shows (its replacement's), so ordinary
+  viewers see what minxel shows;
+- a `tRNS` chunk making index 0 transparent, and any slot replaced by
+  transparency; everything else is opaque. Readers take colors from the
+  manifest, not from `PLTE`/`tRNS`.
 
 Each pixel's index _is_ the palette index. Every index must be less than
 `palette.length + 1`.
@@ -141,7 +156,9 @@ chain<E>      = varint n, E × n                (undo stack)
                 action first; for the redo stack, the most recently undone
                 action is last.
 
-palette entry = byte slot_index (1…), byte r, byte g, byte b, bool listed
+palette entry = byte slot_index (1…), byte r, byte g, byte b, bool listed,
+                bool replaced, then if replaced: byte replaced_by (0 = transparent)
+                (version 1 files: the entry ends after `listed`)
 
 layers entry  = byte tag, then by tag:
                   0  Insert:  varint position, layer blob
@@ -173,14 +190,14 @@ redo with a single copy of the data:
 
 Applying each kind of entry:
 
-| Entry   | Applying it                                                          | Becomes                       |
-| ------- | -------------------------------------------------------------------- | ----------------------------- |
-| palette | swap the stored slot (color + listed) with palette slot `slot_index` | the slot's previous value     |
-| tile    | swap each stored tile slot with the layer's tile at `tile_index`     | the tiles' previous contents  |
-| Insert  | insert the stored layer at `position`                                | Remove at `position`          |
-| Remove  | remove the layer at `position`                                       | Insert of that layer          |
-| Move    | take the layer at `from`, put it at `to`                             | Move with `from`/`to` swapped |
-| Rename  | swap the stored name with the name of the layer at `position`        | the layer's previous name     |
+| Entry   | Applying it                                                                      | Becomes                       |
+| ------- | -------------------------------------------------------------------------------- | ----------------------------- |
+| palette | swap the stored slot (color, listed, replacement) with palette slot `slot_index` | the slot's previous value     |
+| tile    | swap each stored tile slot with the layer's tile at `tile_index`                 | the tiles' previous contents  |
+| Insert  | insert the stored layer at `position`                                            | Remove at `position`          |
+| Remove  | remove the layer at `position`                                                   | Insert of that layer          |
+| Move    | take the layer at `from`, put it at `to`                                         | Move with `from`/`to` swapped |
+| Rename  | swap the stored name with the name of the layer at `position`                    | the layer's previous name     |
 
 So the most recent undo entry, applied to the current document, gives the
 state before the last action. Deleted layers have no PNG. They live,
@@ -210,8 +227,9 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
   `palette.length + 1`;
-- a palette entry's `slot_index` is 0 or out of range; a tile index is out of
-  range or out of order;
+- a palette entry's `slot_index` is 0 or out of range, or a replacement
+  (manifest or palette entry) names a slot at or above `palette.length + 1`;
+  a tile index is out of range or out of order;
 - replaying a layers-chain stack from its last entry to its first (the
   order undo, or redo, would apply them) against the live layer list ever
   needs an out-of-range position, duplicates a layer id, removes the last
@@ -238,3 +256,8 @@ New versions increase `version`. Readers refuse files with a higher version
 than they know, with a clear message, rather than guess. Additive, backward
 compatible changes (a new optional manifest field) may keep the version.
 Readers ignore unknown fields.
+
+| Version | Change                                                                                              |
+| ------- | --------------------------------------------------------------------------------------------------- |
+| 1       | the first format                                                                                    |
+| 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries |

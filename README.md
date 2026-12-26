@@ -10,9 +10,9 @@ developed independently of them.
 > **Status:** early. The core document model (palette, layers, history
 > chains), the WebGL2 renderer (zoom, pan, rotate, pixel grid), the `.minxel`
 > file format with autosave, save/open and indexed PNG export, and the brush
-> engine (pressure, any tip shape, pixel-perfect strokes) are in place,
-> exercised by a debug page with a library of drawings. A real drawing UI
-> is next. See [docs/architecture.md](docs/architecture.md) for design
+> engine (pressure, any tip shape, pixel-perfect strokes) are in place, with
+> a first real drawing interface (palette editing, layers, brushes) and a
+> library of drawings in the web app. See [docs/architecture.md](docs/architecture.md) for design
 > decisions and the roadmap, and [docs/file-format.md](docs/file-format.md)
 > for the file format.
 
@@ -26,13 +26,15 @@ crates/
 packages/
   core/           @minxel/core: loads the WASM engine and exposes a typed TS API.
   render/         @minxel/render: WebGL2 renderer and viewport (zoom/pan/rotate).
+  ui/             @minxel/ui: the interface as Lit web components (palette,
+                  color editor, layers, brushes, panels, sliders), host-agnostic.
 apps/
   web/            Browser dev/demo app (Vite).
 docs/             Architecture decisions, the .minxel file format spec, design briefs.
 spikes/           Throwaway experiments (not part of the build).
 ```
 
-More packages (`input`, `ui`) are added as their phases begin.
+More packages (such as `input`) are added as their phases begin.
 
 ## Setup
 

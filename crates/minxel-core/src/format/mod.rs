@@ -54,7 +54,12 @@ use container::{Method, ZipReader, ZipWriter};
 
 /// The format version this code writes. Files with a higher version were made
 /// by a newer minxel and are refused rather than half-read.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// - 1: the first format.
+/// - 2: removed palette colors can carry a replacement (`replacedBy` in the
+///   manifest, an extra field in palette history entries). Version 1 files
+///   still load.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -104,10 +109,16 @@ struct Manifest {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ManifestSlot {
     /// `"#rrggbb"`
     color: String,
     listed: bool,
+    /// The slot (1-based palette index, or 0 for transparent) that replaced
+    /// this removed color, if any. Left out when there's none, and absent
+    /// from version 1 files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_by: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -275,6 +286,7 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
             .map(|s| ManifestSlot {
                 color: format!("#{:06x}", s.color.to_hex()),
                 listed: s.listed,
+                replaced_by: s.replaced_by,
             })
             .collect(),
         layers: doc
@@ -316,15 +328,27 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
     Ok(zip.finish()?)
 }
 
-/// The PNG palette (PLTE: RGB for every slot) and transparency (tRNS: only
-/// index 0 is transparent; omitted entries count as opaque).
+/// The PNG palette (PLTE: RGB for every slot) and transparency (tRNS: an
+/// alpha per index; entries past its end count as opaque).
+///
+/// Replaced colors get their replacement's color, or full transparency if
+/// replaced by it, so any PNG viewer shows a layer as minxel does. (minxel
+/// itself ignores PLTE when loading: the manifest's palette is the truth.)
 fn png_palette(palette: &Palette) -> (Vec<u8>, Vec<u8>) {
-    let plte = palette
-        .slots()
-        .iter()
-        .flat_map(|s| [s.color.r, s.color.g, s.color.b])
-        .collect();
-    (plte, vec![0])
+    let resolve = palette.resolve_table();
+    let mut plte = Vec::with_capacity(palette.len() * 3);
+    // Index 0 is always transparent.
+    let mut trns = vec![0];
+    for (i, slot) in palette.slots().iter().enumerate() {
+        let shown = palette.slot(resolve[i]).unwrap_or(slot);
+        plte.extend([shown.color.r, shown.color.g, shown.color.b]);
+        if i > 0 && resolve[i] == TRANSPARENT {
+            // tRNS must reach this index; everything before it is opaque.
+            trns.resize(i, 255);
+            trns.push(0);
+        }
+    }
+    (plte, trns)
 }
 
 fn encode_png(raster: &Raster, plte: &[u8], trns: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
@@ -339,6 +363,36 @@ fn encode_png(raster: &Raster, plte: &[u8], trns: &[u8]) -> Result<Vec<u8>, png:
     writer.write_image_data(&raster.to_pixels())?;
     writer.finish()?;
     Ok(out)
+}
+
+/// What's wrong with slot `index` (listed or not) being replaced by
+/// `replaced_by`, in a palette of `slots` slots counting index 0, or `None`
+/// if it's fine. Shared by the manifest and palette-history readers.
+///
+/// Mirrors what `Document::remove_color_replacing` can produce: only a
+/// removed (unlisted) color is replaced, never by itself, and only by a slot
+/// that exists (or 0, transparency). Together with "replaced by a listed
+/// color" at the time, that keeps replacement chains loop-free in files
+/// minxel writes. (Loops can still be assembled from several valid-looking
+/// entries in a crafted file; `Palette::resolve` handles those safely.)
+pub(super) fn replacement_problem(
+    index: u8,
+    listed: bool,
+    replaced_by: Option<u8>,
+    slots: usize,
+) -> Option<String> {
+    let target = replaced_by?;
+    if listed {
+        Some(format!("color {index} is in the palette but also replaced"))
+    } else if target == index {
+        Some(format!("color {index} is replaced by itself"))
+    } else if target as usize >= slots {
+        Some(format!(
+            "color {index} is replaced by missing slot {target}"
+        ))
+    } else {
+        None
+    }
 }
 
 // ----- PNG export -----------------------------------------------------------
@@ -443,12 +497,19 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         return Err(invalid("manifest: more than 255 palette colors"));
     }
     let mut palette = Palette::default();
-    for slot in &manifest.palette {
+    for (i, slot) in manifest.palette.iter().enumerate() {
         let color = parse_color(&slot.color)?;
+        // Slot i of the array is palette index i + 1 (index 0 is reserved).
+        let index = (i + 1) as u8;
+        let slots = manifest.palette.len() + 1;
+        if let Some(why) = replacement_problem(index, slot.listed, slot.replaced_by, slots) {
+            return Err(invalid(format!("manifest: {why}")));
+        }
         palette
             .push(Slot {
                 color,
                 listed: slot.listed,
+                replaced_by: slot.replaced_by,
             })
             .expect("fewer than 255 colors, checked above");
     }
@@ -481,6 +542,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         tiles_x: width.div_ceil(TILE_SIZE),
         tile_count: (width.div_ceil(TILE_SIZE) * height.div_ceil(TILE_SIZE)) as usize,
         palette_len: palette.len(),
+        version: manifest.version,
     };
     let history = zip.read("history.bin", usize::MAX, &mut budget)?;
     let chains = chains::decode(&history, &bounds, live.len(), &mut budget)?;

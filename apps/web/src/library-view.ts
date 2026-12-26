@@ -1,9 +1,9 @@
 /**
  * The library screen's list of drawings: one card per drawing, with its
  * thumbnail, name, when it was last saved and its size, and buttons to open,
- * rename, duplicate or delete it. Rendering only: what the buttons do is
- * passed in (`LibraryActions`), and lives with the rest of the harness logic
- * in main.ts.
+ * rename, duplicate or delete it. Tapping the thumbnail opens it too.
+ * Rendering only: what the buttons do is passed in (`LibraryActions`), and
+ * lives with the library logic in main.ts.
  */
 import type { DocMeta } from "./library-store";
 
@@ -42,6 +42,13 @@ export function renderLibrary(
         }
       }
 
+      // The thumbnail is a button: tapping a drawing is the natural way to open it.
+      const thumbButton = document.createElement("button");
+      thumbButton.className = "thumb-button";
+      thumbButton.title = meta.id === openId ? "back to it" : `open ${meta.name}`;
+      thumbButton.onclick = () => actions.open(meta);
+      thumbButton.append(thumb);
+
       const name = document.createElement("div");
       name.className = "name";
       name.textContent = meta.name;
@@ -67,7 +74,7 @@ export function renderLibrary(
         button("delete", actions.remove),
       );
 
-      card.append(thumb, name, detail, buttons);
+      card.append(thumbButton, name, detail, buttons);
       return card;
     }),
   );

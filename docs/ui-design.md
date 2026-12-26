@@ -1,0 +1,200 @@
+# minxel UI design
+
+Living document, like `architecture.md`: what the UI looks like, where
+things go, and why. Status legend: **Decided** · **Proposed** · **Open**.
+
+The **mockup** (`apps/web/mockup.html`, at `/mockup.html` on the dev server)
+shows the proposals below on screen. It draws nothing: panels open, swatches
+select, sliders slide, and editing a swatch recolors the stand-in drawing.
+
+## 1. Where the look comes from
+
+The visual language comes from the owner's earlier projects, minxel (2022–23)
+and Paintbunny; the layout and interaction model borrow mostly from
+Procreate.
+
+What carries over (Proposed):
+
+| From       | Cue                                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| both       | **Monospace type** (Courier), **lowercase** labels ("brushes", "layers", "edit color")                              |
+| minxel     | The **"minxel."** wordmark: bold, with its period                                                                   |
+| minxel     | **Light neutral grays** (#dcdcdc / #f5f5f5) and a **checkerboard** backdrop                                         |
+| minxel     | **One accent pair:** slate (#464656) buttons with pale-blue (#c4d9ff) glyphs, swapped when active                   |
+| both       | **Translucent panels** with a soft drop shadow (`0 0 1.4mm`)                                                        |
+| minxel     | **Big plain square swatches**: the color is the button, nothing around it                                           |
+| both       | **Chunky round black slider thumbs** on thin tracks; Paintbunny's **pill tracks** for color sliders                 |
+| minxel     | **Pin / unpin** to keep a panel open                                                                                |
+| Paintbunny | **Ionicons, sharp set** (crisp, solid: suits pixel art); Paintbunny's **teal** (#00b0c4), kept for focus rings only |
+
+The principle behind them: the UI stays gray and quiet, so **the drawing's
+palette is the only saturated color on screen**.
+
+## 2. Owner decisions (2026-12-26, after the first mockup)
+
+**Decided:**
+
+- **Thin.** The UI takes as little screen as it can: small buttons (34 px),
+  thin bars, margins and whitespace only where readability or touch needs
+  them.
+- **Sharp corners** everywhere. (Slider thumbs stay round: they're grabbed.)
+- **Panels:** an **opaque title bar** over a **translucent body**, as in the
+  old minxel.
+- **Palette:** swatches **butted together**; the selected one drawn **larger,
+  in front** of the others (the old minxel's design).
+- **Transparency is the workspace.** The whole background is the
+  checkerboard; the **canvas is glass-like**: a faint translucent sheet with
+  soft shadows, showing the checker through wherever nothing is painted. Only
+  the impression of glass: no blur or other effects that cost cheap chips.
+  (The renderer draws the checker today; it moves to screen space.)
+- **No undo/redo buttons** by default: two- and three-finger taps do it. A
+  setting shows them for devices without multi-touch (e.g. a laptop with a
+  drawing tablet). **Hotkeys** come later, for every platform.
+- **The hotbar:** the space between the side bar's sliders holds
+  **customizable tool shortcuts**: by default the eyedropper and eraser; on
+  displays tall enough, brush shortcuts too. (The eraser moves out of the
+  top bar; the palette's transparent swatch also erases.)
+- **Rotation stays a slider** (no dial).
+- **Fonts:** Courier is the identity (wordmark, titles, labels); a sturdier
+  system monospace for small text and numbers where Courier gets spindly.
+- **Light theme first**, built on CSS variables.
+
+Second round (2026-12-26):
+
+- **Element sizes are right** as of the second mockup.
+- **No border on the selected swatch** (palette and the top bar's current
+  color); in the palette it stands out by being larger, in front, with a
+  shadow.
+- **Color editor, after the standalone minxel:** hue / saturation / value
+  bars across the whole panel, labels above each bar. The bars are slim
+  (still thick enough to read the colors on) and the handles overhang them;
+  handles are filled with the color being made, with a drop shadow and **no
+  border** (all slider handles get the shadow).
+- **Was / now:** the editor shows the color before editing next to the one
+  being made. Editing recolors the drawing live; **revert** puts it back;
+  **add as new** adds the new color as another swatch _and_ reverts the
+  original (so the drawing is as it was). The standalone minxel did this
+  differently; this is deliberate.
+- **The canvas** must separate clearly from the workspace without a border
+  or padding: the drawing's edge is the canvas's edge. Treatments are being
+  compared in the **canvas lab** (`apps/web/canvas-lab.html`, at
+  `/canvas-lab.html`): sheets of different strength, radial gradients,
+  shadows, a softened workspace, on light and dark workspaces. The owner
+  will be particular about this one: it's the core element. (The old
+  minxel's final look was a compromise between light and dark themes.)
+  **Direction after round 1:** a **radial** sheet, **bright in the middle on
+  light themes, dark in the middle on dark ones**, with a **drop shadow**
+  marking the edges where it fades out, and possibly a **1 px outline**,
+  with the radial, in the workspace's primary UI color. Round 2 of the lab
+  iterates on these, some with a base translucency under the radial.
+  **After round 2:** the combination of a **wide falloff** (the radial
+  reaching the corners, over a little base translucency), **lifted**
+  shadows (a wide soft ambient plus a tight key) and a **hairline edge**:
+  solid but as small as possible, half a CSS px (one pixel on retina), in
+  the theme's **extreme**: near-white on light themes, **near-black** on
+  dark ones (not the UI color). Round 3 tunes lift, base and brightness,
+  and the main mockup's canvas uses the base combination. (On dark themes
+  a black shadow barely shows against a dark workspace; if the lift reads
+  too weak there, a faint light halo may stand in for it.)
+  **Chosen (2026-12-26, round 3's D; "for now"):**
+  - a radial sheet in the theme's **center** color (white on light,
+    near-black #0a0a0e on dark), `ellipse farthest-corner`, from **60%**
+    opacity in the middle to **2%** at the corners, over a **5%** base;
+  - a **hairline edge**: 0.5 CSS px (one pixel on retina) in the theme's
+    **extreme** (#fcfcfc light, #060608 dark);
+  - **lifted shadows**: `0 0 36px` at 20% black plus `0 4px 6px` at 26%.
+- **Borders, in general:** avoid them. Separation comes from shadows,
+  translucency and spacing; the one candidate is the canvas's 1 px outline.
+
+**Planned (owner):**
+
+- **A UI customization screen:** one place to arrange everything (hotbar,
+  which controls show where, undo/redo buttons, …), with **saved profiles**;
+  leaving it keeps everything in place.
+- **Themes:** light and dark, probably more, and ideally a **theme editor**
+  that derives a whole theme from a few core colors the user picks. Every
+  color in the UI comes from CSS variables, so a theme is a set of values.
+
+**To do (owner):** a **fill tool** (an empty canvas shows the checker
+through; filling it makes a background).
+
+## 3. Layout (iPad first)
+
+The owner is left-handed: the pencil is in the left hand, so the controls
+touched constantly while drawing go on the **right**, in the right thumb's
+reach. (Procreate has the same option as "right-hand interface".)
+
+- **Top left:** the wordmark, **library** (Procreate's "Gallery"), **actions**
+  (save, export, import, new, settings), and the drawing's name.
+- **Top right:** what you draw with: **layers**, **brushes**, and the
+  **current color** as a swatch that opens the **palette** (brushes sit
+  next to the color: owner, 2026-12-26).
+- **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
+  (§2), **brush rotation** slider (where Procreate has opacity, which hard
+  pixels don't need).
+- **Panels** open just left of the side bar, so it stays reachable, and close
+  when the drawing is tapped (Procreate) unless **pinned** (old minxel).
+- **Palette panel:** swatches, then an **edit** toggle that opens hue /
+  saturation / value sliders inside the panel. Editing a swatch recolors
+  every pixel using it: minxel's core idea, shown live.
+
+Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
+two-finger tap undo, three-finger tap redo.
+
+## 4. Open questions
+
+- **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
+  per architecture.md §6).
+- **Hotbar editing (priority, owner 2026-12-26):** how shortcuts are added,
+  removed and reordered.
+- **Pinned panels overlap (tabled, owner 2026-12-26):** panels open in the
+  same spot, so a pinned one covers the next (pinned layers hides brushes).
+  Little in minxel needs pinning yet; revisit with the customization screen.
+
+## 5. Built (2026-12-26)
+
+The design above is now the app (`apps/web`), from `@minxel/ui` components:
+
+- **Renderer:** the workspace checkerboard covers the screen (fixed to it),
+  and the canvas look is drawn by the GPU in one pass: the radial sheet, the
+  hairline edge and the two shadows, with analytic shadows instead of blur
+  (`packages/render/src/canvas-style.ts`; `LIGHT_CANVAS`, `DARK_CANVAS`).
+- **Components** (`packages/ui`): icon button, panel (title bar, pin),
+  vertical slider, palette (butted swatches, selected in front), color
+  editor (was / now, revert, add as new), layers, brushes (previews drawn
+  by the real engine), menu (with choices, e.g. export scales), toggle;
+  `PanelGroup` for open / close / pin; the theme as `--mx-*` variables.
+- **Live recoloring without flooding history:** while a color slider moves,
+  the new color is only previewed in what the renderer draws
+  (`apps/web/src/preview-source.ts`); the document records it once, when
+  the drag ends: one undo step per drag.
+- **Hotbar:** eyedropper (picks the topmost visible paint), eraser (toggles
+  transparent and back), two brush shortcuts.
+- **Settings** (actions → settings): pixel grid, undo / redo buttons (off by
+  default; for devices without multi-touch), kept in this browser.
+
+**Second round (owner feedback, 2026-12-26):**
+
+- **Tip preview:** while the size or rotation slider moves, one dab of the
+  brush (real engine, current color) shows beside it, at the size it would
+  land on the canvas at the current zoom and view rotation; tiny tips are
+  enlarged to 32 CSS px, huge ones shrunk to 200.
+- **Layers and brushes swapped**, so brushes sit next to the color.
+- **Library:** tapping a drawing's thumbnail opens it.
+- **Typing a value:** the size and rotation labels are text fields; tap
+  one to type an exact number. Typed sizes may exceed the slider's top, up
+  to the engine's 1024.
+- **Size range:** the slider's top is half the drawing's longest side (at
+  least 32, at most 1024), on a logarithmic curve so small sizes keep
+  their precision.
+- **Full screen: tabled (owner).** Tried a button; iOS Firefox doesn't
+  support it, and hosts (plugins elsewhere) will own the page anyway.
+- **Removing a color the drawing uses** asks what replaces it: another
+  palette color or transparent. The answer is one palette-chain undo step
+  that also brings the pixels back (architecture.md, "History chains").
+  Unused colors are removed without asking. Afterwards the pen moves to the
+  replacement, or to the neighboring color, rather than to the eraser.
+
+- **Not yet:** the customization screen and profiles, themes beyond light,
+  hotbar editing, layer thumbnails, a phone layout, hotkeys beyond undo.
+  The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.
