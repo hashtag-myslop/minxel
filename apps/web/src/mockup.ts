@@ -159,16 +159,11 @@ function renderSwatches() {
       return b;
     }),
     Object.assign(document.createElement("button"), {
-      className: "swatch",
+      className: "swatch add",
       title: "add a color",
-      innerHTML: "",
-      style: "background: var(--paper); display: grid; place-items: center; color: var(--slate)",
     }),
   );
-  const add = swatches.lastElementChild as HTMLElement;
-  setIcon(add, "add");
-  (add.firstElementChild as SVGElement).style.cssText =
-    "width: 24px; height: 24px; fill: currentColor";
+  setIcon(swatches.lastElementChild as HTMLElement, "add");
 }
 
 // Color sliders: hue / saturation / value of the active swatch.
@@ -255,26 +250,31 @@ vslider("turn-slider", 0.5, (t) => {
 // ----- brushes and layers ----------------------------------------------------------
 
 const BRUSHES = ["pixel", "round", "square", "nib", "star", "stipple"];
+
+/** A rough stand-in stroke for a brush, drawn small (shown big, pixelated). */
+function strokePreview(name: string, w = 36, h = 20) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d");
+  if (g) {
+    g.fillStyle = "#3c2837";
+    for (let x = 3; x < w - 3; x++) {
+      const y = Math.round(h / 2 + (h / 4) * Math.sin((x / w) * 7));
+      const size = name === "pixel" ? 1 : name === "nib" ? 1 + (x % 7 < 3 ? 3 : 0) : 3;
+      if (name === "stipple" && x % 4) continue;
+      if (name === "star" && x % 6) continue;
+      g.fillRect(x, y - Math.floor(size / 2), name === "square" ? 3 : 1, size);
+    }
+  }
+  return c;
+}
+
 $("brush-tiles").replaceChildren(
   ...BRUSHES.map((name, i) => {
     const tile = document.createElement("button");
     tile.className = `brush-tile${i === 0 ? " active" : ""}`;
-    const c = document.createElement("canvas");
-    c.width = 36;
-    c.height = 20;
-    const g = c.getContext("2d");
-    if (g) {
-      // A rough stand-in stroke per brush, drawn small and shown big.
-      g.fillStyle = "#3c2837";
-      for (let x = 3; x < 33; x++) {
-        const y = 10 + Math.round(5 * Math.sin(x / 5));
-        const w = name === "pixel" ? 1 : name === "nib" ? 1 + (x % 7 < 3 ? 3 : 0) : 3;
-        if (name === "stipple" && x % 4) continue;
-        if (name === "star" && x % 6) continue;
-        g.fillRect(x, y - Math.floor(w / 2), name === "square" ? 3 : 1, w);
-      }
-    }
-    tile.append(c, name);
+    tile.append(strokePreview(name), name);
     tile.onclick = () => {
       for (const t of document.querySelectorAll(".brush-tile")) t.classList.remove("active");
       tile.classList.add("active");
@@ -298,6 +298,26 @@ $("layer-rows").replaceChildren(
     return row;
   }),
 );
+
+// ----- the hotbar ---------------------------------------------------------------
+// Tool shortcuts between the side bar's sliders: the eyedropper and eraser,
+// then brush shortcuts (shown only where the screen is tall enough).
+
+const hotbar = $("hotbar");
+for (const name of ["pixel", "round"]) {
+  const b = document.createElement("button");
+  b.className = `shortcut${name === "pixel" ? " active" : ""}`;
+  b.title = `${name} brush`;
+  b.dataset.tool = "";
+  b.append(strokePreview(name, 18, 12));
+  hotbar.append(b);
+}
+for (const tool of hotbar.querySelectorAll<HTMLElement>("[data-tool]")) {
+  tool.addEventListener("click", () => {
+    for (const t of hotbar.querySelectorAll("[data-tool]")) t.classList.remove("active");
+    tool.classList.add("active");
+  });
+}
 
 redrawArt();
 syncColorSliders();

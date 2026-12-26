@@ -421,6 +421,11 @@ freely (only the golden hashes need updating).
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
     corners, as in Aseprite. `docs/brush-engine.md` §10b.
+- **Fill tool (owner, 2026-12-26).** A bucket fill. An empty canvas shows
+  the workspace's checkerboard through (transparency); filling makes a
+  background.
+- **Real UI (owner, 2026-12-26).** Visual language and layout decisions live
+  in `docs/ui-design.md`.
 - **Document navigator window (owner).** A small overview of the whole
   document, with zoom in/out buttons that step through **whole-number zoom
   levels** (100%, 200%, 300%…, and 1/2, 1/3… when zoomed out) so pixels are
