@@ -352,8 +352,10 @@ history.bin           // every history chain, binary; deleted layers live inside
   memory at once.
 - **Cost:** the PNG, JSON and DEFLATE libraries grew the engine's
   WebAssembly from ~25 KB to ~220 KB gzipped.
-- **Not yet:** a `thumbnail.png` preview entry (for note embeds and file
-  browsers) is planned with the document library, which needs previews.
+- **Not yet:** a `thumbnail.png` preview entry inside the file (for note
+  embeds and file browsers). The harness's library doesn't need it: it keeps
+  its own previews, made by `Document::thumbnail_rgba`, which the entry could
+  reuse.
   Every autosave re-encodes the whole document and history on the main thread
   (reviewers measured ~60 ms for 33 MiB of history, ~600 ms for 300 MiB). For
   multi-hour sessions, measure first; the likely fix is incremental storage
@@ -373,8 +375,9 @@ See `docs/note-taker-design.md` for the main consumer of this contract.
 
 Each item is one or more feature branches, following the workflow in `CLAUDE.md`. Phase 3's
 remaining part (download/open `.minxel` files with optional flatten, indexed PNG export) was
-put after the brush engine on 2026-12-25, and done right after it; a document library (several
-drawings in browser storage) comes next.
+put after the brush engine on 2026-12-25, and done right after it, followed by a document
+library in the harness (several drawings in browser storage; see "Multi-document storage"
+below).
 
 **Stroke records deferred (owner, 2026-12-25).** Recording strokes for replay (brush engine
 PR 2) waits until minxel is usable for long sessions and the owner's changes to how brushes
@@ -405,8 +408,8 @@ freely (only the golden hashes need updating).
   IndexedDB about 1 s after changes stop, and immediately on
   `visibilitychange` → hidden (the moment iOS may discard the tab); restores
   the document, history, view and selected color on load. A session that
-  fails to open is set aside under an `unreadable-<date>` key, never
-  deleted. Storage is host code (`apps/web/src/session-store.ts`), per §5.
+  fails to open is kept, marked, never deleted. Storage is host code
+  (`apps/web/src/library-store.ts`), per §5.
 - **Pixel-art basics (owner, 2026-12-25).** For small canvases and the
   coming brush texture editor:
   - **Pixel grid** at high zoom (done): a renderer pass, fading in from 6×
@@ -477,11 +480,27 @@ freely (only the golden hashes need updating).
   for sharing pixel art (up to 64×, at most 64 Mpx). Later: expose those
   limits to hosts, so a real UI can offer only the scales that work for the
   canvas size (the harness offers fixed choices and reports the error).
-- **Multi-tab and multi-document storage (future; review, 2026-12-24).** The
-  harness keeps one session under one key. Two tabs overwrite each other
-  (last writer wins), and set-aside `unreadable-*` sessions accumulate. The
-  real host (the notes app) needs per-document keys, an ownership or locking
-  rule, and cleanup.
+- **Multi-document storage (done in the harness, 2026-12-25).** The harness
+  keeps a **library** of drawings in IndexedDB (`apps/web/src/library-store.ts`):
+  a small record per drawing (name, dates, size, thumbnail) for listing, the
+  drawing itself (`.minxel` bytes, view, pencil color) in a separate store,
+  and which one is open. The library screen lists them with thumbnails and
+  can create, import, open, rename, duplicate and delete; "new" and "import"
+  add drawings instead of replacing one. Version-1 storage (one session) is
+  migrated on first load. A drawing that fails to open stays listed with the
+  reason, never deleted automatically; at startup the next drawing that
+  opens is shown instead. Thumbnails come from the engine
+  (`Document::thumbnail_rgba`: any paint in a block shows, so thin lines
+  survive; cost grows with painted pixels, ~170 ms native per fully painted
+  8192² layer), made when the library is shown or the drawing left, not on
+  autosaves (`thumbnailAt` marks a stale one, so the next look redraws it).
+  Another tab blocking a storage upgrade, or upgrading it, shows a notice.
+  **Later:** autosave rewrites the whole `.minxel` bytes even when only the
+  view changed (now also on each library visit); store view and color
+  separately, or skip unchanged writes, if large histories make it slow.
+  **Still open:** two tabs on the _same_ drawing overwrite each other (last
+  writer wins). The real host needs an ownership or locking rule (e.g. Web
+  Locks, or a BroadcastChannel that tells other tabs to step back).
 - **UX passes (owner).** Both small-screen (phones, including small phones)
   and large-screen UX need dedicated design passes. The current page is a
   debug harness, not a UI.

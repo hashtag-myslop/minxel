@@ -244,6 +244,12 @@ describe("MinxelDocument", () => {
     expect([view.getUint32(16), view.getUint32(20)]).toEqual([32, 16]);
     expect(png[25]).toBe(3); // color type 3: indexed
     expect(() => doc.exportPng({ scale: 0 })).toThrow("can't export");
+    // A 16×8 canvas already fits a 128 px thumbnail: full size, same pixels.
+    const thumb = doc.thumbnail();
+    expect([thumb.width, thumb.height, thumb.rgba.length]).toEqual([16, 8, 16 * 8 * 4]);
+    expect(Array.from(thumb.rgba.slice((1 * 16 + 1) * 4, (1 * 16 + 1) * 4 + 4))).toEqual([
+      190, 50, 40, 255,
+    ]);
     flat.dispose();
     doc.dispose();
   });

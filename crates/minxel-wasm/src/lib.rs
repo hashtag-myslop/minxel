@@ -158,6 +158,21 @@ impl WasmDocument {
         self.inner.to_bytes_without_history().map_err(js)
     }
 
+    /// `[width, height]` of `thumbnailRgba(maxSide)`. See
+    /// `Document::thumbnail_size`.
+    #[wasm_bindgen(js_name = thumbnailSize)]
+    pub fn thumbnail_size(&self, max_side: f64) -> Result<Vec<u32>, JsError> {
+        let (w, h) = self.inner.thumbnail_size(int(max_side, "thumbnail size")?);
+        Ok(vec![w, h])
+    }
+
+    /// A small RGBA preview of the visible layers. See
+    /// `Document::thumbnail_rgba`.
+    #[wasm_bindgen(js_name = thumbnailRgba)]
+    pub fn thumbnail_rgba(&self, max_side: f64) -> Result<Vec<u8>, JsError> {
+        Ok(self.inner.thumbnail_rgba(int(max_side, "thumbnail size")?))
+    }
+
     /// The visible layers as an indexed PNG, each pixel enlarged to a
     /// `scale × scale` block. See `Document::export_png`.
     #[wasm_bindgen(js_name = exportPng)]

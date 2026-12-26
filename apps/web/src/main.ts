@@ -20,13 +20,20 @@ import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } fro
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import { PRESETS } from "./brushes";
 import {
-  clearSession,
-  loadSession,
+  currentId,
+  type DocData,
+  type DocMeta,
+  deleteDoc,
+  listDocs,
+  loadDoc,
+  newId,
+  onStorageNotice,
   requestPersistence,
-  type Session,
-  saveSession,
-  setAsideSession,
-} from "./session-store";
+  saveDoc,
+  saveMeta,
+  setCurrent,
+} from "./library-store";
+import { renderLibrary } from "./library-view";
 
 /** Autosave this long after the document stops changing. */
 const AUTOSAVE_DELAY_MS = 1000;
@@ -40,6 +47,8 @@ const TAP_MAX_MOVE = 15;
 const START_PALETTE = [
   0xffffff, 0xf5c86e, 0xe67d55, 0xbe3228, 0x64734b, 0x4b4678, 0x3c2837, 0x000000,
 ];
+/** The pencil's starting palette index: black, the last START_PALETTE entry. */
+const DEFAULT_COLOR = 8;
 const WIDTH = 512;
 const HEIGHT = 384;
 
@@ -55,7 +64,12 @@ const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 async function main() {
   const core = await loadCore();
   requestPersistence();
-  const { doc, restored, problem, autosaveOff } = await openSession(core);
+  // Before anything touches storage: an upgrade blocked by another tab waits
+  // (rather than failing), and this is how the user learns why.
+  onStorageNotice((text) => {
+    $("notice").textContent = text;
+  });
+  const { doc, meta, restored, problem, autosaveOff } = await openLibrary(core);
   const canvas = $<HTMLCanvasElement>("canvas");
   const renderer = new Renderer(canvas, doc);
   // A damaged record could hold NaN or missing view fields. Only use a view
@@ -128,12 +142,13 @@ async function main() {
   renderBrushControls();
 
   // The only harness-side document state: which color the pencil uses (0 = eraser).
-  let color = restored?.color ?? 8; // default: black, the last START_PALETTE entry
+  let color = restored?.color ?? DEFAULT_COLOR;
 
   // ----- panel actions ------------------------------------------------------
 
   /** Run an action, report engine errors, then refresh the panels. */
   function act(action: () => void) {
+    if (switching) return; // leaving this drawing: changes now would be lost
     try {
       action();
       $("error").textContent = "";
@@ -147,39 +162,176 @@ async function main() {
 
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
-  $("new-doc").onclick = async () => {
-    // With autosave off, the stored autosave couldn't be read at startup and
-    // was left alone; starting over deletes it, so say so.
-    const discards = autosaveOff
-      ? "The current one will be discarded, and the unreadable autosave deleted."
-      : "The current one will be discarded.";
-    if (!confirm(`Start a new document? ${discards}`)) return;
-    discarding = true; // no autosave may resurrect it on the way out
+  // ----- the library -----------------------------------------------------------
+  // Every drawing lives in the library (library-store.ts). Moving to another
+  // drawing (new, import, open from the list, deleting the open one) saves
+  // this one first, makes the other current, and reloads the page: the same
+  // path as restoring after a reload, so there's one way in.
+
+  $("doc-name").textContent = meta.name;
+  /** True while leaving this drawing for another (see `switchTo`). */
+  let switching = false;
+
+  /**
+   * Leave this drawing for another: save it now (its latest strokes),
+   * run `pick`, which stores the next drawing if needed and returns its id,
+   * make that the current drawing, and reload.
+   */
+  async function switchTo(pick: () => Promise<string>) {
+    if (switching) return; // a second tap: already on the way
+    if (doc.isEditing) {
+      $("notice").textContent = "finish the stroke first, then try again";
+      return;
+    }
+    if (
+      autosaveOff &&
+      !confirm("This drawing isn't saved (the library couldn't be read). Leave it?")
+    ) {
+      return;
+    }
+    switching = true; // from here, input (strokes, keys, panel actions) and repeat taps are ignored
     try {
-      await clearSession();
+      await saveNow({ thumbnail: true });
+      discarding = true; // no autosave may write this drawing on the way out
+      const id = await pick();
+      await setCurrent(id);
       location.reload();
     } catch (error) {
-      // Still on the old document: back to however autosave was before
-      // (which stays off if the saved session couldn't be read).
-      discarding = autosaveOff;
-      $("notice").textContent = `couldn't start a new document: ${message(error)}`;
+      switching = false;
+      discarding = autosaveOff; // still here: autosave as before
+      $("notice").textContent = `couldn't switch drawings: ${message(error)}`;
     }
-  };
-  // ----- files ----------------------------------------------------------------
-  // Saving and exporting hand the browser a file to download. Opening reads a
-  // file, checks it opens, and makes it the autosaved session, then reloads:
-  // the same path as restoring after a reload, so there's one way in.
+  }
 
-  /** A local date and time for file names, like 2026-12-25-1430. */
-  const stamp = () => {
-    const d = new Date();
-    const two = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+  /** Store a new drawing in the library, from an open document, and return its id. */
+  async function addToLibrary(
+    added: MinxelDocument,
+    name: string,
+    bytes: Uint8Array,
+    pencil: number,
+  ) {
+    const now = Date.now();
+    const entry: DocMeta = {
+      id: newId(),
+      name,
+      createdAt: now,
+      savedAt: now,
+      size: bytes.length,
+      thumbnail: added.thumbnail(),
+      thumbnailAt: now,
+    };
+    await saveDoc(entry, { bytes, color: pencil }); // no view: fitted when opened
+    return entry.id;
+  }
+
+  /** Add a new blank drawing to the library and return its id. */
+  async function addBlank() {
+    const blank = newDocument(core);
+    try {
+      const name = nextDrawingName(await listDocs());
+      return await addToLibrary(blank, name, blank.save(), DEFAULT_COLOR);
+    } finally {
+      blank.dispose();
+    }
+  }
+  const newDrawing = () => switchTo(addBlank);
+  $("new-doc").onclick = newDrawing;
+  $("library-new").onclick = newDrawing;
+
+  // The library screen. Its buttons act on the stored drawings; for the open
+  // one, the in-memory `meta` is the one kept up to date (autosave writes it).
+  const library = $("library");
+  async function showLibrary() {
+    try {
+      // So the open drawing's card is current. If saving fails (say, storage
+      // is full), still open the library: it's where drawings get deleted.
+      // The failure is already reported.
+      await saveNow({ thumbnail: true }).catch(() => {});
+      renderLibrary($("library-cards"), await listDocs(), meta.id, libraryActions);
+      library.classList.remove("hidden");
+    } catch (error) {
+      $("notice").textContent = `couldn't open the library: ${message(error)}`;
+    }
+  }
+  const libraryActions = {
+    open: (entry: DocMeta) => {
+      if (entry.id === meta.id) library.classList.add("hidden");
+      else void switchTo(async () => entry.id);
+    },
+    rename: async (entry: DocMeta) => {
+      const name = prompt("Rename drawing", entry.name)?.trim();
+      if (!name) return;
+      try {
+        if (entry.id === meta.id) {
+          meta.name = name;
+          $("doc-name").textContent = name;
+          await saveMeta(meta);
+        } else {
+          await saveMeta({ ...entry, name });
+        }
+        await showLibrary();
+      } catch (error) {
+        $("notice").textContent = `couldn't rename: ${message(error)}`;
+      }
+    },
+    duplicate: async (entry: DocMeta) => {
+      try {
+        // The open drawing: save its very latest first (a failed save still
+        // leaves its last stored version to copy).
+        if (entry.id === meta.id) await saveNow({ thumbnail: true }).catch(() => {});
+        const stored = await loadDoc(entry.id);
+        if (!stored) throw new Error("it's no longer in the library");
+        const now = Date.now();
+        const copy: DocMeta = {
+          ...stored.meta,
+          id: newId(),
+          name: `${entry.name} copy`,
+          createdAt: now,
+          savedAt: now,
+        };
+        await saveDoc(copy, stored.data);
+        await showLibrary();
+      } catch (error) {
+        $("notice").textContent = `couldn't duplicate: ${message(error)}`;
+      }
+    },
+    remove: async (entry: DocMeta) => {
+      if (!confirm(`Delete "${entry.name}"? This can't be undone.`)) return;
+      try {
+        if (entry.id !== meta.id) {
+          await deleteDoc(entry.id);
+          await showLibrary();
+          return;
+        }
+        // Deleting the open drawing: move to the most recent other one that
+        // opens, or a new blank one if there's none. (Not through
+        // `switchTo`, which would save the drawing being deleted.)
+        discarding = true;
+        await deleteDoc(entry.id);
+        const next = (await listDocs()).find((d) => !d.problem);
+        await setCurrent(next ? next.id : await addBlank());
+        location.reload();
+      } catch (error) {
+        discarding = autosaveOff;
+        $("notice").textContent = `couldn't delete: ${message(error)}`;
+      }
+    },
   };
+  $("open-library").onclick = showLibrary;
+  $("library-close").onclick = () => library.classList.add("hidden");
+
+  // ----- files ----------------------------------------------------------------
+  // Saving and exporting hand the browser a file to download, named after
+  // the drawing. Importing reads a file, checks it opens, and adds it to the
+  // library as a new drawing.
+
+  /** The drawing's name made safe as a file name. */
+  const fileName = () => meta.name.replace(/[\\/:*?"<>|]+/g, "-").trim() || "minxel";
 
   // The most recent download's data. Kept until the next download rather
   // than freed on a timer: iOS asks "Download?" first and reads the data
-  // only once answered, however long that takes. At most one file is held.
+  // only once answered, however long that takes (unless another download
+  // starts first). At most one file is held.
   let lastDownload: string | undefined;
 
   /** Offer bytes to the user as a downloaded file. */
@@ -196,20 +348,21 @@ async function main() {
     act(() => {
       const history = $<HTMLInputElement>("save-history").checked;
       // application/octet-stream: browsers keep the .minxel name as given.
-      download(doc.save({ history }), `minxel-${stamp()}.minxel`, "application/octet-stream");
+      download(doc.save({ history }), `${fileName()}.minxel`, "application/octet-stream");
     });
 
   $("export-png").onclick = () =>
     act(() => {
       const scale = Number($<HTMLSelectElement>("export-scale").value);
       const suffix = scale === 1 ? "" : `@${scale}x`;
-      download(doc.exportPng({ scale }), `minxel-${stamp()}${suffix}.png`, "image/png");
+      download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
     });
 
   const fileInput = $<HTMLInputElement>("file-input");
   // No `accept` filter: iOS greys out files whose type it doesn't know, and
   // it doesn't know .minxel. The engine checks the contents instead.
   $("open-file").onclick = () => fileInput.click();
+  $("library-import").onclick = () => fileInput.click();
   fileInput.onchange = async () => {
     const file = fileInput.files?.[0];
     fileInput.value = ""; // so choosing the same file again still fires
@@ -220,29 +373,18 @@ async function main() {
       bytes = new Uint8Array(await file.arrayBuffer());
       opened = core.openDocument(bytes); // refuses anything that isn't a sound .minxel
     } catch (error) {
-      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+      $("notice").textContent = `couldn't import ${file.name}: ${message(error)}`;
       return;
     }
-    // Keep the pencil's palette index if the opened file lists it (the color
-    // there may differ), and keep the eraser (0, never listed) as is.
+    // Keep the pencil's palette index if the imported file lists it (the
+    // color there may differ), and keep the eraser (0, never listed) as is.
     const listed = opened.palette().map((c) => c.index);
-    const keptColor = color === 0 || listed.includes(color) ? color : (listed[0] ?? 0);
-    opened.dispose();
-    // With autosave off, the stored autosave couldn't be read at startup and
-    // was left alone in case it's recoverable. Opening a file overwrites it,
-    // so say so.
-    const replaces = autosaveOff
-      ? "It replaces the current drawing and the unreadable autosave."
-      : "It replaces the current drawing.";
-    if (!confirm(`Open ${file.name}? ${replaces}`)) return;
-    discarding = true; // no autosave may overwrite it on the way out
+    const pencil = color === 0 || listed.includes(color) ? color : (listed[0] ?? 0);
+    const name = file.name.replace(/\.minxel$/i, "") || "Imported";
     try {
-      // No view: the opened document is fitted to the screen.
-      await saveSession({ bytes, color: keptColor, savedAt: Date.now() });
-      location.reload();
-    } catch (error) {
-      discarding = autosaveOff;
-      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+      await switchTo(() => addToLibrary(opened, name, bytes, pencil));
+    } finally {
+      opened.dispose();
     }
   };
 
@@ -272,6 +414,9 @@ async function main() {
 
   let spaceHeld = false; // space + drag pans with the mouse
   document.addEventListener("keydown", (e) => {
+    // Not while the library covers the drawing (or it's being left): an
+    // undo there would change a drawing the user can't see.
+    if (switching || !library.classList.contains("hidden")) return;
     const key = e.key.toLowerCase();
     if (e.metaKey || e.ctrlKey) {
       if (key === "z") {
@@ -363,6 +508,7 @@ async function main() {
   };
 
   function startStroke(e: PointerEvent, fromTouch: boolean) {
+    if (switching) return; // leaving this drawing: nothing more gets saved
     act(() => {
       doc.beginStroke(currentBrush(), color);
       stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
@@ -551,7 +697,7 @@ async function main() {
     if (doc.revision !== seenRevision) {
       seenRevision = doc.revision;
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(saveNow, AUTOSAVE_DELAY_MS);
+      saveTimer = setTimeout(autosave, AUTOSAVE_DELAY_MS);
     }
     const v = renderer.viewport;
     if (v.version !== shownViewVersion) {
@@ -634,9 +780,8 @@ async function main() {
 
   let seenRevision = doc.revision;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  // Never write while discarding the document, or if the saved session
-  // couldn't even be read (it might still be there; overwriting it with this
-  // blank document could destroy it).
+  // Never write while leaving this drawing, or if the library couldn't even
+  // be read (writing blind could clobber what's there).
   let discarding = autosaveOff;
   // The last saved bytes and the revision they captured. Hiding the page
   // saves the view and color even when the document hasn't changed, and can
@@ -645,33 +790,66 @@ async function main() {
   // of the page: fine for the harness, worth revisiting for long sessions.)
   let lastSaved: { revision: number; bytes: Uint8Array } | undefined;
 
-  function saveNow() {
+  // The revision the document had when loaded: what the stored copy is.
+  const loadedRevision = doc.revision;
+  // The revision the stored thumbnail shows, if it's current (see
+  // DocMeta.thumbnailAt): then nothing needs redrawing until an edit.
+  let thumbnailRevision =
+    meta.thumbnail && meta.thumbnailAt === meta.savedAt ? doc.revision : undefined;
+
+  /**
+   * Save the open drawing to the library now. Problems are reported in
+   * #notice *and* thrown, so callers that must not go on after a failed
+   * save (`switchTo`) can stop; `autosave` below wraps it for event
+   * handlers, which ignore the throw.
+   *
+   * `thumbnail`: also refresh the library thumbnail if it's out of date.
+   * Only when the library is about to be looked at (showing it, moving to
+   * another drawing): a thumbnail of a big, fully painted canvas can take
+   * well over 100 ms, too slow for the timed autosave while drawing or the
+   * save when the page is hidden (which must finish before iOS may freeze
+   * the page). A drawing saved without one is marked stale (see
+   * DocMeta.thumbnailAt), so the next look redraws it.
+   */
+  async function saveNow(options: { thumbnail?: boolean } = {}): Promise<void> {
     clearTimeout(saveTimer);
     if (discarding || doc.isEditing) return; // a stroke's end triggers a save anyway
     let bytes: Uint8Array;
+    // Changed since the stored copy: the last save this visit, or what was
+    // loaded.
+    const changed = doc.revision !== (lastSaved?.revision ?? loadedRevision);
     try {
-      bytes = lastSaved?.revision === doc.revision ? lastSaved.bytes : doc.save();
+      bytes = lastSaved && !changed ? lastSaved.bytes : doc.save();
       lastSaved = { revision: doc.revision, bytes };
     } catch (error) {
       $("notice").textContent = `autosave failed: ${message(error)}`;
-      return;
+      throw error;
     }
-    const session: Session = {
-      bytes,
-      view: renderer.viewport.state,
-      color,
-      savedAt: Date.now(),
-    };
-    saveSession(session).then(
-      () => {
-        const kb = Math.round(bytes.length / 1024);
-        $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
-      },
-      (error: unknown) => {
-        $("notice").textContent = `autosave failed: ${message(error)}`;
-      },
-    );
+    // The library's "last saved" means the drawing changed, not just the view.
+    if (changed) {
+      meta.savedAt = Date.now();
+      meta.size = bytes.length;
+    }
+    if (options.thumbnail && thumbnailRevision !== doc.revision) {
+      meta.thumbnail = doc.thumbnail();
+      meta.thumbnailAt = meta.savedAt;
+      thumbnailRevision = doc.revision;
+    }
+    delete meta.problem; // it opened, so it isn't a problem any more
+    const data: DocData = { bytes, view: renderer.viewport.state, color };
+    try {
+      await saveDoc(meta, data);
+      const kb = Math.round(bytes.length / 1024);
+      $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
+    } catch (error) {
+      $("notice").textContent = `autosave failed: ${message(error)}`;
+      throw error;
+    }
   }
+  /** `saveNow` for event handlers, which can't wait: problems are already reported. */
+  const autosave = () => {
+    saveNow().catch(() => {});
+  };
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "hidden") return;
@@ -680,60 +858,117 @@ async function main() {
       stroke = null;
       act(() => doc.endStroke());
     }
-    saveNow();
+    autosave();
   });
   // Backup for browsers that unload without a visibility change.
-  window.addEventListener("pagehide", saveNow);
+  window.addEventListener("pagehide", autosave);
 
   picker.value = hex(doc.palette().find((c) => c.index === color)?.color ?? 0);
   renderPanels();
   tick();
 }
 
+/** A new blank document, as the harness starts them. */
+function newDocument(core: MinxelCore): MinxelDocument {
+  return core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+}
+
 /**
- * Open the autosaved document, or create a new one if there's none. A saved
- * session that can't be opened is set aside (never deleted) and reported.
+ * Open the library's current drawing. With none (first visit), or if it
+ * can't be opened, start a new drawing and add it to the library. A
+ * drawing that can't be opened stays in the library, marked with why.
  */
-async function openSession(core: MinxelCore): Promise<{
+async function openLibrary(core: MinxelCore): Promise<{
   doc: MinxelDocument;
-  restored?: Session;
+  /** The open drawing's library entry (kept up to date by autosave). */
+  meta: DocMeta;
+  restored?: DocData;
   problem?: string;
-  /** True if autosave must stay off: the saved session couldn't be read. */
+  /** True if autosave must stay off: the library couldn't be read. */
   autosaveOff: boolean;
 }> {
-  const fresh = () => core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
-  let saved: Session | undefined;
+  const now = Date.now();
+  const entryFor = (name: string): DocMeta => ({
+    id: newId(),
+    name,
+    createdAt: now,
+    savedAt: now,
+    size: 0,
+  });
+  const problems: string[] = [];
+  let docs: DocMeta[];
   try {
-    saved = await loadSession();
+    const current = await currentId();
+    docs = await listDocs();
+    // The current drawing first, then the others that last opened fine,
+    // most recent first: the first one that opens is the one shown.
+    const candidates = [
+      ...(current ? [current] : []),
+      ...docs.filter((d) => !d.problem && d.id !== current).map((d) => d.id),
+    ];
+    for (const id of candidates) {
+      const stored = await loadDoc(id);
+      if (!stored) continue;
+      let doc: MinxelDocument;
+      try {
+        doc = core.openDocument(stored.data.bytes);
+      } catch (error) {
+        // Keep it, marked with why, and try the next one.
+        stored.meta.problem = message(error);
+        problems.push(
+          `couldn't open "${stored.meta.name}" (${message(error)}); it's kept in the library`,
+        );
+        await saveMeta(stored.meta).catch(() => {});
+        continue;
+      }
+      // Remember it as the open one. Not essential: if this fails, the
+      // next visit finds it again the same way.
+      if (id !== current) await setCurrent(id).catch(() => {});
+      return {
+        doc,
+        meta: stored.meta,
+        restored: stored.data,
+        ...(problems.length ? { problem: problems.join("; ") } : {}),
+        autosaveOff: false,
+      };
+    }
   } catch (error) {
-    // The storage itself failed. A saved session may well still be there, so
-    // start blank but don't autosave over it.
+    // The storage itself failed. The drawings may well still be there, so
+    // start blank but don't write anything.
     return {
-      doc: fresh(),
-      problem: `couldn't read the autosave (${message(error)}); autosave is off for this visit`,
+      doc: newDocument(core),
+      meta: entryFor("Drawing (not saved)"),
+      problem: `couldn't read the library (${message(error)}); autosave is off for this visit`,
       autosaveOff: true,
     };
   }
-  if (!saved) return { doc: fresh(), autosaveOff: false };
+  // Nothing to open (first visit, or none would open): a new drawing.
+  const doc = newDocument(core);
+  const meta = entryFor(nextDrawingName(docs));
   try {
-    return { doc: core.openDocument(saved.bytes), restored: saved, autosaveOff: false };
+    const bytes = doc.save();
+    meta.size = bytes.length;
+    meta.thumbnail = doc.thumbnail();
+    meta.thumbnailAt = meta.savedAt;
+    await saveDoc(meta, { bytes, color: DEFAULT_COLOR });
+    await setCurrent(meta.id);
   } catch (error) {
-    // The engine refused the file. Keep it under another key, then start fresh.
-    try {
-      const key = await setAsideSession(saved);
-      return {
-        doc: fresh(),
-        problem: `couldn't restore autosave (${message(error)}); kept it as "${key}"`,
-        autosaveOff: false,
-      };
-    } catch (setAsideError) {
-      return {
-        doc: fresh(),
-        problem: `couldn't restore or set aside the autosave (${message(setAsideError)}); autosave is off`,
-        autosaveOff: true,
-      };
-    }
+    problems.push(`couldn't store the new drawing (${message(error)})`);
   }
+  return {
+    doc,
+    meta,
+    ...(problems.length ? { problem: problems.join("; ") } : {}),
+    autosaveOff: false,
+  };
+}
+
+/** "Drawing N", one past the highest N already used (names don't repeat after deletes). */
+function nextDrawingName(docs: readonly DocMeta[]): string {
+  const used = docs
+    .map((d) => Number(/^Drawing (\d+)$/.exec(d.name)?.[1]))
+    .filter(Number.isInteger);
+  return `Drawing ${Math.max(0, ...used) + 1}`;
 }
 
 function message(error: unknown): string {
