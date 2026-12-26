@@ -27,6 +27,7 @@
     body {
       --check-a: #ffffff; --check-b: #dcdcdc;
       --center: 255, 255, 255;
+      --edge: 252, 252, 252;   /* the hairline: the light end of the theme */
       --ui: 245, 245, 245;
       --accent: 70, 70, 86;
       --shade: 0, 0, 0;
@@ -36,6 +37,7 @@
     body.dark {
       --check-a: #2b2b31; --check-b: #212126;
       --center: 10, 10, 14;
+      --edge: 6, 6, 8;         /* the hairline: the dark end of the theme */
       --ui: 46, 46, 54;
       --accent: 196, 217, 255;
       --shade: 0, 0, 0;
@@ -81,7 +83,7 @@
 </head>
 <body>
   <header>
-    <h1>canvas lab, round 2: radial</h1>
+    <h1>canvas lab, round 3: wide + lifted + hairline</h1>
     <button id="theme">dark workspace</button>
   </header>
   <div class="grid" id="grid"></div>

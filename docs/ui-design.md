@@ -87,6 +87,15 @@ Second round (2026-12-26):
   marking the edges where it fades out, and possibly a **1 px outline**,
   with the radial, in the workspace's primary UI color. Round 2 of the lab
   iterates on these, some with a base translucency under the radial.
+  **After round 2:** the combination of a **wide falloff** (the radial
+  reaching the corners, over a little base translucency), **lifted**
+  shadows (a wide soft ambient plus a tight key) and a **hairline edge**:
+  solid but as small as possible, half a CSS px (one pixel on retina), in
+  the theme's **extreme**: near-white on light themes, **near-black** on
+  dark ones (not the UI color). Round 3 tunes lift, base and brightness,
+  and the main mockup's canvas uses the base combination. (On dark themes
+  a black shadow barely shows against a dark workspace; if the lift reads
+  too weak there, a faint light halo may stand in for it.)
 - **Borders, in general:** avoid them. Separation comes from shadows,
   translucency and spacing; the one candidate is the canvas's 1 px outline.
 

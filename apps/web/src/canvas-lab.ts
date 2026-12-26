@@ -20,8 +20,6 @@ interface Treatment {
 
 // Building blocks, in the theme's colors (see canvas-lab.html).
 const center = (alpha: number) => `rgba(var(--center), ${alpha})`;
-const ui = (alpha: number) => `rgba(var(--ui), ${alpha})`;
-const accent = (alpha: number) => `rgba(var(--accent), ${alpha})`;
 const shade = (alpha: number) => `rgba(var(--shade), ${alpha})`;
 
 /**
@@ -31,73 +29,62 @@ const shade = (alpha: number) => `rgba(var(--shade), ${alpha})`;
  */
 const radial = (peak: number, edge: number, base = 0, shape = "ellipse at center") =>
   `background: radial-gradient(${shape}, ${center(peak)}, ${center(edge)})${base ? `, ${center(base)}` : ""}`;
-/** A 1 px outline outside the canvas, in the primary UI color. */
-const outline = (alpha = 1) => `0 0 0 1px ${ui(alpha)}`;
-/** The drop shadow that marks the edges where the radial fades out. */
-const drop = `0 2px 6px ${shade(0.32)}`;
 const shadows = (...parts: string[]) => `box-shadow: ${parts.join(", ")}`;
+
+/** The hairline edge: half a CSS px (one pixel on retina), the theme's extreme. */
+const hairline = (width = 0.5) => `0 0 0 ${width}px rgba(var(--edge), 1)`;
+/** The lifted shadows: a wide soft ambient and a tight key below. */
+const lift = (ambient = 22, ambientAlpha = 0.18, key = 3, keyAlpha = 0.28) => [
+  `0 0 ${ambient}px ${shade(ambientAlpha)}`,
+  `0 ${key}px ${key + 2}px ${shade(keyAlpha)}`,
+];
+const WIDE = "ellipse farthest-corner at center";
 
 const TREATMENTS: Treatment[] = [
   {
-    name: "radial (round 1, F)",
-    note: "the starting point: bright middle, thin edges, shadow",
-    canvas: `${radial(0.55, 0.12)}; ${shadows(drop)}`,
+    name: "wide + lifted + hairline",
+    note: "round 2's E falloff, H's shadows, I's edge",
+    canvas: `${radial(0.6, 0.05, 0.12, WIDE)}; ${shadows(hairline(), ...lift())}`,
   },
   {
-    name: "radial + outline",
-    note: "F with a 1 px outline in the UI color",
-    canvas: `${radial(0.55, 0.12)}; ${shadows(outline(), drop)}`,
+    name: "more lift",
+    note: "a wider, softer ambient shadow",
+    canvas: `${radial(0.6, 0.05, 0.12, WIDE)}; ${shadows(hairline(), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "radial + base 20%",
-    note: "a 20% sheet everywhere, the radial on top, outline",
-    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(outline(), drop)}`,
+    name: "most lift",
+    note: "the canvas floats further off the workspace",
+    canvas: `${radial(0.6, 0.05, 0.12, WIDE)}; ${shadows(hairline(), ...lift(52, 0.22, 6, 0.24))}`,
   },
   {
-    name: "radial + base 35%",
-    note: "more translucency throughout: the checker quieter",
-    canvas: `${radial(0.45, 0, 0.35)}; ${shadows(outline(), drop)}`,
+    name: "less base",
+    note: "base 5%: the checker clearer toward the edges",
+    canvas: `${radial(0.6, 0.02, 0.05, WIDE)}; ${shadows(hairline(), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "wide falloff",
-    note: "the radial reaches the corners: gentle, even",
-    canvas: `${radial(0.6, 0.05, 0.12, "ellipse farthest-corner at center")}; ${shadows(outline(), drop)}`,
+    name: "more base",
+    note: "base 25%: calmer overall",
+    canvas: `${radial(0.55, 0.05, 0.25, WIDE)}; ${shadows(hairline(), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "tight falloff",
-    note: "the radial ends well inside the edges: a lit middle",
-    canvas: `${radial(0.6, 0, 0.15, "ellipse closest-side at center")}; ${shadows(outline(), drop)}`,
+    name: "brighter middle",
+    note: "peak 80%: a stronger lit center",
+    canvas: `${radial(0.8, 0.05, 0.12, WIDE)}; ${shadows(hairline(), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "radial + UI glow",
-    note: "outline and a soft halo in the UI color",
-    canvas: `${radial(0.5, 0.1, 0.12)}; ${shadows(outline(), `0 0 10px 2px ${ui(0.8)}`, drop)}`,
+    name: "softer middle",
+    note: "peak 40%: gentler, closer to even",
+    canvas: `${radial(0.4, 0.05, 0.12, WIDE)}; ${shadows(hairline(), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "radial + lifted",
-    note: "base 20%, outline, wide ambient + tight key shadows",
-    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(outline(), `0 0 22px ${shade(0.18)}`, `0 3px 5px ${shade(0.28)}`)}`,
+    name: "1 px edge",
+    note: "the same with a full CSS pixel (two on retina), to compare",
+    canvas: `${radial(0.6, 0.05, 0.12, WIDE)}; ${shadows(hairline(1), ...lift(36, 0.2, 4, 0.26))}`,
   },
   {
-    name: "hairline",
-    note: "base 20% radial with a half-pixel outline (1 device px on retina)",
-    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(`0 0 0 0.5px ${ui(1)}`, drop)}`,
-  },
-  {
-    name: "accent outline",
-    note: "outline in the accent (slate / sky) instead of the UI color",
-    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(`0 0 0 1px ${accent(0.7)}`, drop)}`,
-  },
-  {
-    name: "radial + softened workspace",
-    note: "base 15% radial; the workspace dimmed around it",
-    canvas: `${radial(0.5, 0, 0.15)}; ${shadows(outline(), drop)}`,
-    soften: `background: ${ui(0.45)}`,
-  },
-  {
-    name: "strong falloff",
-    note: "high contrast: very bright middle, nearly clear edges",
-    canvas: `${radial(0.8, 0.02, 0.05)}; ${shadows(outline(), drop)}`,
+    name: "no edge",
+    note: "the same without the hairline, to see what it adds",
+    canvas: `${radial(0.6, 0.05, 0.12, WIDE)}; ${shadows(...lift(36, 0.2, 4, 0.26))}`,
   },
 ];
 

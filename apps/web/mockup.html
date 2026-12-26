@@ -71,10 +71,14 @@
       transform: translate(-50%, -50%) rotate(-4deg);
       width: min(68vw, 68vh * 4 / 3); aspect-ratio: 4 / 3;
       image-rendering: pixelated;
-      /* The drawing's edge is the canvas's edge: no border or padding.
-         (Treatments are being tried in /canvas-lab.html.) */
-      background: rgba(255, 255, 255, 0.28);
-      box-shadow: 0 2px 1.6mm rgba(0, 0, 0, 0.28);
+      /* The drawing's edge is the canvas's edge: no padding. The chosen
+         direction from /canvas-lab.html: a wide radial sheet over a little
+         base translucency, a hairline edge (half a CSS px: one pixel on
+         retina) and lifted shadows. */
+      background:
+        radial-gradient(ellipse farthest-corner at center, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.05)),
+        rgba(255, 255, 255, 0.12);
+      box-shadow: 0 0 0 0.5px #fcfcfc, 0 0 36px rgba(0, 0, 0, 0.2), 0 4px 6px rgba(0, 0, 0, 0.26);
     }
 
     /* ----- shared pieces --------------------------------------------------- */
