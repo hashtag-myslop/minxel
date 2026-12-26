@@ -401,6 +401,19 @@ export class MinxelDocument {
     return this.#wasm.exportPng(options.scale ?? 1) as Uint8Array<ArrayBuffer>;
   }
 
+  /**
+   * A small preview of the visible layers, for document lists: the canvas
+   * shrunk by a whole-number step to fit within `maxSide` (default 128)
+   * pixels, each preview pixel one document pixel (crisp, not averaged).
+   * Cheap at any canvas size. Draw it with
+   * `new ImageData(new Uint8ClampedArray(t.rgba.buffer), t.width)`.
+   */
+  thumbnail(maxSide = 128): { width: number; height: number; rgba: Uint8Array<ArrayBuffer> } {
+    const [width = 0, height = 0] = this.#wasm.thumbnailSize(maxSide);
+    const rgba = this.#wasm.thumbnailRgba(maxSide) as Uint8Array<ArrayBuffer>;
+    return { width, height, rgba };
+  }
+
   /** Free the document's WebAssembly memory. The object is unusable afterwards. */
   dispose(): void {
     this.#wasm.free();

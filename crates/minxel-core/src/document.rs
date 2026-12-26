@@ -748,6 +748,48 @@ impl Document {
         out
     }
 
+    /// Width and height of `thumbnail_rgba(max_side)`: the canvas shrunk by
+    /// a whole-number step until it fits within `max_side` (a canvas already
+    /// that small keeps its size). `max_side` 0 is treated as 1.
+    pub fn thumbnail_size(&self, max_side: u32) -> (u32, u32) {
+        let step = self.thumbnail_step(max_side);
+        (self.width.div_ceil(step), self.height.div_ceil(step))
+    }
+
+    fn thumbnail_step(&self, max_side: u32) -> u32 {
+        self.width.max(self.height).div_ceil(max_side.max(1))
+    }
+
+    /// A small preview of the visible layers as RGBA (4 bytes per pixel,
+    /// rows top to bottom), sized by `thumbnail_size`, for document lists.
+    ///
+    /// Each thumbnail pixel shows one document pixel, every `step`-th one
+    /// (nearest neighbor, not averaged): pixel art stays crisp, and it costs
+    /// only the thumbnail's pixels times the layers, whatever the canvas
+    /// size, so hosts can refresh it on every save.
+    pub fn thumbnail_rgba(&self, max_side: u32) -> Vec<u8> {
+        let step = self.thumbnail_step(max_side);
+        let (w, h) = self.thumbnail_size(max_side);
+        let lut = self.palette_rgba();
+        // Topmost layer first: the first paint found at a point wins.
+        let visible: Vec<_> = self.layers.iter().rev().filter(|l| l.visible()).collect();
+        let mut out = vec![0u8; w as usize * h as usize * 4];
+        for ty in 0..h {
+            for tx in 0..w {
+                let (x, y) = (tx * step, ty * step);
+                let top = visible
+                    .iter()
+                    .map(|l| l.raster().get(x, y))
+                    .find(|&index| index != TRANSPARENT);
+                if let Some(index) = top {
+                    let (o, l) = ((ty * w + tx) as usize * 4, index as usize * 4);
+                    out[o..o + 4].copy_from_slice(&lut[l..l + 4]);
+                }
+            }
+        }
+        out
+    }
+
     /// The one rule for flattening layers: visit every painted pixel of
     /// every visible layer, bottom layer first, as `(offset, index)` where
     /// `offset` is `y * width + x`. A later visit to the same offset is a
@@ -1270,6 +1312,27 @@ mod tests {
         d.add_samples(&[pen(-500.0, -500.0)]).unwrap();
         assert!(!d.end_stroke().unwrap());
         assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn thumbnails_sample_the_visible_picture() {
+        let mut d = Document::new(300, 120, &[RED]).unwrap();
+        dot(&mut d, 0, 0, 1);
+        dot(&mut d, 150, 60, 1);
+        // 300 wide into 128: every 3rd pixel, giving 100 × 40.
+        assert_eq!(d.thumbnail_size(128), (100, 40));
+        let t = d.thumbnail_rgba(128);
+        assert_eq!(t.len(), 100 * 40 * 4);
+        assert_eq!(&t[0..4], &[190, 50, 40, 255]); // (0, 0)
+        let o = (20 * 100 + 50) * 4; // document (150, 60)
+        assert_eq!(&t[o..o + 4], &[190, 50, 40, 255]);
+        assert_eq!(t[7], 0); // (3, 0): unpainted, transparent
+        // A canvas already small enough keeps its size; a hidden layer shows nothing.
+        let small = Document::new(16, 8, &[RED]).unwrap();
+        assert_eq!(small.thumbnail_size(128), (16, 8));
+        let layer = d.active_layer();
+        d.set_layer_visible(layer, false).unwrap();
+        assert!(d.thumbnail_rgba(128).iter().all(|&b| b == 0));
     }
 
     #[test]

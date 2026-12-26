@@ -11,8 +11,8 @@ developed independently of them.
 > chains), the WebGL2 renderer (zoom, pan, rotate, pixel grid), the `.minxel`
 > file format with autosave, save/open and indexed PNG export, and the brush
 > engine (pressure, any tip shape, pixel-perfect strokes) are in place,
-> exercised by a debug page. A document library and a real drawing UI are
-> next. See [docs/architecture.md](docs/architecture.md) for design
+> exercised by a debug page with a library of drawings. A real drawing UI
+> is next. See [docs/architecture.md](docs/architecture.md) for design
 > decisions and the roadmap, and [docs/file-format.md](docs/file-format.md)
 > for the file format.
 

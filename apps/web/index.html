@@ -94,13 +94,52 @@
       display: flex; flex-direction: column; gap: 4px; align-items: stretch;
     }
     #rotation-control input { width: min(320px, 60vw); touch-action: none; }
+
+    /* The library: a full-window overlay listing every drawing. */
+    #library {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 20, 26, 0.97);
+      overflow-y: auto;
+      padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+        max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    }
+    #library { z-index: 10; } /* above the floating panels, which come later in the page */
+    #library.hidden { display: none; }
+    #library .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+    #library .bar h2 { margin: 0 auto 0 0; font-size: 14px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+    .card { background: #2c2c38; border: 1px solid #444; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .card.open { border-color: #8a9af0; }
+    .card .thumb {
+      width: 100%; height: 128px; object-fit: contain;
+      image-rendering: pixelated; /* thumbnails are pixel art too: no blurring when enlarged */
+      background: repeating-conic-gradient(#555 0 25%, #666 0 50%) 0 0 / 12px 12px;
+      border-radius: 3px;
+    }
+    .card .name { color: #eee; overflow-wrap: anywhere; }
+    .card .detail { color: #999; font-size: 12px; }
+    .card .detail.problem { color: #f88; }
+    #doc-name { color: #eee; }
   </style>
 </head>
 <body>
   <canvas id="canvas"></canvas>
 
+  <div id="library" class="hidden">
+    <div class="bar">
+      <h2>Library</h2>
+      <button id="library-new">new drawing</button>
+      <button id="library-import">import…</button>
+      <button id="library-close">close</button>
+    </div>
+    <div class="cards" id="library-cards"></div>
+  </div>
+
   <div id="toolbar" class="float">
-    <button id="new-doc" title="Discard this document and start a new one">new</button>
+    <button id="open-library" title="All your drawings">library</button>
+    <button id="new-doc" title="Start a new drawing (this one stays in the library)">new</button>
+    <span id="doc-name"></span>
     <button id="undo">undo</button>
     <button id="redo">redo</button>
     <span>chain: <span id="chain">–</span></span>
@@ -134,7 +173,7 @@
         <label title="Include undo history. Without it the file is smaller, and opens with nothing to undo."><input type="checkbox" id="save-history" checked> with history</label>
       </div>
       <div class="row">
-        <button id="open-file" title="Open a .minxel file, replacing this drawing">open…</button>
+        <button id="open-file" title="Add a .minxel file to the library and open it">import…</button>
         <input type="file" id="file-input" hidden>
       </div>
       <div class="row">
