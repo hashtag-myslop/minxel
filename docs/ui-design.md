@@ -210,6 +210,9 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   (`--mx-hotbar-max-height`), until the phone layout.
 - **Later:** more tools as they exist (fill), and the hotbar becoming part
   of the customization screen's profiles.
+- **Brush favorites (owner, for the brush editor):** a way to "favorite"
+  brushes; favorites list at the top of the brush list (after the major
+  tools like eyedropper and eraser).
 
 - **Not yet:** the customization screen and profiles, themes beyond light,
   layer thumbnails, a phone layout, hotkeys beyond undo.

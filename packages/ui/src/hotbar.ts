@@ -12,7 +12,10 @@
  * start editing: `hotbar-edit` `{ editing: true }`. The host then sets
  * `editing`, and the hotbar changes (a long press also picks the slot up,
  * so pressing, then dragging, moves it in one go):
- * - each slot gets a small × in its corner: `hotbar-remove` `{ id }`;
+ * - each slot gets a small × on its corner, overhanging the bar:
+ *   `hotbar-remove` `{ id }`. An × only counts when the press on it began
+ *   after editing did, so the long press that opened editing can't remove
+ *   anything, however the finger rolls before lifting;
  * - dragging a slot up or down reorders: `hotbar-move` `{ id, to }`, sent
  *   each time it passes another slot (the host reorders `slots` and the
  *   dragged slot follows the pointer through the list);
@@ -23,6 +26,8 @@
  *
  * Properties: `slots` (`HotbarSlot[]`, in order), `editing`, `full`.
  * Style: `--mx-hotbar-max-height` caps the column's height (it scrolls).
+ * While editing the cap is lifted, so the ×s can overhang (a scrolling box
+ * would clip them).
  */
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -66,6 +71,8 @@ export class Hotbar extends LitElement {
   #press: { timer: number; x: number; y: number } | null = null;
   /** Set when a long press fired, so the click that ends it isn't a tap. */
   #swallowClick = false;
+  /** The × the latest press began on while editing (see `#remove`). */
+  #pressedRemove: Element | null = null;
 
   constructor() {
     super();
@@ -92,6 +99,10 @@ export class Hotbar extends LitElement {
       }
       :host([editing]) .column {
         touch-action: none; /* while arranging, drags reorder instead of scrolling */
+        /* A scrolling box clips on both axes, which would cut the ×s off
+           where they overhang: no cap while arranging. */
+        max-height: none;
+        overflow: visible;
       }
       .slot {
         position: relative;
@@ -183,8 +194,19 @@ export class Hotbar extends LitElement {
   // the host reorders the slots and Lit moves their elements around, which
   // could cost a slot its pointer capture. The column never moves.
 
+  /** An × was tapped: remove its slot, if that press began on this ×. */
+  #remove(e: Event, id: string) {
+    e.stopPropagation();
+    const pressedHere = this.#pressedRemove === e.currentTarget;
+    this.#pressedRemove = null;
+    if (pressedHere) emit(this, "hotbar-remove", { id });
+  }
+
   #down(e: PointerEvent) {
     this.#swallowClick = false;
+    // Remember an × pressed while editing; the opening long press began
+    // before editing, so it never qualifies.
+    this.#pressedRemove = this.editing ? (e.target as Element).closest(".remove") : null;
     const column = e.currentTarget as HTMLElement;
     const slot = (e.target as Element).closest<HTMLElement>(".slot.use");
     const id = slot?.dataset.id;
@@ -283,10 +305,7 @@ export class Hotbar extends LitElement {
                   role="button"
                   aria-label="remove ${s.label}"
                   title="remove"
-                  @click=${(e: Event) => {
-                    e.stopPropagation();
-                    emit(this, "hotbar-remove", { id: s.id });
-                  }}
+                  @click=${(e: Event) => this.#remove(e, s.id)}
                   >${unsafeSVG(ICONS.close)}</span
                 >`
                 : nothing
