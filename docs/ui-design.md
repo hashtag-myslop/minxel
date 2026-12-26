@@ -96,6 +96,13 @@ Second round (2026-12-26):
   and the main mockup's canvas uses the base combination. (On dark themes
   a black shadow barely shows against a dark workspace; if the lift reads
   too weak there, a faint light halo may stand in for it.)
+  **Chosen (2026-12-26, round 3's D; "for now"):**
+  - a radial sheet in the theme's **center** color (white on light,
+    near-black #0a0a0e on dark), `ellipse farthest-corner`, from **60%**
+    opacity in the middle to **2%** at the corners, over a **5%** base;
+  - a **hairline edge**: 0.5 CSS px (one pixel on retina) in the theme's
+    **extreme** (#fcfcfc light, #060608 dark);
+  - **lifted shadows**: `0 0 36px` at 20% black plus `0 4px 6px` at 26%.
 - **Borders, in general:** avoid them. Separation comes from shadows,
   translucency and spacing; the one candidate is the canvas's 1 px outline.
 
