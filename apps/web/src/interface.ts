@@ -11,7 +11,7 @@
  * size, the hotbar (shortcuts the user arranges: eyedropper, eraser,
  * brushes; see hotbar.ts), rotation, and
  * optionally undo/redo. Panels open beside the side bar and close when the
- * drawing is tapped, unless pinned.
+ * drawing is tapped.
  */
 import { type Brush, MAX_BRUSH_SIZE, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
@@ -66,7 +66,7 @@ export interface Interface {
   /** The brush rotation slider, in degrees. */
   readonly rotation: number;
   /**
-   * A pointer went down on the canvas. Closes unpinned panels; if the
+   * A pointer went down on the canvas. Closes the panels; if the
    * eyedropper is armed, picks the color there and returns true (the
    * pointer is used up: no stroke).
    */
@@ -477,9 +477,10 @@ export function createInterface(host: InterfaceHost): Interface {
   // ----- layers -------------------------------------------------------------------
 
   type LayerEvent = CustomEvent<{ id: number; visible: boolean; to: number; name: string }>;
-  layers.addEventListener("layer-select", (e) =>
-    act(() => doc.selectLayer((e as LayerEvent).detail.id)),
-  );
+  layers.addEventListener("layer-select", (e) => {
+    panels.layers.dismiss(); // a delete question was about the old selection
+    act(() => doc.selectLayer((e as LayerEvent).detail.id));
+  });
   layers.addEventListener("layer-visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
@@ -495,12 +496,15 @@ export function createInterface(host: InterfaceHost): Interface {
     const { id, name } = (e as LayerEvent).detail;
     act(() => doc.renameLayer(id, name));
   });
-  layers.addEventListener("layer-delete", (e) =>
-    act(() => doc.deleteLayer((e as LayerEvent).detail.id)),
-  );
   el("add-layer").onclick = () => act(() => doc.addLayer());
-  // Asks first (in the list); the answer comes back as `layer-delete`.
-  el("delete-layer").onclick = () => layers.askToDelete();
+  // Deleting asks first, in the panel's title bar, where the button was.
+  el("delete-layer").onclick = async () => {
+    const id = doc.activeLayer;
+    const name = doc.layers().find((l) => l.id === id)?.name ?? "this layer";
+    if (await panels.layers.ask(`delete “${name}”?`, "delete")) {
+      act(() => doc.deleteLayer(id));
+    }
+  };
 
   // Layer thumbnails: one canvas per layer, kept here and shown by the list
   // (the same canvas, redrawn in place). Each remembers what it was drawn
@@ -569,7 +573,7 @@ export function createInterface(host: InterfaceHost): Interface {
   ];
   menu.addEventListener("choose", (e) => {
     const { id, choice } = (e as CustomEvent<{ id: string; choice?: string }>).detail;
-    group.closeUnpinned();
+    group.closeAll();
     if (id === "save") host.save(true);
     else if (id === "save-flat") host.save(false);
     else if (id === "export") host.exportPng(choice ? Number.parseInt(choice, 10) : 1);
@@ -582,7 +586,7 @@ export function createInterface(host: InterfaceHost): Interface {
   settingsMenu.items = [{ id: "edit-hotbar", label: "edit hotbar", icon: "edit" }];
   settingsMenu.addEventListener("choose", (e) => {
     if ((e as CustomEvent<{ id: string }>).detail.id === "edit-hotbar") {
-      group.closeUnpinned();
+      group.closeAll();
       editHotbar(true);
     }
   });
@@ -709,7 +713,7 @@ export function createInterface(host: InterfaceHost): Interface {
       return rotation;
     },
     canvasPointer(x, y) {
-      group.closeUnpinned();
+      group.closeAll();
       // A tap on the drawing ends hotbar editing, and is used up doing so
       // (no stray stroke while arranging).
       if (hotbar.editing) {

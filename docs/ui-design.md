@@ -134,7 +134,8 @@ reach. (Procreate has the same option as "right-hand interface".)
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
 - **Panels** open just left of the side bar, so it stays reachable, and close
-  when the drawing is tapped (Procreate) unless **pinned** (old minxel).
+  when the drawing is tapped (Procreate). No pins (owner, 2026-12-26: the
+  old minxel had them; the hotbar covers the shortcut needs instead).
 - **Palette panel:** swatches, then an **edit** toggle that opens hue /
   saturation / value sliders inside the panel. Editing a swatch recolors
   every pixel using it: minxel's core idea, shown live.
@@ -146,9 +147,6 @@ two-finger tap undo, three-finger tap redo.
 
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
   per architecture.md §6).
-- **Pinned panels overlap (tabled, owner 2026-12-26):** panels open in the
-  same spot, so a pinned one covers the next (pinned layers hides brushes).
-  Little in minxel needs pinning yet; revisit with the customization screen.
 
 ## 5. Built (2026-12-26)
 
@@ -158,11 +156,11 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   and the canvas look is drawn by the GPU in one pass: the radial sheet, the
   hairline edge and the two shadows, with analytic shadows instead of blur
   (`packages/render/src/canvas-style.ts`; `LIGHT_CANVAS`, `DARK_CANVAS`).
-- **Components** (`packages/ui`): icon button, panel (title bar, pin),
+- **Components** (`packages/ui`): icon button, panel (title bar, questions),
   vertical slider, palette (butted swatches, selected in front), color
   editor (was / now, revert, add as new), layers, brushes (previews drawn
   by the real engine), menu (with choices, e.g. export scales), toggle;
-  `PanelGroup` for open / close / pin; the theme as `--mx-*` variables.
+  `PanelGroup` for open / close; the theme as `--mx-*` variables.
 - **Live recoloring without flooding history:** while a color slider moves,
   the new color is only previewed in what the renderer draws
   (`apps/web/src/preview-source.ts`); the document records it once, when
@@ -216,6 +214,8 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   scrolls it near either end), until the phone layout.
 - **Later:** more tools as they exist (fill), and the hotbar becoming part
   of the customization screen's profiles.
+- **Palette colors as shortcuts (owner idea):** "pinning" a palette color
+  to the hotbar.
 - **Brush favorites (owner, for the brush editor):** a way to "favorite"
   brushes; favorites list at the top of the brush list (after the major
   tools like eyedropper and eraser).
@@ -233,7 +233,8 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   keeps, Escape cancels). Tapping another layer's name selects it, so most
   of each row stays a target for selecting.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
-  <name>?" under the rows (delete / cancel). Deleting can also be undone.
+  <name>?" in the title bar itself, where the button was (cancel / delete;
+  `Panel.ask`). Deleting can also be undone.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.

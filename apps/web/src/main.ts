@@ -480,7 +480,7 @@ async function main() {
     // wanders outside the canvas (e.g. over a panel).
     canvas.setPointerCapture(e.pointerId);
     const at = renderer.clientToView(e.clientX, e.clientY);
-    // A tap on the drawing closes unpinned panels; with the eyedropper armed,
+    // A tap on the drawing closes the panels; with the eyedropper armed,
     // it picks the color there instead of drawing, and while the hotbar is
     // being arranged it just ends that. (Not for a finger joining a gesture
     // already under way.)

@@ -11,16 +11,15 @@
  * - **Reordering:** drag a row by its handle. The list rearranges while the
  *   row moves, and only the drop is reported, so a drag is one move (and
  *   one undo step), however far it goes.
- * - **Deleting:** the host's delete button calls `askToDelete()`; the list
- *   then asks "delete <name>?" under the rows, with delete and cancel.
  *
  * Properties: `layers` (`LayerRow[]`, **top first**), `active` (the
  * selected layer's id).
  *
  * Events: `layer-select` `{ id }`, `layer-visibility` `{ id, visible }`,
  * `layer-rename` `{ id, name }`, `layer-move` `{ id, to }` (`to` counts rows
- * from the top, like `layers`), `layer-delete` `{ id }`.
- * (Adding a layer is the panel's title-bar button, owned by the host.)
+ * from the top, like `layers`).
+ * (Adding and deleting layers are the panel's title-bar buttons, owned by
+ * the host.)
  */
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -45,7 +44,6 @@ export class Layers extends LitElement {
     layers: { attribute: false },
     active: { type: Number },
     order: { state: true },
-    confirming: { state: true },
   };
 
   declare layers: readonly LayerRow[];
@@ -55,8 +53,6 @@ export class Layers extends LitElement {
    * null otherwise, when `layers`' own order is shown.
    */
   declare order: number[] | null;
-  /** Whether the "delete <name>?" question is showing. */
-  declare confirming: boolean;
 
   /** The drag in progress: which layer, which pointer, and the grab offset. */
   #drag: { id: number; pointerId: number; offset: number } | null = null;
@@ -66,12 +62,6 @@ export class Layers extends LitElement {
     this.layers = [];
     this.active = -1;
     this.order = null;
-    this.confirming = false;
-  }
-
-  override willUpdate(changed: Map<string, unknown>) {
-    // A question about the previous selection no longer applies.
-    if (changed.has("active")) this.confirming = false;
   }
 
   static override styles = [
@@ -154,36 +144,8 @@ export class Layers extends LitElement {
         width: 100%;
         height: 100%;
       }
-      /* The delete question, under the rows while it's asked. */
-      .tools {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 3px 3px 3px 8px;
-        font-size: 13px;
-        color: var(--mx-text-strong);
-      }
-      .tools .question {
-        flex: 1;
-        overflow-wrap: anywhere;
-      }
-      .tools .word {
-        padding: 6px 10px;
-        font-size: 13px;
-        background: var(--mx-title);
-        color: var(--mx-text-strong);
-      }
-      .tools .word.danger {
-        background: var(--mx-slate);
-        color: var(--mx-sky);
-      }
     `,
   ];
-
-  /** Ask "delete <name>?" about the selected layer (the answer sends `layer-delete`). */
-  askToDelete() {
-    if (this.layers.length > 1) this.confirming = true;
-  }
 
   // ----- renaming ---------------------------------------------------------------
 
@@ -256,7 +218,6 @@ export class Layers extends LitElement {
     const byId = new Map(this.layers.map((l) => [l.id, l]));
     // While dragging, the drag's order (dropping any layer that vanished).
     const shown = this.order ? this.order.flatMap((x) => byId.get(x) ?? []) : this.layers;
-    const selected = byId.get(id);
     return html`
       <div
         class="list"
@@ -309,23 +270,6 @@ export class Layers extends LitElement {
           `,
         )}
       </div>
-      ${
-        this.confirming && selected
-          ? html`<div class="tools">
-            <span class="question">delete “${selected.name}”?</span>
-            <button class="word" @click=${() => (this.confirming = false)}>cancel</button>
-            <button
-              class="word danger"
-              @click=${() => {
-                this.confirming = false;
-                emit(this, "layer-delete", { id });
-              }}
-            >
-              delete
-            </button>
-          </div>`
-          : nothing
-      }
     `;
   }
 }
