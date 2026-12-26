@@ -40,6 +40,7 @@ import {
   moveShortcut,
 } from "./hotbar";
 import type { PreviewSource } from "./preview-source";
+import { fitThumbnail } from "./thumbnail-fit";
 import { TipPreview } from "./tip-preview";
 
 /** What the interface needs from its page. */
@@ -460,10 +461,9 @@ export function createInterface(host: InterfaceHost): Interface {
   // ----- layers -------------------------------------------------------------------
 
   type LayerEvent = CustomEvent<{ id: number; visible: boolean; to: number; name: string }>;
-  layers.addEventListener("layer-select", (e) => {
-    panels.layers.dismiss(); // a delete question was about the old selection
-    act(() => doc.selectLayer((e as LayerEvent).detail.id));
-  });
+  layers.addEventListener("layer-select", (e) =>
+    act(() => doc.selectLayer((e as LayerEvent).detail.id)),
+  );
   layers.addEventListener("layer-visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
@@ -480,13 +480,21 @@ export function createInterface(host: InterfaceHost): Interface {
     act(() => doc.renameLayer(id, name));
   });
   el("add-layer").onclick = () => act(() => doc.addLayer());
+  /**
+   * The open delete question's layer, and the layer list it was asked
+   * about. If either changes before it's answered (another layer selected,
+   * an undo, a rename), the question no longer says what it would do, so
+   * `render()` takes it away.
+   */
+  let deleteAsked: { id: number; layersVersion: number } | null = null;
   // Deleting asks first, in the panel's title bar, where the button was.
   el("delete-layer").onclick = async () => {
     const id = doc.activeLayer;
     const name = doc.layers().find((l) => l.id === id)?.name ?? "this layer";
-    if (await panels.layers.ask(`delete “${name}”?`, "delete")) {
-      act(() => doc.deleteLayer(id));
-    }
+    deleteAsked = { id, layersVersion: doc.layersVersion };
+    const yes = await panels.layers.ask(`delete “${name}”?`, "delete");
+    deleteAsked = null;
+    if (yes) act(() => doc.deleteLayer(id));
   };
 
   // Layer thumbnails: one canvas per layer, kept here and shown by the list
@@ -511,37 +519,53 @@ export function createInterface(host: InterfaceHost): Interface {
 
   /** Redraw the thumbnails whose layer (or the palette) changed since they were drawn. */
   function refreshThumbnails(ids: readonly number[]) {
-    // Drawn at the screen's real pixels, then shown at exactly that size:
-    // any CSS scaling of a pixel-art thumbnail would drop thin lines.
+    // Drawn at the screen's real pixels and shown at exactly that size (or
+    // a whole multiple, for small canvases): any other CSS scaling of a
+    // pixel-art thumbnail would drop or smear thin lines. See thumbnail-fit.ts.
     const dpr = window.devicePixelRatio || 1;
-    // The engine shrinks by a whole-number step to fit a longest side. Pick
-    // the smallest step that fits the box both ways, then ask for the
-    // longest side that step gives (so wide and tall canvases both fill it
-    // as far as whole steps allow).
-    const step = Math.max(
-      1,
-      Math.ceil(doc.width / (THUMB_BOX.width * dpr)),
-      Math.ceil(doc.height / (THUMB_BOX.height * dpr)),
+    const fit = fitThumbnail(
+      doc.width,
+      doc.height,
+      Math.floor(THUMB_BOX.width * dpr),
+      Math.floor(THUMB_BOX.height * dpr),
     );
-    const side = Math.ceil(Math.max(doc.width, doc.height) / step);
+    // Every layer's pixel version in one engine call.
+    const versions = doc.layerVersions();
     for (const id of ids) {
       const entry = thumbnails.get(id);
       if (!entry) continue;
-      const key = `${doc.layerVersion(id)}:${doc.paletteVersion}:${side}`;
+      // Anything that changes the picture or its size on screen.
+      const key = `${versions.get(id)}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
       if (entry.drawn === key) continue;
       entry.drawn = key;
-      const t = doc.layerThumbnail(id, side);
+      const t = doc.layerThumbnail(id, fit.maxSide);
       entry.canvas.width = t.width;
       entry.canvas.height = t.height;
-      entry.canvas.style.width = `${t.width / dpr}px`;
-      entry.canvas.style.height = `${t.height / dpr}px`;
+      entry.canvas.style.width = `${(t.width * fit.enlarge) / dpr}px`;
+      entry.canvas.style.height = `${(t.height * fit.enlarge) / dpr}px`;
       const pixels = new Uint8ClampedArray(t.rgba.buffer);
       entry.canvas.getContext("2d")?.putImageData(new ImageData(pixels, t.width), 0, 0);
     }
     // Forget layers that are gone (a deleted layer brought back by undo
     // just gets a new thumbnail).
-    for (const id of thumbnails.keys()) if (!ids.includes(id)) thumbnails.delete(id);
+    const live = new Set(ids);
+    for (const id of thumbnails.keys()) if (!live.has(id)) thumbnails.delete(id);
   }
+
+  // The screen's pixel density can change (browser zoom, another display):
+  // thumbnails are drawn for it, so redraw. A media query that matches the
+  // current density stops matching when it changes.
+  function watchDensity() {
+    matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+      "change",
+      () => {
+        render();
+        watchDensity(); // a new query for the new density
+      },
+      { once: true },
+    );
+  }
+  watchDensity();
 
   // ----- actions and settings -----------------------------------------------------
 
@@ -669,6 +693,12 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     if (panels.layers.open) refreshThumbnails(layers.layers.map((l) => l.id));
     layers.active = doc.activeLayer;
+    if (
+      deleteAsked &&
+      (deleteAsked.id !== doc.activeLayer || deleteAsked.layersVersion !== doc.layersVersion)
+    ) {
+      panels.layers.dismiss();
+    }
     // The engine refuses to delete the last layer.
     el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
 

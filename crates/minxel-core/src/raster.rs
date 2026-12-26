@@ -160,13 +160,13 @@ impl Raster {
         self.tiles_x
     }
 
-    /// Total number of tiles.
     /// Changes whenever the pixels do (see the field). Compare it with an
     /// earlier value; the number itself means nothing.
     pub fn version(&self) -> u32 {
         self.version
     }
 
+    /// Total number of tiles.
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }

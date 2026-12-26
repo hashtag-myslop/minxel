@@ -24,6 +24,13 @@ const TINY = 10;
 const MAX_ZOOM = 32;
 /** A magnified tip grows until it spans this share of the box. */
 const FILL = 0.5;
+/**
+ * The most tip pixels drawn per side. Bigger tips are drawn at a lower
+ * resolution and enlarged: the box shows only their middle (solid, for
+ * most tips) and the outline needs only their shape, while a full 1024 px
+ * tip costs tens of ms per frame (an 8 MB image, traced pixel by pixel).
+ */
+const MAX_DRAWN = 400;
 
 /** What the preview needs to know about the canvas view. */
 export interface TipView {
@@ -74,10 +81,10 @@ export class TipPreview {
     const scale = tiny ? Math.max(1, Math.round(zoom * dpr)) / dpr : view.scale;
 
     // ----- the tip's pixels ----------------------------------------------------
-    // Never more pixels than the screen shows: when document pixels are
-    // smaller than device pixels (zoomed out), draw the tip smaller to
-    // begin with (a 1024 px tip would otherwise cost ~8 MB per frame).
-    const detail = Math.min(1, scale * dpr);
+    // Never more pixels than the screen shows (when zoomed out, document
+    // pixels are smaller than device pixels), nor more than MAX_DRAWN a
+    // side: draw the tip smaller to begin with, then enlarge it.
+    const detail = Math.min(1, scale * dpr, MAX_DRAWN / tipSide(brush.size));
     const tipImage = drawTip(this.#core, { ...brush, size: brush.size * detail }, rotation, ink);
     this.#tip.width = tipImage.width;
     this.#tip.height = tipImage.height;
@@ -120,13 +127,19 @@ export class TipPreview {
     this.#box.style.top = `${box.top + box.height / 2 - BOX / 2}px`;
 
     // ----- the outline, where the tip runs past the box ---------------------
-    if (bounds) this.#drawOutline(shown, view.rotation, dpr, bounds, center);
+    if (bounds) this.#drawOutline(tipImage, shown, view.rotation, dpr, bounds, center);
     else this.#outline.hidden = true;
   }
 
+  /**
+   * Hide the preview, and give back the canvases' memory (the overlay is
+   * the size of the window: ~15 MB on an iPad, and iOS limits how much
+   * canvas memory a page may hold).
+   */
   hide() {
     this.#box.hidden = true;
     this.#outline.hidden = true;
+    for (const c of [this.#outline, this.#tip]) c.width = c.height = 0;
   }
 
   /**
@@ -136,20 +149,18 @@ export class TipPreview {
    * painted pixel that borders an unpainted one becomes a line. Drawn
    * twice, light then dark, to show on any color.
    */
-  #drawOutline(shown: number, rotation: number, dpr: number, bounds: Bounds, center: Point) {
+  #drawOutline(
+    tip: ImageData,
+    shown: number,
+    rotation: number,
+    dpr: number,
+    bounds: Bounds,
+    center: Point,
+  ) {
     const overlay = this.#outline;
-    const tip = this.#tip;
     overlay.hidden = true;
     // Quick out: if even the tip's whole square fits, nothing sticks out.
     if (tip.width * shown <= BOX / 2) return;
-
-    // Which tip pixels are painted (alpha > 0).
-    const tctx = tip.getContext("2d");
-    if (!tctx) return;
-    const { width: tw, height: th } = tip;
-    const alpha = tctx.getImageData(0, 0, tw, th).data;
-    const painted = (x: number, y: number) =>
-      x >= 0 && y >= 0 && x < tw && y < th && (alpha[(y * tw + x) * 4 + 3] ?? 0) > 0;
 
     // Does any painted pixel reach past the box? The paint's corner
     // furthest out, turned with the view, measured from the box's middle
@@ -176,11 +187,21 @@ export class TipPreview {
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
 
-    // One path of all the edge segments, in tip pixel coordinates.
+    // One path of all the edge segments, in tip pixel coordinates: every
+    // side of a painted pixel whose neighbor there isn't painted. Only the
+    // painted bounds are walked, straight over the engine's bytes (alpha is
+    // every 4th), outside them nothing is painted.
+    const { width: tw, data } = tip;
+    const painted = (x: number, y: number) =>
+      x >= bounds.left &&
+      x < bounds.right &&
+      y >= bounds.top &&
+      y < bounds.bottom &&
+      data[(y * tw + x) * 4 + 3] !== 0;
     const path = new Path2D();
-    for (let y = 0; y < th; y++) {
-      for (let x = 0; x < tw; x++) {
-        if (!painted(x, y)) continue;
+    for (let y = bounds.top; y < bounds.bottom; y++) {
+      for (let x = bounds.left; x < bounds.right; x++) {
+        if (data[(y * tw + x) * 4 + 3] === 0) continue;
         if (!painted(x, y - 1)) segment(path, x, y, x + 1, y);
         if (!painted(x, y + 1)) segment(path, x, y + 1, x + 1, y + 1);
         if (!painted(x - 1, y)) segment(path, x, y, x, y + 1);
@@ -258,14 +279,17 @@ function drawGrid(ctx: CanvasRenderingContext2D, center: Point, reach: number) {
   // scale is the length of its x axis: `a` alone shrinks as it turns.)
   const t = ctx.getTransform();
   const unit = 1 / Math.hypot(t.a, t.b);
+  // Pixel edges fall on device pixel boundaries, and a one-pixel line
+  // centred on a boundary smears over two pixels: shift by half a pixel.
+  const half = unit / 2;
   ctx.beginPath();
   for (let x = x0; x <= x1; x++) {
-    ctx.moveTo(x, y0);
-    ctx.lineTo(x, y1);
+    ctx.moveTo(x + half, y0);
+    ctx.lineTo(x + half, y1);
   }
   for (let y = y0; y <= y1; y++) {
-    ctx.moveTo(x0, y);
-    ctx.lineTo(x1, y);
+    ctx.moveTo(x0, y + half);
+    ctx.lineTo(x1, y + half);
   }
   ctx.lineWidth = unit;
   ctx.strokeStyle = "rgba(60, 60, 80, 0.28)";

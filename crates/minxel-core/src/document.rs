@@ -731,6 +731,14 @@ impl Document {
         self.layers_version
     }
 
+    /// Changes whenever layer `id`'s pixels do (strokes, undo, redo): its
+    /// raster's `version()`. For a host keeping something per layer, such
+    /// as a thumbnail, to know when to remake it.
+    pub fn layer_version(&self, id: LayerId) -> Result<u32, Error> {
+        let layer = self.layer(id).ok_or(Error::NoSuchLayer(id))?;
+        Ok(layer.raster().version())
+    }
+
     /// Bumped on every change worth saving: pixels (finished edits, undo,
     /// redo), palette, layers, and the active layer/chain, all of which a
     /// saved file records. An autosaver remembers the revision it last saved

@@ -287,6 +287,7 @@ describe("MinxelDocument", () => {
     doc.drawLine(0, 0, 0, 0, 2); // one red pixel, top left
     doc.endEdit();
     expect(doc.layerVersion(bottom)).not.toBe(before);
+    expect(doc.layerVersions().get(bottom)).toBe(doc.layerVersion(bottom));
     const top = doc.addLayer();
     const t = doc.layerThumbnail(bottom, 8); // 16×8 → 8×4, 2×2 blocks
     expect([t.width, t.height, t.rgba.length]).toEqual([8, 4, 8 * 4 * 4]);

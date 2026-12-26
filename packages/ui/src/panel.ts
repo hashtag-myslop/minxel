@@ -11,7 +11,9 @@
  * prompted it was tapped (e.g. delete → "delete “Layer 2”?", then
  * [cancel] [delete] on a row of their own). The text sits on the panel's
  * translucent glass; the buttons are opaque. It resolves `true` for the answer button and `false` for
- * cancel, a new question, `dismiss()`, or the panel closing.
+ * cancel (or Escape), a new question, `dismiss()`, or the panel closing.
+ * While it's up, focus is on "cancel"; afterwards it goes back to what had
+ * it before (e.g. the button that asked), so keyboards don't lose their place.
  */
 import { css, html, LitElement } from "lit";
 import { base } from "./shared";
@@ -48,10 +50,19 @@ export class Panel extends LitElement {
    */
   ask(text: string, answer: string): Promise<boolean> {
     this.dismiss(); // a newer question replaces an unanswered one
+    this.#returnFocus = focusedElement();
     return new Promise((resolve) => {
       this.question = { text, answer, resolve };
+      // Focus "cancel" once it's on screen: the safe answer, and Escape
+      // and Return then work right away.
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector<HTMLElement>(".answers button")?.focus(),
+      );
     });
   }
+
+  /** What had focus when the question was asked, to give it back after. */
+  #returnFocus: HTMLElement | null = null;
 
   /** Take away an unanswered question (it resolves `false`). */
   dismiss() {
@@ -60,8 +71,16 @@ export class Panel extends LitElement {
 
   #answer(yes: boolean) {
     const question = this.question;
+    if (!question) return;
     this.question = null;
-    question?.resolve(yes);
+    question.resolve(yes);
+    // Give focus back once the title bar (and the button that asked) is
+    // showing again, if focus was in the question (not if the user has
+    // moved on, e.g. tapped the drawing).
+    const back = this.#returnFocus;
+    this.#returnFocus = null;
+    const inQuestion = this.renderRoot.querySelector(".ask")?.contains(focusedElement());
+    if (back && inQuestion) void this.updateComplete.then(() => back.focus());
   }
 
   override willUpdate(changed: Map<string, unknown>) {
@@ -148,8 +167,15 @@ export class Panel extends LitElement {
       </header>
       ${
         q
-          ? html`<div class="ask" role="alertdialog" aria-label=${q.text}>
-            <p>${q.text}</p>
+          ? html`<div
+            class="ask"
+            role="alertdialog"
+            aria-labelledby="question"
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === "Escape") this.#answer(false);
+            }}
+          >
+            <p id="question">${q.text}</p>
             <div class="answers">
               <button @click=${() => this.#answer(false)}>cancel</button>
               <button class="yes" @click=${() => this.#answer(true)}>${q.answer}</button>
@@ -160,6 +186,16 @@ export class Panel extends LitElement {
       <slot></slot>
     `;
   }
+}
+
+/**
+ * The element that has keyboard focus, looking inside components (the
+ * document only knows which component holds it, not which of its parts).
+ */
+function focusedElement(): HTMLElement | null {
+  let el: Element | null = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el instanceof HTMLElement && el !== document.body ? el : null;
 }
 
 customElements.get("mx-panel") ?? customElements.define("mx-panel", Panel);

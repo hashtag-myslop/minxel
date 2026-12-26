@@ -126,6 +126,10 @@ export class VSlider extends LitElement {
   }
 
   #key(e: KeyboardEvent) {
+    // Keys pressed while an input method (IME) is composing text belong to
+    // it: Enter there picks a word. (WebKit can report the committing Enter
+    // as keyCode 229 with isComposing false.)
+    if (e.isComposing || e.keyCode === 229) return;
     const input = e.currentTarget as HTMLInputElement;
     if (e.key === "Escape") input.value = this.#typingFrom; // = no change
     if (e.key === "Enter" || e.key === "Escape") input.blur();

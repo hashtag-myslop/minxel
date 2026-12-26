@@ -191,13 +191,18 @@ impl WasmDocument {
     /// Changes whenever the layer's pixels do. See `Raster::version`.
     #[wasm_bindgen(js_name = layerVersion)]
     pub fn layer_version(&self, id: f64) -> Result<u32, JsError> {
-        let id = layer_id(id)?;
-        let layer = self
-            .inner
-            .layer(id)
-            .ok_or(Error::NoSuchLayer(id))
-            .map_err(js)?;
-        Ok(layer.raster().version())
+        self.inner.layer_version(layer_id(id)?).map_err(js)
+    }
+
+    /// Every layer's pixel version in one call, as packed pairs:
+    /// `[layerId, version, layerId, version, …]`, bottom layer first.
+    #[wasm_bindgen(js_name = layerVersions)]
+    pub fn layer_versions(&self) -> Vec<u32> {
+        self.inner
+            .layers()
+            .iter()
+            .flat_map(|l| [l.id().0, l.raster().version()])
+            .collect()
     }
 
     /// The visible layers as an indexed PNG, each pixel enlarged to a

@@ -492,6 +492,19 @@ export class MinxelDocument {
     return this.#wasm.layerVersion(layerId);
   }
 
+  /**
+   * `layerVersion` for every layer at once (layer id → version): one call
+   * into the engine, for hosts that check all their layers often.
+   */
+  layerVersions(): Map<number, number> {
+    const packed = this.#wasm.layerVersions();
+    const versions = new Map<number, number>();
+    for (let i = 0; i + 1 < packed.length; i += 2) {
+      versions.set(packed[i] ?? 0, packed[i + 1] ?? 0);
+    }
+    return versions;
+  }
+
   /** Free the document's WebAssembly memory. The object is unusable afterwards. */
   dispose(): void {
     this.#wasm.free();

@@ -24,7 +24,7 @@ What carries over (Proposed):
 | both       | **Translucent panels** with a soft drop shadow (`0 0 1.4mm`)                                                        |
 | minxel     | **Big plain square swatches**: the color is the button, nothing around it                                           |
 | both       | **Chunky round black slider thumbs** on thin tracks; Paintbunny's **pill tracks** for color sliders                 |
-| minxel     | **Pin / unpin** to keep a panel open                                                                                |
+| minxel     | **Pin / unpin** to keep a panel open (dropped 2026-12-26: see §3)                                                   |
 | Paintbunny | **Ionicons, sharp set** (crisp, solid: suits pixel art); Paintbunny's **teal** (#00b0c4), kept for focus rings only |
 
 The principle behind them: the UI stays gray and quiet, so **the drawing's

@@ -102,10 +102,11 @@ export class Layers extends LitElement {
         place-items: center;
         background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 8px 8px;
       }
+      .thumb {
+        overflow: hidden; /* the host sizes thumbnails to fit; never scaled here */
+      }
       .thumb canvas {
         display: block;
-        max-width: 100%;
-        max-height: 100%;
         image-rendering: pixelated;
       }
       /* The name is always a text field, but only the selected layer's
@@ -150,6 +151,10 @@ export class Layers extends LitElement {
   // ----- renaming ---------------------------------------------------------------
 
   #renameKey(e: KeyboardEvent, row: LayerRow) {
+    // Keys pressed while an input method (IME) is composing text belong to
+    // it: Enter there picks a word. (WebKit can report the committing Enter
+    // as keyCode 229 with isComposing false.)
+    if (e.isComposing || e.keyCode === 229) return;
     const input = e.currentTarget as HTMLInputElement;
     if (e.key === "Escape") input.value = row.name; // = no change
     if (e.key === "Enter" || e.key === "Escape") input.blur();
@@ -182,6 +187,14 @@ export class Layers extends LitElement {
   #move(e: PointerEvent) {
     const drag = this.#drag;
     if (!drag || e.pointerId !== drag.pointerId || !this.order) return;
+    // Near the top or bottom of whatever scrolls the list (the panel, when
+    // there are many layers), scroll along so a row can travel far.
+    const scroller = scrollParent(this);
+    if (scroller) {
+      const box = scroller.getBoundingClientRect();
+      if (e.clientY < box.top + 24) scroller.scrollTop -= 8;
+      else if (e.clientY > box.bottom - 24) scroller.scrollTop += 8;
+    }
     // Where the dragged row's middle would be; its new place is how many of
     // the other rows have their middle above that.
     const y = e.clientY - drag.offset;
@@ -196,6 +209,21 @@ export class Layers extends LitElement {
       order.splice(to, 0, drag.id);
       this.order = order;
     }
+  }
+
+  /** The keyboard's way to reorder: arrow up / down on a row's handle. */
+  #nudge(e: KeyboardEvent, id: number) {
+    const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    if (step === 0) return;
+    e.preventDefault(); // don't scroll the panel
+    const to = this.layers.findIndex((l) => l.id === id) + step;
+    if (to < 0 || to >= this.layers.length) return;
+    emit(this, "layer-move", { id, to });
+    // The row moves in the page, which drops keyboard focus: put it back on
+    // its handle, so repeated presses keep moving the same layer.
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>(`.row[data-id="${id}"] .handle`)?.focus(),
+    );
   }
 
   #drop(e: PointerEvent) {
@@ -237,7 +265,13 @@ export class Layers extends LitElement {
                 if (layer.id !== id) emit(this, "layer-select", { id: layer.id });
               }}
             >
-              <div class="thumb">${layer.thumbnail ?? nothing}</div>
+              <button
+                class="thumb"
+                aria-label=${layer.id === id ? `${layer.name} (selected)` : `select ${layer.name}`}
+                aria-current=${layer.id === id ? "true" : nothing}
+              >
+                ${layer.thumbnail ?? nothing}
+              </button>
               <input
                 class="name"
                 .value=${layer.name}
@@ -258,20 +292,33 @@ export class Layers extends LitElement {
                   emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible });
                 }}
               ></mx-icon-button>
-              <div
+              <button
                 class="handle"
                 title="drag to move"
+                aria-label="move ${layer.name} (arrow keys)"
                 @pointerdown=${(e: PointerEvent) => this.#grab(e, layer.id)}
                 @click=${(e: Event) => e.stopPropagation()}
+                @keydown=${(e: KeyboardEvent) => this.#nudge(e, layer.id)}
               >
                 ${unsafeSVG(ICONS.reorder)}
-              </div>
+              </button>
             </div>
           `,
         )}
       </div>
     `;
   }
+}
+
+/** The nearest ancestor of `el` that scrolls vertically, if any. */
+function scrollParent(el: Element): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && p.scrollHeight > p.clientHeight) {
+      return p;
+    }
+  }
+  return null;
 }
 
 customElements.get("mx-layers") ?? customElements.define("mx-layers", Layers);
