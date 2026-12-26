@@ -6,10 +6,11 @@
  * - `actions`: buttons in the title bar, after the heading;
  * - the default slot: the panel's contents.
  *
- * **Asking:** `ask(question, answer)` puts a yes/no question in the title
- * bar, in place of the heading and buttons: right where the button that
- * prompted it was tapped (e.g. delete → "delete “Layer 2”?" [cancel]
- * [delete]). It resolves `true` for the answer button and `false` for
+ * **Asking:** `ask(question, answer)` puts a yes/no question at the top of
+ * the panel, in place of the title bar: right where the button that
+ * prompted it was tapped (e.g. delete → "delete “Layer 2”?", then
+ * [cancel] [delete] on a row of their own). The text sits on the panel's
+ * translucent glass; the buttons are opaque. It resolves `true` for the answer button and `false` for
  * cancel, a new question, `dismiss()`, or the panel closing.
  */
 import { css, html, LitElement } from "lit";
@@ -31,7 +32,7 @@ export class Panel extends LitElement {
 
   declare heading: string;
   declare open: boolean;
-  /** The question being asked in the title bar, or null. */
+  /** The question being asked (in place of the title bar), or null. */
   declare question: Question | null;
 
   constructor() {
@@ -42,7 +43,7 @@ export class Panel extends LitElement {
   }
 
   /**
-   * Ask `text` in the title bar, with buttons "cancel" and `answer`.
+   * Ask `text` in place of the title bar, with buttons "cancel" and `answer`.
    * Resolves whether `answer` was chosen.
    */
   ask(text: string, answer: string): Promise<boolean> {
@@ -98,31 +99,40 @@ export class Panel extends LitElement {
         font-weight: 700;
         color: var(--mx-text-strong);
       }
-      /* A question: its text, then the two answers as word buttons. */
-      .question {
+      /* A question, in place of the title bar: the text on the panel's
+         translucent glass (like every panel body), then the two answers,
+         opaque, sharing a row. */
+      .ask {
+        border-bottom: 1px solid var(--mx-line);
+      }
+      .ask p {
+        margin: 0;
+        padding: 9px 10px;
+        font-size: 14px;
+        line-height: 1.3;
+        color: var(--mx-text-strong);
+        overflow-wrap: anywhere;
+      }
+      .answers {
+        display: flex;
+      }
+      .answers button {
         flex: 1;
-        min-width: 0;
-        padding: 4px 8px;
-        font-size: 13px;
-        line-height: 1.25;
-        color: var(--mx-text-strong);
-        overflow-wrap: anywhere; /* long names wrap; the bar grows to fit */
-      }
-      .word {
-        align-self: stretch;
-        padding: 0 10px;
-        font-size: 13px;
+        padding: 8px;
+        font-size: 14px;
+        background: var(--mx-title);
         color: var(--mx-text-strong);
       }
-      .word:active {
+      .answers button:active {
         background: var(--mx-sky);
+        color: var(--mx-slate);
       }
-      .word.yes {
+      .answers .yes {
         background: var(--mx-slate);
         color: var(--mx-sky);
       }
-      /* The heading and buttons stay in place (hidden) while asking, so
-         the page's slotted buttons keep their state. */
+      /* The title bar stays in place (hidden) while asking, so the page's
+         slotted buttons keep their state. */
       .hidden {
         display: none;
       }
@@ -132,19 +142,21 @@ export class Panel extends LitElement {
   override render() {
     const q = this.question;
     return html`
-      <header>
-        <h2 class=${q ? "hidden" : ""}>${this.heading}</h2>
-        <slot name="actions" class=${q ? "hidden" : ""}></slot>
-        ${
-          q
-            ? html`
-              <span class="question">${q.text}</span>
-              <button class="word" @click=${() => this.#answer(false)}>cancel</button>
-              <button class="word yes" @click=${() => this.#answer(true)}>${q.answer}</button>
-            `
-            : ""
-        }
+      <header class=${q ? "hidden" : ""}>
+        <h2>${this.heading}</h2>
+        <slot name="actions"></slot>
       </header>
+      ${
+        q
+          ? html`<div class="ask" role="alertdialog" aria-label=${q.text}>
+            <p>${q.text}</p>
+            <div class="answers">
+              <button @click=${() => this.#answer(false)}>cancel</button>
+              <button class="yes" @click=${() => this.#answer(true)}>${q.answer}</button>
+            </div>
+          </div>`
+          : ""
+      }
       <slot></slot>
     `;
   }

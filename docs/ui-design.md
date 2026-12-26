@@ -104,6 +104,10 @@ Second round (2026-12-26):
   - a **hairline edge**: 0.5 CSS px (one pixel on retina) in the theme's
     **extreme** (#fcfcfc light, #060608 dark);
   - **lifted shadows**: `0 0 36px` at 20% black plus `0 4px 6px` at 26%.
+- **Translucency, everywhere (owner, 2026-12-26):** panel bodies, and
+  anything shown inside them (questions such as "replace with…" or "delete
+  …?"), sit on the translucent glass; title bars and buttons stay opaque.
+  One consistent pattern across the app.
 - **Borders, in general:** avoid them. Separation comes from shadows,
   translucency and spacing; the one candidate is the canvas's 1 px outline.
 
@@ -233,8 +237,8 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   keeps, Escape cancels). Tapping another layer's name selects it, so most
   of each row stays a target for selecting.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
-  <name>?" in the title bar itself, where the button was (cancel / delete;
-  `Panel.ask`). Deleting can also be undone.
+  <name>?" in place of the title bar, where the button was: the text on
+  the glass, then cancel / delete on their own row (`Panel.ask`). Deleting can also be undone.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.
