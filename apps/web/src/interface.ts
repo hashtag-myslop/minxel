@@ -5,8 +5,8 @@
  * is armed). main.ts asks it what to draw with; drawing-level actions
  * (library, files) go back to main.ts through `InterfaceHost`.
  *
- * Layout (docs/ui-design.md): top left, the wordmark, library, actions menu,
- * full screen and the drawing's name; top right, layers, brushes and the
+ * Layout (docs/ui-design.md): top left, the wordmark, library, actions menu
+ * and the drawing's name; top right, layers, brushes and the
  * current color (which opens the palette); the right edge, the side bar:
  * size, the hotbar (eyedropper, eraser, brush shortcuts), rotation, and
  * optionally undo/redo. Panels open beside the side bar and close when the
@@ -63,10 +63,26 @@ export interface Interface {
   render(): void;
 }
 
-/** The size slider: 0–1 → 1–120 px, squared so small sizes get most of the travel. */
-const MAX_SIZE = 120;
-const sizeFrom = (t: number) => Math.max(1, Math.round(1 + t * t * (MAX_SIZE - 1)));
-const sliderFrom = (size: number) => Math.sqrt((size - 1) / (MAX_SIZE - 1));
+/**
+ * The size slider's top: half the drawing's longest side, so a big canvas
+ * gets big brushes and a small one keeps its whole travel for small sizes.
+ * At least 32, at most the engine's limit. (Typed sizes may go past it, up
+ * to the limit; the handle then sits at the top.)
+ */
+const ENGINE_MAX_SIZE = 1024;
+const slidableMax = (width: number, height: number) =>
+  Math.min(ENGINE_MAX_SIZE, Math.max(32, Math.round(Math.max(width, height) / 2)));
+/**
+ * Slider position (0–1) ↔ size (1 px to `max`), on a logarithmic curve:
+ * each bit of travel multiplies the size by the same factor, so going from
+ * 2 to 4 px takes as much travel as 100 to 200. That keeps fine control of
+ * small sizes however high the top is.
+ */
+const sizeFrom = (t: number, max: number) => Math.max(1, Math.round(max ** t));
+const sliderFrom = (size: number, max: number) =>
+  Math.min(1, Math.log(Math.max(1, size)) / Math.log(max));
+/** A typed rotation, wrapped into the slider's range: −180° to 180°. */
+const wrapDegrees = (degrees: number) => ((((Math.round(degrees) + 180) % 360) + 360) % 360) - 180;
 /** The hotbar's brush shortcuts (customizable later: docs/ui-design.md). */
 const SHORTCUTS = ["pixel", "round"];
 
@@ -93,6 +109,7 @@ const el = <T extends HTMLElement>(id: string) => {
 
 export function createInterface(host: InterfaceHost): Interface {
   const { doc, renderer, source, act } = host;
+  const maxSize = slidableMax(doc.width, doc.height);
 
   // ----- tool state -------------------------------------------------------------
 
@@ -132,42 +149,6 @@ export function createInterface(host: InterfaceHost): Interface {
   el("open-actions").onclick = () => group.toggle(panels.actions);
   el("open-library").onclick = () => host.showLibrary();
 
-  // ----- full screen ----------------------------------------------------------------
-  // Like a video player's button: the page takes the whole screen, browser
-  // bars and all gone. Safari before 16.4 only knows the webkit-prefixed
-  // names. Browsers that can't do it at all (iPhone Safari, for one) don't
-  // get the button.
-
-  const fullscreenButton = el<IconButton>("fullscreen");
-  const prefixed = document as Document & {
-    webkitFullscreenEnabled?: boolean;
-    webkitFullscreenElement?: Element | null;
-    webkitExitFullscreen?: () => void;
-  };
-  const root = document.documentElement as HTMLElement & {
-    webkitRequestFullscreen?: () => void;
-  };
-  const isFullscreen = () =>
-    Boolean(document.fullscreenElement ?? prefixed.webkitFullscreenElement);
-  fullscreenButton.hidden = !(document.fullscreenEnabled || prefixed.webkitFullscreenEnabled);
-  fullscreenButton.onclick = () => {
-    // The standard calls return promises that reject if the browser says no
-    // (it only allows this right after a tap); nothing to do then.
-    const ignore = () => {};
-    if (isFullscreen()) {
-      if (document.exitFullscreen) document.exitFullscreen().catch(ignore);
-      else prefixed.webkitExitFullscreen?.();
-    } else if (root.requestFullscreen) {
-      root.requestFullscreen().catch(ignore);
-    } else {
-      root.webkitRequestFullscreen?.();
-    }
-  };
-  // Leaving can also happen without the button (Esc, a system gesture).
-  for (const type of ["fullscreenchange", "webkitfullscreenchange"]) {
-    document.addEventListener(type, () => render());
-  }
-
   // ----- brushes ------------------------------------------------------------------
 
   /** Each preset's preview: a short wave drawn with it by the real engine. */
@@ -176,7 +157,7 @@ export function createInterface(host: InterfaceHost): Interface {
   function choosePreset(p: Preset) {
     preset = p;
     size = p.brush.size;
-    sizeSlider.value = sliderFrom(size);
+    sizeSlider.value = sliderFrom(size, maxSize);
     eyedropper = false;
     render();
   }
@@ -191,17 +172,29 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- side bar -----------------------------------------------------------------
 
-  sizeSlider.value = sliderFrom(size);
+  type ValueEvent = CustomEvent<{ value: number }>;
+  sizeSlider.value = sliderFrom(size, maxSize);
   sizeSlider.addEventListener("slide", (e) => {
-    size = sizeFrom((e as CustomEvent<{ value: number }>).detail.value);
+    size = sizeFrom((e as ValueEvent).detail.value, maxSize);
     render();
     showTip(sizeSlider);
   });
+  // A typed size: whole pixels, 1 to the engine's limit.
+  sizeSlider.addEventListener("enter", (e) => {
+    size = Math.min(ENGINE_MAX_SIZE, Math.max(1, Math.round((e as ValueEvent).detail.value)));
+    sizeSlider.value = sliderFrom(size, maxSize);
+    render();
+  });
   rotationSlider.value = 0.5;
   rotationSlider.addEventListener("slide", (e) => {
-    rotation = Math.round(((e as CustomEvent<{ value: number }>).detail.value - 0.5) * 360);
+    rotation = Math.round(((e as ValueEvent).detail.value - 0.5) * 360);
     render();
     showTip(rotationSlider);
+  });
+  rotationSlider.addEventListener("enter", (e) => {
+    rotation = wrapDegrees((e as ValueEvent).detail.value);
+    rotationSlider.value = rotation / 360 + 0.5;
+    render();
   });
   for (const slider of [sizeSlider, rotationSlider]) {
     slider.addEventListener("slide-end", hideTip);
@@ -467,10 +460,6 @@ export function createInterface(host: InterfaceHost): Interface {
     const depth = doc.historyDepth;
     el<IconButton>("undo").toggleAttribute("disabled", depth.undo === 0);
     el<IconButton>("redo").toggleAttribute("disabled", depth.redo === 0);
-
-    const full = isFullscreen();
-    fullscreenButton.icon = full ? "contract" : "expand";
-    fullscreenButton.label = full ? "leave full screen" : "full screen";
   }
 
   /** The brush to draw with: the preset, at the chosen size. */

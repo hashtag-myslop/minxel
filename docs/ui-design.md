@@ -125,8 +125,7 @@ touched constantly while drawing go on the **right**, in the right thumb's
 reach. (Procreate has the same option as "right-hand interface".)
 
 - **Top left:** the wordmark, **library** (Procreate's "Gallery"), **actions**
-  (save, export, import, new, settings), **full screen**, and the drawing's
-  name.
+  (save, export, import, new, settings), and the drawing's name.
 - **Top right:** what you draw with: **layers**, **brushes**, and the
   **current color** as a swatch that opens the **palette** (brushes sit
   next to the color: owner, 2026-12-26).
@@ -182,8 +181,14 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   enlarged to 32 CSS px, huge ones shrunk to 200.
 - **Layers and brushes swapped**, so brushes sit next to the color.
 - **Library:** tapping a drawing's thumbnail opens it.
-- **Full screen** button (top left), where the browser allows it: iPad
-  Safari 16.4+ and desktop browsers; not iPhone.
+- **Typing a value:** the size and rotation labels are text fields; tap
+  one to type an exact number. Typed sizes may exceed the slider's top, up
+  to the engine's 1024.
+- **Size range:** the slider's top is half the drawing's longest side (at
+  least 32, at most 1024), on a logarithmic curve so small sizes keep
+  their precision.
+- **Full screen: tabled (owner).** Tried a button; iOS Firefox doesn't
+  support it, and hosts (plugins elsewhere) will own the page anyway.
 - **Removing a color the drawing uses** asks what replaces it: another
   palette color or transparent. The answer is one palette-chain undo step
   that also brings the pixels back (architecture.md, "History chains").

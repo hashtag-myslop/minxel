@@ -6,6 +6,12 @@
  *
  * Dragging sends `slide` with `{ value }` on every move, and `slide-end`
  * when the finger or pen lets go.
+ *
+ * The label is also a text field: tapping it brings up the keyboard to type
+ * an exact number (the field widens leftward while typing). Return or
+ * leaving the field sends `enter` with `{ value }`, the number typed; the
+ * host turns it into a slider position. Escape, or anything that isn't a
+ * number, changes nothing.
  */
 import { css, html, LitElement } from "lit";
 import { base, emit, handle } from "./shared";
@@ -39,11 +45,36 @@ export class VSlider extends LitElement {
         width: var(--mx-tap);
       }
       .label {
+        position: relative;
+        width: 100%;
+        height: 18px;
+      }
+      /* The label text, which is an input: looks like plain text until
+         tapped, then widens to the left (over the canvas) for typing. */
+      input {
+        position: absolute;
+        right: 0;
+        top: 0;
+        width: 100%;
+        height: 18px;
+        padding: 0;
+        border: none;
+        background: none;
+        text-align: center;
         font-family: var(--mx-font-small);
         font-size: 11px;
         font-weight: 500;
         color: var(--mx-text-strong);
-        line-height: 18px;
+        cursor: text;
+      }
+      input:focus {
+        width: 64px;
+        padding: 0 4px;
+        text-align: right;
+        background: var(--mx-paper);
+        box-shadow: var(--mx-shadow);
+        outline: 2px solid var(--mx-focus);
+        z-index: 1;
       }
       .slider {
         position: relative;
@@ -75,8 +106,44 @@ export class VSlider extends LitElement {
     emit(this, "slide", { value: this.value });
   }
 
+  /** The number in the label when typing began (the label minus its unit). */
+  #typingFrom = "";
+
+  #focus(e: FocusEvent) {
+    const input = e.currentTarget as HTMLInputElement;
+    this.#typingFrom = String(Number.parseFloat(this.label));
+    input.value = this.#typingFrom;
+    input.select();
+  }
+
+  #blur(e: FocusEvent) {
+    const input = e.currentTarget as HTMLInputElement;
+    const typed = input.value.trim();
+    input.value = this.label; // back to the label; the host updates it
+    if (typed === this.#typingFrom) return;
+    const value = Number.parseFloat(typed);
+    if (Number.isFinite(value)) emit(this, "enter", { value });
+  }
+
+  #key(e: KeyboardEvent) {
+    const input = e.currentTarget as HTMLInputElement;
+    if (e.key === "Escape") input.value = this.#typingFrom; // = no change
+    if (e.key === "Enter" || e.key === "Escape") input.blur();
+  }
+
   override render() {
-    const label = html`<div class="label">${this.label}</div>`;
+    const label = html`<div class="label">
+      <input
+        type="text"
+        inputmode="decimal"
+        enterkeyhint="done"
+        aria-label="type a value"
+        .value=${this.label}
+        @focus=${this.#focus}
+        @blur=${this.#blur}
+        @keydown=${this.#key}
+      />
+    </div>`;
     return html`
       ${this.labelBelow ? "" : label}
       <div
