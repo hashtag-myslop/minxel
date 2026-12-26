@@ -21,17 +21,23 @@
     * { border-radius: 0; box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; }
 
-    /* Themes: the workspace checker, and the color "glass" is made of. */
+    /* Themes. --center: the radial's center color (bright on light, dark
+       on dark). --ui: the workspace's primary UI color (the panels), for
+       the outline and glow. --accent: the UI accent. All as r, g, b. */
     body {
       --check-a: #ffffff; --check-b: #dcdcdc;
-      --veil: 255, 255, 255;   /* the glass tint, as r, g, b */
-      --shade: 0, 0, 0;        /* shadows */
+      --center: 255, 255, 255;
+      --ui: 245, 245, 245;
+      --accent: 70, 70, 86;
+      --shade: 0, 0, 0;
       --label: #2c2c30; --label-bg: rgba(245, 245, 245, 0.9);
       background: #e9e9ec; color: var(--label);
     }
     body.dark {
       --check-a: #2b2b31; --check-b: #212126;
-      --veil: 70, 70, 82;
+      --center: 10, 10, 14;
+      --ui: 46, 46, 54;
+      --accent: 196, 217, 255;
       --shade: 0, 0, 0;
       --label: #e6e6ea; --label-bg: rgba(30, 30, 36, 0.9);
       background: #18181c;
@@ -75,7 +81,7 @@
 </head>
 <body>
   <header>
-    <h1>canvas lab</h1>
+    <h1>canvas lab, round 2: radial</h1>
     <button id="theme">dark workspace</button>
   </header>
   <div class="grid" id="grid"></div>

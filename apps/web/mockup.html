@@ -179,11 +179,13 @@
        the color being made. */
     .editor { display: none; flex-direction: column; border-top: 1px solid var(--line); }
     .editor.open { display: flex; }
-    .bar-label { font-size: 12px; padding: 4px 6px 2px; }
-    .hslider { position: relative; height: 24px; touch-action: none; }
+    .bar-label { font-size: 12px; padding: 3px 6px 0; }
+    /* Slim bars (thick enough to read the colors on) with the handles
+       overhanging them. Handles have no border, only a shadow. */
+    .hslider { position: relative; height: 12px; margin: 6px 0; touch-action: none; }
     .hslider .thumb {
       position: absolute; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
-      border-radius: 50%; box-shadow: 0 0 0 2px var(--paper), 0 1px 1.2mm rgba(0, 0, 0, 0.5);
+      border-radius: 50%; box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.55);
     }
     /* Was / now: the color before editing and the color being made. */
     .was-now { display: grid; grid-template-columns: 1fr 1fr; height: 30px; }

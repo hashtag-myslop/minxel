@@ -18,68 +18,86 @@ interface Treatment {
   soften?: string;
 }
 
-const veil = (alpha: number) => `rgba(var(--veil), ${alpha})`;
+// Building blocks, in the theme's colors (see canvas-lab.html).
+const center = (alpha: number) => `rgba(var(--center), ${alpha})`;
+const ui = (alpha: number) => `rgba(var(--ui), ${alpha})`;
+const accent = (alpha: number) => `rgba(var(--accent), ${alpha})`;
 const shade = (alpha: number) => `rgba(var(--shade), ${alpha})`;
 
+/**
+ * A radial sheet: `peak` opacity at the center falling to `edge` at the
+ * edges, over a `base` opacity everywhere. `shape` is the CSS gradient
+ * shape (e.g. "ellipse farthest-corner").
+ */
+const radial = (peak: number, edge: number, base = 0, shape = "ellipse at center") =>
+  `background: radial-gradient(${shape}, ${center(peak)}, ${center(edge)})${base ? `, ${center(base)}` : ""}`;
+/** A 1 px outline outside the canvas, in the primary UI color. */
+const outline = (alpha = 1) => `0 0 0 1px ${ui(alpha)}`;
+/** The drop shadow that marks the edges where the radial fades out. */
+const drop = `0 2px 6px ${shade(0.32)}`;
+const shadows = (...parts: string[]) => `box-shadow: ${parts.join(", ")}`;
+
 const TREATMENTS: Treatment[] = [
-  { name: "bare", note: "nothing: the checker shows straight through", canvas: "" },
   {
-    name: "shadow",
-    note: "a soft drop shadow only",
-    canvas: `box-shadow: 0 2px 6px ${shade(0.3)}`,
+    name: "radial (round 1, F)",
+    note: "the starting point: bright middle, thin edges, shadow",
+    canvas: `${radial(0.55, 0.12)}; ${shadows(drop)}`,
   },
   {
-    name: "veil 20%",
-    note: "a faint tinted sheet + shadow (the last mockup)",
-    canvas: `background: ${veil(0.2)}; box-shadow: 0 2px 6px ${shade(0.3)}`,
+    name: "radial + outline",
+    note: "F with a 1 px outline in the UI color",
+    canvas: `${radial(0.55, 0.12)}; ${shadows(outline(), drop)}`,
   },
   {
-    name: "veil 45%",
-    note: "a stronger sheet: the checker fades, still there",
-    canvas: `background: ${veil(0.45)}; box-shadow: 0 2px 6px ${shade(0.3)}`,
+    name: "radial + base 20%",
+    note: "a 20% sheet everywhere, the radial on top, outline",
+    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(outline(), drop)}`,
   },
   {
-    name: "old minxel",
-    note: "the 2023 standalone: 65% sheet, 1.4 mm shadow",
-    canvas: `background: ${veil(0.65)}; box-shadow: 0 0 1.4mm ${shade(0.4)}`,
+    name: "radial + base 35%",
+    note: "more translucency throughout: the checker quieter",
+    canvas: `${radial(0.45, 0, 0.35)}; ${shadows(outline(), drop)}`,
   },
   {
-    name: "radial",
-    note: "sheet brighter in the middle, thinner at the edges",
-    canvas: `background: radial-gradient(ellipse at center, ${veil(0.55)}, ${veil(0.12)}); box-shadow: 0 2px 6px ${shade(0.3)}`,
+    name: "wide falloff",
+    note: "the radial reaches the corners: gentle, even",
+    canvas: `${radial(0.6, 0.05, 0.12, "ellipse farthest-corner at center")}; ${shadows(outline(), drop)}`,
   },
   {
-    name: "radial, inverse",
-    note: "clear middle, sheet thickening toward the edges",
-    canvas: `background: radial-gradient(ellipse at center, ${veil(0.08)} 40%, ${veil(0.5)}); box-shadow: 0 2px 6px ${shade(0.3)}`,
+    name: "tight falloff",
+    note: "the radial ends well inside the edges: a lit middle",
+    canvas: `${radial(0.6, 0, 0.15, "ellipse closest-side at center")}; ${shadows(outline(), drop)}`,
   },
   {
-    name: "lifted",
-    note: "a light sheet + two shadows: wide ambient, tight key",
-    canvas: `background: ${veil(0.3)}; box-shadow: 0 0 22px ${shade(0.16)}, 0 3px 5px ${shade(0.28)}`,
+    name: "radial + UI glow",
+    note: "outline and a soft halo in the UI color",
+    canvas: `${radial(0.5, 0.1, 0.12)}; ${shadows(outline(), `0 0 10px 2px ${ui(0.8)}`, drop)}`,
   },
   {
-    name: "softened workspace",
-    note: "clear canvas; the workspace around it is dimmed instead",
-    canvas: `box-shadow: 0 2px 6px ${shade(0.3)}`,
-    soften: `background: ${veil(0.55)}`,
+    name: "radial + lifted",
+    note: "base 20%, outline, wide ambient + tight key shadows",
+    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(outline(), `0 0 22px ${shade(0.18)}`, `0 3px 5px ${shade(0.28)}`)}`,
   },
   {
-    name: "softened + veil",
-    note: "workspace dimmed, a faint sheet on the canvas",
-    canvas: `background: ${veil(0.22)}; box-shadow: 0 2px 6px ${shade(0.3)}`,
-    soften: `background: ${veil(0.45)}`,
+    name: "hairline",
+    note: "base 20% radial with a half-pixel outline (1 device px on retina)",
+    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(`0 0 0 0.5px ${ui(1)}`, drop)}`,
   },
   {
-    name: "spotlight",
-    note: "workspace darkens away from the canvas (radial)",
-    canvas: `background: ${veil(0.2)}; box-shadow: 0 2px 6px ${shade(0.3)}`,
-    soften: `background: radial-gradient(ellipse at center, transparent 35%, ${shade(0.18)})`,
+    name: "accent outline",
+    note: "outline in the accent (slate / sky) instead of the UI color",
+    canvas: `${radial(0.5, 0, 0.2)}; ${shadows(`0 0 0 1px ${accent(0.7)}`, drop)}`,
   },
   {
-    name: "glow",
-    note: "a light halo instead of a shadow",
-    canvas: `background: ${veil(0.3)}; box-shadow: 0 0 14px 2px ${veil(0.9)}, 0 1px 3px ${shade(0.25)}`,
+    name: "radial + softened workspace",
+    note: "base 15% radial; the workspace dimmed around it",
+    canvas: `${radial(0.5, 0, 0.15)}; ${shadows(outline(), drop)}`,
+    soften: `background: ${ui(0.45)}`,
+  },
+  {
+    name: "strong falloff",
+    note: "high contrast: very bright middle, nearly clear edges",
+    canvas: `${radial(0.8, 0.02, 0.05)}; ${shadows(outline(), drop)}`,
   },
 ];
 

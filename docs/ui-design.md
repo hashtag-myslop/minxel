@@ -66,12 +66,15 @@ Second round (2026-12-26):
   color); in the palette it stands out by being larger, in front, with a
   shadow.
 - **Color editor, after the standalone minxel:** hue / saturation / value
-  bars across the whole panel, labels above each bar; handles filled with
-  the color being made, with a drop shadow (all slider handles get one).
+  bars across the whole panel, labels above each bar. The bars are slim
+  (still thick enough to read the colors on) and the handles overhang them;
+  handles are filled with the color being made, with a drop shadow and **no
+  border** (all slider handles get the shadow).
 - **Was / now:** the editor shows the color before editing next to the one
   being made. Editing recolors the drawing live; **revert** puts it back;
-  **add as new** keeps the original swatch (and the drawing) as it was and
-  adds the new color as another swatch.
+  **add as new** adds the new color as another swatch _and_ reverts the
+  original (so the drawing is as it was). The standalone minxel did this
+  differently; this is deliberate.
 - **The canvas** must separate clearly from the workspace without a border
   or padding: the drawing's edge is the canvas's edge. Treatments are being
   compared in the **canvas lab** (`apps/web/canvas-lab.html`, at
@@ -79,6 +82,13 @@ Second round (2026-12-26):
   shadows, a softened workspace, on light and dark workspaces. The owner
   will be particular about this one: it's the core element. (The old
   minxel's final look was a compromise between light and dark themes.)
+  **Direction after round 1:** a **radial** sheet, **bright in the middle on
+  light themes, dark in the middle on dark ones**, with a **drop shadow**
+  marking the edges where it fades out, and possibly a **1 px outline**,
+  with the radial, in the workspace's primary UI color. Round 2 of the lab
+  iterates on these, some with a base translucency under the radial.
+- **Borders, in general:** avoid them. Separation comes from shadows,
+  translucency and spacing; the one candidate is the canvas's 1 px outline.
 
 **Planned (owner):**
 
