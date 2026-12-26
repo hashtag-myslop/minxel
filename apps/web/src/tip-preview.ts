@@ -1,0 +1,264 @@
+/**
+ * The brush tip preview: while the size or rotation slider moves, a fixed
+ * box beside the side bar shows one dab of the brush as it stands (size,
+ * rotation, color), drawn by the real engine, as it would land on the
+ * canvas at the current zoom and view rotation.
+ *
+ * The box never changes size; the extremes get their own cues instead
+ * (owner, 2026-12-26):
+ * - **Small tips** are magnified, up to `MAX_ZOOM`× (so a 1 px brush is a
+ *   big block), until the tip spans about half the box, and a pixel grid
+ *   fades in once pixels are big enough to see as cells.
+ * - **Big tips** stay at their true size: the box shows the part that fits,
+ *   and where the tip runs past the box, its outline continues over the
+ *   canvas (`outline`, a full-window overlay), so its reach is visible.
+ * In between, the tip shows at exactly its size on the canvas.
+ */
+import type { Brush, MinxelCore } from "@minxel/core";
+
+/** The box's side, in CSS px. */
+const BOX = 120;
+/** The most a small tip is magnified (CSS px per document pixel). */
+const MAX_ZOOM = 32;
+/** A magnified tip grows until it spans this share of the box. */
+const FILL = 0.5;
+/** The pixel grid fades in between these zooms (CSS px per document pixel). */
+const GRID_FROM = 4;
+const GRID_FULL = 8;
+
+/** What the preview needs to know about the canvas view. */
+export interface TipView {
+  /** CSS px per document pixel. */
+  readonly scale: number;
+  /** Radians, clockwise on screen. */
+  readonly rotation: number;
+}
+
+export class TipPreview {
+  readonly #box: HTMLElement;
+  readonly #canvas: HTMLCanvasElement;
+  readonly #outline: HTMLCanvasElement;
+  readonly #core: MinxelCore;
+  /** The tip at one canvas pixel per document pixel, redrawn each time. */
+  readonly #tip = document.createElement("canvas");
+
+  /**
+   * `box`: the fixed preview box, holding a canvas. `outline`: a canvas
+   * covering the window, under the box, for the outline of a tip bigger
+   * than the box.
+   */
+  constructor(box: HTMLElement, outline: HTMLCanvasElement, core: MinxelCore) {
+    const canvas = box.querySelector("canvas");
+    if (!canvas) throw new Error("the tip preview box needs a <canvas>");
+    this.#box = box;
+    this.#canvas = canvas;
+    this.#outline = outline;
+    this.#core = core;
+    box.style.width = box.style.height = `${BOX}px`;
+  }
+
+  /** Show `brush` turned by `rotation` degrees in color `ink`, beside `slider`. */
+  show(brush: Brush, rotation: number, ink: number, view: TipView, slider: Element) {
+    const dpr = window.devicePixelRatio || 1;
+
+    // ----- how big a document pixel shows ------------------------------------
+    // True size, unless the tip is small: then magnified until it spans
+    // FILL of the box, at most MAX_ZOOM. Rounded to whole device pixels so
+    // every magnified pixel is the same size.
+    const fill = (BOX * FILL) / Math.max(1, brush.size);
+    const wanted = Math.max(view.scale, Math.min(MAX_ZOOM, fill));
+    const scale = wanted > view.scale ? Math.max(1, Math.round(wanted * dpr)) / dpr : view.scale;
+
+    // ----- the tip's pixels ----------------------------------------------------
+    // Never more pixels than the screen shows: when document pixels are
+    // smaller than device pixels (zoomed out), draw the tip smaller to
+    // begin with (a 1024 px tip would otherwise cost ~8 MB per frame).
+    const detail = Math.min(1, scale * dpr);
+    const tipImage = drawTip(this.#core, { ...brush, size: brush.size * detail }, rotation, ink);
+    this.#tip.width = tipImage.width;
+    this.#tip.height = tipImage.height;
+    this.#tip.getContext("2d")?.putImageData(tipImage, 0, 0);
+    /** CSS px per pixel of `#tip`. */
+    const shown = scale / detail;
+
+    // ----- the box: the tip (and grid), clipped to it -----------------------
+    const canvas = this.#canvas;
+    const side = Math.round(BOX * dpr);
+    canvas.width = canvas.height = side;
+    canvas.style.width = canvas.style.height = `${BOX}px`;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, side, side);
+      ctx.save();
+      // Device pixels, origin at the box's middle, turned with the view,
+      // in units of tip pixels: the tip then draws at its own coordinates.
+      ctx.translate(side / 2, side / 2);
+      ctx.rotate(view.rotation);
+      ctx.scale(shown * dpr, shown * dpr);
+      ctx.translate(-this.#tip.width / 2, -this.#tip.height / 2);
+      ctx.imageSmoothingEnabled = false; // pixel art: hard edges, never blurred
+      ctx.drawImage(this.#tip, 0, 0);
+      // The pixel grid, on the tip's own pixel boundaries, fading in.
+      const grid = (scale - GRID_FROM) / (GRID_FULL - GRID_FROM);
+      if (grid > 0 && detail === 1) drawGrid(ctx, this.#tip.width, Math.min(1, grid), BOX / shown);
+      ctx.restore();
+    }
+
+    // ----- beside the slider ------------------------------------------------------
+    this.#box.hidden = false;
+    const box = slider.getBoundingClientRect();
+    this.#box.style.top = `${box.top + box.height / 2 - BOX / 2}px`;
+
+    // ----- the outline, where the tip runs past the box ---------------------
+    this.#drawOutline(shown, view.rotation, dpr);
+  }
+
+  hide() {
+    this.#box.hidden = true;
+    this.#outline.hidden = true;
+  }
+
+  /**
+   * Trace the tip's edge on the overlay, centred on the box, when the tip
+   * is bigger than the box (otherwise the box shows all of it). The trace
+   * follows pixel edges, so it steps like the tip does: every side of a
+   * painted pixel that borders an unpainted one becomes a line. Drawn
+   * twice, light then dark, to show on any color.
+   */
+  #drawOutline(shown: number, rotation: number, dpr: number) {
+    const overlay = this.#outline;
+    const tip = this.#tip;
+    overlay.hidden = true;
+    // Quick out: if even the tip's whole square fits, nothing sticks out.
+    if (tip.width * shown <= BOX) return;
+
+    // Which tip pixels are painted (alpha > 0).
+    const tctx = tip.getContext("2d");
+    if (!tctx) return;
+    const { width: tw, height: th } = tip;
+    const alpha = tctx.getImageData(0, 0, tw, th).data;
+    const painted = (x: number, y: number) =>
+      x >= 0 && y >= 0 && x < tw && y < th && (alpha[(y * tw + x) * 4 + 3] ?? 0) > 0;
+
+    // Does any painted pixel reach past the box? Its corner furthest out,
+    // turned with the view, measured from the box's middle in CSS px.
+    let left = tw;
+    let right = 0;
+    let top = th;
+    let bottom = 0;
+    for (let y = 0; y < th; y++) {
+      for (let x = 0; x < tw; x++) {
+        if (!painted(x, y)) continue;
+        left = Math.min(left, x);
+        right = Math.max(right, x + 1);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y + 1);
+      }
+    }
+    const [cos, sin] = [Math.cos(rotation), Math.sin(rotation)];
+    const reach = Math.max(
+      ...[left, right].flatMap((x) =>
+        [top, bottom].map((y) => {
+          const [dx, dy] = [(x - tw / 2) * shown, (y - th / 2) * shown];
+          return Math.max(Math.abs(dx * cos - dy * sin), Math.abs(dx * sin + dy * cos));
+        }),
+      ),
+    );
+    if (right <= left || reach <= BOX / 2) return; // all inside the box
+
+    overlay.hidden = false;
+    const w = Math.round(window.innerWidth * dpr);
+    const h = Math.round(window.innerHeight * dpr);
+    if (overlay.width !== w || overlay.height !== h) {
+      overlay.width = w;
+      overlay.height = h;
+    }
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    // One path of all the edge segments, in tip pixel coordinates.
+    const path = new Path2D();
+    for (let y = 0; y < th; y++) {
+      for (let x = 0; x < tw; x++) {
+        if (!painted(x, y)) continue;
+        if (!painted(x, y - 1)) segment(path, x, y, x + 1, y);
+        if (!painted(x, y + 1)) segment(path, x, y + 1, x + 1, y + 1);
+        if (!painted(x - 1, y)) segment(path, x, y, x, y + 1);
+        if (!painted(x + 1, y)) segment(path, x + 1, y, x + 1, y + 1);
+      }
+    }
+
+    const box = this.#box.getBoundingClientRect();
+    ctx.save();
+    // Only outside the box: the box shows the tip itself, and its glass is
+    // see-through, so an outline under it would show.
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.rect(box.left * dpr, box.top * dpr, box.width * dpr, box.height * dpr);
+    ctx.clip("evenodd");
+    ctx.translate((box.left + box.width / 2) * dpr, (box.top + box.height / 2) * dpr);
+    ctx.rotate(rotation);
+    ctx.scale(shown * dpr, shown * dpr);
+    ctx.translate(-tw / 2, -th / 2);
+    // Line widths in device pixels, whatever the scale.
+    const unit = 1 / (shown * dpr);
+    ctx.lineJoin = "miter";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = 3 * unit;
+    ctx.stroke(path);
+    ctx.strokeStyle = "rgba(20, 20, 28, 0.9)";
+    ctx.lineWidth = 1.25 * unit;
+    ctx.stroke(path);
+    ctx.restore();
+  }
+}
+
+function segment(path: Path2D, x0: number, y0: number, x1: number, y1: number) {
+  path.moveTo(x0, y0);
+  path.lineTo(x1, y1);
+}
+
+/**
+ * Pixel grid lines over the tip's square (`size` tip pixels a side) and
+ * `reach` tip pixels around it, so the grid fills the box whatever the
+ * tip's size; `strength` 0–1 fades it.
+ */
+function drawGrid(ctx: CanvasRenderingContext2D, size: number, strength: number, reach: number) {
+  const from = Math.floor(size / 2 - reach);
+  const to = Math.ceil(size / 2 + reach);
+  // One device pixel wide, whatever the current scale.
+  const unit = 1 / ctx.getTransform().a;
+  ctx.beginPath();
+  for (let i = from; i <= to; i++) {
+    ctx.moveTo(i, from);
+    ctx.lineTo(i, to);
+    ctx.moveTo(from, i);
+    ctx.lineTo(to, i);
+  }
+  ctx.lineWidth = unit;
+  ctx.strokeStyle = `rgba(60, 60, 80, ${0.28 * strength})`;
+  ctx.stroke();
+}
+
+/** The side of `drawTip`'s square for a tip of `size`: its diagonal, plus a margin. */
+const tipSide = (size: number) => Math.ceil(size * Math.SQRT2) + 2;
+
+/**
+ * One dab of `brush` at full pressure, turned by `rotation` degrees, in
+ * color `ink` (0xRRGGBB). Drawn by the real engine on a scratch document
+ * just big enough to hold any turn of the tip, so what it shows is exactly
+ * what a tap would paint.
+ */
+function drawTip(core: MinxelCore, brush: Brush, rotation: number, ink: number): ImageData {
+  const side = tipSide(brush.size);
+  const doc = core.createDocument({ width: side, height: side, colors: [ink] });
+  try {
+    doc.beginStroke(brush, 1);
+    doc.addSamples([{ x: side / 2, y: side / 2, pressure: 1, rotation, time: 0 }]);
+    doc.endStroke();
+    return new ImageData(new Uint8ClampedArray(doc.compositeRgba()), side);
+  } finally {
+    doc.dispose();
+  }
+}

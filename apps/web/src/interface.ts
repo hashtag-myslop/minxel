@@ -40,6 +40,7 @@ import {
   moveShortcut,
 } from "./hotbar";
 import type { PreviewSource } from "./preview-source";
+import { TipPreview } from "./tip-preview";
 
 /** What the interface needs from its page. */
 export interface InterfaceHost {
@@ -219,46 +220,23 @@ export function createInterface(host: InterfaceHost): Interface {
     slider.addEventListener("slide-end", hideTip);
   }
 
-  // The tip preview: while either slider moves, one dab of the brush as it
-  // stands (size, rotation, color), drawn by the real engine and shown beside
-  // the slider at the size it would land on the canvas at the current zoom
-  // and view rotation. Tips too small to make out are enlarged (pixelated)
-  // to a minimum, and huge ones shrunk to fit.
-  const tipPreview = el("tip-preview");
-  const tipCanvas = tipPreview.querySelector("canvas") as HTMLCanvasElement;
-  const TIP_MIN = 32; // CSS px: the smallest the preview shows a tip
-  const TIP_MAX = 200; // CSS px: the largest
+  // The tip preview (tip-preview.ts): while either slider moves, one dab
+  // of the brush beside it, at one draw per frame however many moves come.
+  const tipPreview = new TipPreview(el("tip-preview"), el("tip-outline"), host.core);
   let tipFrame = 0;
-  /** Draw the preview at the next frame (once, however many moves come first). */
   function showTip(slider: VSlider) {
     if (tipFrame) return;
     tipFrame = requestAnimationFrame(() => {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
       const ink = colorOf(color || pencilColor);
-      const brush = currentBrush();
-      const onScreen = tipSide(brush.size) * renderer.viewport.scale;
-      const shown = Math.min(TIP_MAX, Math.max(TIP_MIN, onScreen));
-      // Never draw more tip pixels than the preview can show: a big tip that
-      // will be shrunk to fit is drawn at that smaller size to begin with
-      // (a 1024 px tip would otherwise cost ~8 MB and several ms per frame).
-      const detail = Math.min(1, (shown * devicePixelRatio) / tipSide(brush.size));
-      const tip = drawTip(host.core, { ...brush, size: brush.size * detail }, rotation, ink);
-      tipCanvas.width = tip.width;
-      tipCanvas.height = tip.height;
-      tipCanvas.getContext("2d")?.putImageData(tip, 0, 0);
-      tipCanvas.style.width = tipCanvas.style.height = `${shown}px`;
-      tipCanvas.style.transform = `rotate(${renderer.viewport.rotation}rad)`;
-      // Beside the slider, centred on it.
-      tipPreview.hidden = false;
-      const box = slider.getBoundingClientRect();
-      tipPreview.style.top = `${box.top + box.height / 2 - tipPreview.offsetHeight / 2}px`;
+      tipPreview.show(currentBrush(), rotation, ink, renderer.viewport, slider);
     });
   }
   function hideTip() {
     cancelAnimationFrame(tipFrame);
     tipFrame = 0;
-    tipPreview.hidden = true;
+    tipPreview.hide();
   }
 
   // ----- hotbar ------------------------------------------------------------------
@@ -731,28 +709,6 @@ export function createInterface(host: InterfaceHost): Interface {
     },
     render,
   };
-}
-
-/** The side of `drawTip`'s square for a tip of `size`: its diagonal, plus a margin. */
-const tipSide = (size: number) => Math.ceil(size * Math.SQRT2) + 2;
-
-/**
- * One dab of `brush` at full pressure, turned by `rotation` degrees, in
- * color `ink` (0xRRGGBB): the tip preview's picture. Drawn by the real
- * engine on a scratch document just big enough to hold any turn of the tip,
- * so what it shows is exactly what a tap would paint.
- */
-function drawTip(core: MinxelCore, brush: Brush, rotation: number, ink: number): ImageData {
-  const side = tipSide(brush.size);
-  const doc = core.createDocument({ width: side, height: side, colors: [ink] });
-  try {
-    doc.beginStroke(brush, 1);
-    doc.addSamples([{ x: side / 2, y: side / 2, pressure: 1, rotation, time: 0 }]);
-    doc.endStroke();
-    return new ImageData(new Uint8ClampedArray(doc.compositeRgba()), side);
-  } finally {
-    doc.dispose();
-  }
 }
 
 /**

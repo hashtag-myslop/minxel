@@ -91,17 +91,24 @@
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
     [hidden] { display: none !important; }
 
-    /* The brush tip, shown beside the side bar while its sliders move:
-       one dab of the current brush, at the size it would land on screen. */
+    /* The brush tip, shown beside the side bar while its sliders move
+       (src/tip-preview.ts): a fixed box, plus a window-sized overlay for the
+       outline of a tip bigger than the box. */
     #tip-preview {
       position: fixed;
       right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
-      display: grid;
-      place-items: center;
+      overflow: hidden;
       pointer-events: none;
       z-index: 3;
     }
-    #tip-preview canvas { image-rendering: pixelated; display: block; }
+    #tip-preview canvas { display: block; }
+    #tip-outline {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
 
     /* ----- panels: beside the side bar, which stays reachable ----- */
     mx-panel {
@@ -188,6 +195,9 @@
 </head>
 <body>
   <canvas id="canvas"></canvas>
+  <!-- A big brush tip's outline, while its size slider moves: right above
+       the drawing and under every control (later elements cover it). -->
+  <canvas id="tip-outline" hidden></canvas>
 
   <!-- Top left: who and where. -->
   <div class="bar left glass">
