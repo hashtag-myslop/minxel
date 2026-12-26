@@ -148,7 +148,12 @@ async function main() {
   $("undo").onclick = () => act(() => doc.undo());
   $("redo").onclick = () => act(() => doc.redo());
   $("new-doc").onclick = async () => {
-    if (!confirm("Start a new document? The current one will be discarded.")) return;
+    // With autosave off, the stored autosave couldn't be read at startup and
+    // was left alone; starting over deletes it, so say so.
+    const discards = autosaveOff
+      ? "The current one will be discarded, and the unreadable autosave deleted."
+      : "The current one will be discarded.";
+    if (!confirm(`Start a new document? ${discards}`)) return;
     discarding = true; // no autosave may resurrect it on the way out
     try {
       await clearSession();
@@ -160,6 +165,87 @@ async function main() {
       $("notice").textContent = `couldn't start a new document: ${message(error)}`;
     }
   };
+  // ----- files ----------------------------------------------------------------
+  // Saving and exporting hand the browser a file to download. Opening reads a
+  // file, checks it opens, and makes it the autosaved session, then reloads:
+  // the same path as restoring after a reload, so there's one way in.
+
+  /** A local date and time for file names, like 2026-12-25-1430. */
+  const stamp = () => {
+    const d = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
+  };
+
+  // The most recent download's data. Kept until the next download rather
+  // than freed on a timer: iOS asks "Download?" first and reads the data
+  // only once answered, however long that takes. At most one file is held.
+  let lastDownload: string | undefined;
+
+  /** Offer bytes to the user as a downloaded file. */
+  function download(bytes: Uint8Array<ArrayBuffer>, name: string, type: string) {
+    if (lastDownload) URL.revokeObjectURL(lastDownload);
+    lastDownload = URL.createObjectURL(new Blob([bytes], { type }));
+    const link = document.createElement("a");
+    link.href = lastDownload;
+    link.download = name;
+    link.click();
+  }
+
+  $("save-file").onclick = () =>
+    act(() => {
+      const history = $<HTMLInputElement>("save-history").checked;
+      // application/octet-stream: browsers keep the .minxel name as given.
+      download(doc.save({ history }), `minxel-${stamp()}.minxel`, "application/octet-stream");
+    });
+
+  $("export-png").onclick = () =>
+    act(() => {
+      const scale = Number($<HTMLSelectElement>("export-scale").value);
+      const suffix = scale === 1 ? "" : `@${scale}x`;
+      download(doc.exportPng({ scale }), `minxel-${stamp()}${suffix}.png`, "image/png");
+    });
+
+  const fileInput = $<HTMLInputElement>("file-input");
+  // No `accept` filter: iOS greys out files whose type it doesn't know, and
+  // it doesn't know .minxel. The engine checks the contents instead.
+  $("open-file").onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = ""; // so choosing the same file again still fires
+    if (!file) return;
+    let bytes: Uint8Array;
+    let opened: MinxelDocument;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      opened = core.openDocument(bytes); // refuses anything that isn't a sound .minxel
+    } catch (error) {
+      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+      return;
+    }
+    // Keep the pencil's palette index if the opened file lists it (the color
+    // there may differ), and keep the eraser (0, never listed) as is.
+    const listed = opened.palette().map((c) => c.index);
+    const keptColor = color === 0 || listed.includes(color) ? color : (listed[0] ?? 0);
+    opened.dispose();
+    // With autosave off, the stored autosave couldn't be read at startup and
+    // was left alone in case it's recoverable. Opening a file overwrites it,
+    // so say so.
+    const replaces = autosaveOff
+      ? "It replaces the current drawing and the unreadable autosave."
+      : "It replaces the current drawing.";
+    if (!confirm(`Open ${file.name}? ${replaces}`)) return;
+    discarding = true; // no autosave may overwrite it on the way out
+    try {
+      // No view: the opened document is fitted to the screen.
+      await saveSession({ bytes, color: keptColor, savedAt: Date.now() });
+      location.reload();
+    } catch (error) {
+      discarding = autosaveOff;
+      $("notice").textContent = `couldn't open ${file.name}: ${message(error)}`;
+    }
+  };
+
   $("toggle-panel").onclick = (e) => {
     const hidden = $("panel").classList.toggle("hidden");
     (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";

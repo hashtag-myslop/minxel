@@ -7,6 +7,7 @@
 use std::fmt;
 
 use crate::document::{MAX_LAYERS, MAX_NAME_BYTES};
+use crate::format::{MAX_EXPORT_PIXELS, MAX_EXPORT_SCALE};
 use crate::layer::LayerId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,12 @@ pub enum Error {
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
+    /// `export_png` was asked for a scale outside 1 to `MAX_EXPORT_SCALE`,
+    /// or one making the image bigger than `MAX_EXPORT_PIXELS` (so which
+    /// scales work depends on the canvas size).
+    InvalidExportScale {
+        scale: u32,
+    },
     /// Saving failed inside an encoder. Shouldn't happen; reported rather
     /// than panicking.
     SaveFailed(String),
@@ -100,6 +107,10 @@ impl fmt::Display for Error {
                 )
             }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
+            Error::InvalidExportScale { scale } => write!(
+                f,
+                "can't export at {scale}×: the scale must be 1 to {MAX_EXPORT_SCALE} and the image at most {MAX_EXPORT_PIXELS} pixels"
+            ),
             Error::SaveFailed(why) => write!(f, "saving failed: {why}"),
         }
     }

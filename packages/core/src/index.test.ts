@@ -229,6 +229,25 @@ describe("MinxelDocument", () => {
     expect(hashes).toEqual(golden.hashes);
   });
 
+  it("saves without history and exports indexed PNGs", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.setPixel(1, 1, 2);
+    doc.endEdit();
+    const flat = core.openDocument(doc.save({ history: false }));
+    expect(flat.historyDepth).toEqual({ undo: 0, redo: 0 });
+    expect(Array.from(flat.compositeRgba())).toEqual(Array.from(doc.compositeRgba()));
+    const png = doc.exportPng({ scale: 2 });
+    // The PNG signature, then the IHDR chunk: width and height, big-endian.
+    expect(Array.from(png.slice(1, 4))).toEqual([0x50, 0x4e, 0x47]); // "PNG"
+    const view = new DataView(png.buffer, png.byteOffset);
+    expect([view.getUint32(16), view.getUint32(20)]).toEqual([32, 16]);
+    expect(png[25]).toBe(3); // color type 3: indexed
+    expect(() => doc.exportPng({ scale: 0 })).toThrow("can't export");
+    flat.dispose();
+    doc.dispose();
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

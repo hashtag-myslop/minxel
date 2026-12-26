@@ -297,10 +297,17 @@ export class MinxelDocument {
    * The whole document as `.minxel` file bytes (a zip: manifest, one indexed
    * PNG per layer, and every history chain). See docs/file-format.md.
    * Throws during a stroke: end or cancel the edit first.
+   *
+   * `{ history: false }` saves the same picture, palette and layers without
+   * any undo/redo (and so without deleted layers, which live in history):
+   * for handing a finished piece on, or a smaller file. This document keeps
+   * its own history either way.
    */
-  save(): Uint8Array<ArrayBuffer> {
+  save(options: { history?: boolean } = {}): Uint8Array<ArrayBuffer> {
     // A fresh copy out of engine memory (see compositeRgba).
-    return this.#wasm.toBytes() as Uint8Array<ArrayBuffer>;
+    const bytes =
+      options.history === false ? this.#wasm.toBytesWithoutHistory() : this.#wasm.toBytes();
+    return bytes as Uint8Array<ArrayBuffer>;
   }
 
   /**
@@ -380,6 +387,18 @@ export class MinxelDocument {
     // wasm-bindgen always copies a returned Vec<u8> into a fresh, unshared
     // ArrayBuffer, so the narrower type is accurate.
     return this.#wasm.compositeRgba() as Uint8Array<ArrayBuffer>;
+  }
+
+  /**
+   * The visible layers flattened into an 8-bit indexed PNG file: the
+   * document's palette is the PNG's palette, index 0 transparent, so any
+   * viewer shows the true colors and pixel-art tools read the palette back.
+   * `scale` (a whole number, default 1, up to 64) enlarges each pixel to a
+   * block, for sharing small pixel art; the image may be at most 64 Mpx.
+   * Throws during a stroke.
+   */
+  exportPng(options: { scale?: number } = {}): Uint8Array<ArrayBuffer> {
+    return this.#wasm.exportPng(options.scale ?? 1) as Uint8Array<ArrayBuffer>;
   }
 
   /** Free the document's WebAssembly memory. The object is unusable afterwards. */

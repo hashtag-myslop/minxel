@@ -80,24 +80,41 @@ const RENAME: u8 = 3;
 // Generic over `W: Write`, so the same code can write into a Vec (tests) or
 // straight into a zip entry (saving).
 
-pub(crate) fn encode<W: Write>(doc: &Document, out: W) -> std::io::Result<()> {
+/// Write `history.bin`: the palette chain, the layers chain, then each
+/// layer's chain, in the layout described above.
+///
+/// With `keep_history` false, every chain is written empty: the same layout,
+/// so files saved without history need nothing special to read.
+pub(crate) fn encode<W: Write>(doc: &Document, out: W, keep_history: bool) -> std::io::Result<()> {
     let mut w = Writer::new(out);
-    write_chain(&mut w, &doc.palette_history, write_slot_change);
-    write_chain(&mut w, &doc.layers_history, write_layer_op);
+    write_chain(
+        &mut w,
+        &doc.palette_history,
+        keep_history,
+        write_slot_change,
+    );
+    write_chain(&mut w, &doc.layers_history, keep_history, write_layer_op);
     w.len(doc.layers.len());
     for layer in &doc.layers {
-        write_chain(&mut w, layer.history(), write_tile_edit);
+        write_chain(&mut w, layer.history(), keep_history, write_tile_edit);
     }
     w.finish().map(|_| ())
 }
 
 /// A chain is its undo stack then its redo stack. `entry` writes one entry.
-/// (`impl Fn` means "any function or closure with this signature".)
+/// (`impl Fn` means "any function or closure with this signature".) Without
+/// `keep`, both stacks are written empty.
 fn write_chain<W: Write, E>(
     w: &mut Writer<W>,
     history: &History<E>,
+    keep: bool,
     entry: impl Fn(&mut Writer<W>, &E),
 ) {
+    if !keep {
+        w.len(0);
+        w.len(0);
+        return;
+    }
     let (undo, redo) = history.stacks();
     for stack in [undo, redo] {
         w.len(stack.len());
@@ -168,7 +185,8 @@ fn write_layer_blob<W: Write>(w: &mut Writer<W>, layer: &Layer) {
         // `filter` above guarantees the tile exists.
         w.raw(&raster.tile(i).expect("painted tile")[..]);
     }
-    write_chain(w, layer.history(), write_tile_edit);
+    // Only reached when history is kept (a deleted layer lives in history).
+    write_chain(w, layer.history(), true, write_tile_edit);
 }
 
 // ----- decoding ---------------------------------------------------------------
