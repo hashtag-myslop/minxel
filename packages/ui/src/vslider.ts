@@ -4,7 +4,8 @@
  * that has a shadow and no border. `value` runs from 0 (bottom) to 1 (top);
  * the host maps it to sizes or angles. `label` is shown above or below.
  *
- * Dragging sends `slide` with `{ value }` on every move.
+ * Dragging sends `slide` with `{ value }` on every move, and `slide-end`
+ * when the finger or pen lets go.
  */
 import { css, html, LitElement } from "lit";
 import { base, emit, handle } from "./shared";
@@ -87,6 +88,7 @@ export class VSlider extends LitElement {
         @pointermove=${(e: PointerEvent) => {
           if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) this.#drag(e);
         }}
+        @lostpointercapture=${() => emit(this, "slide-end")}
       >
         <div class="track"></div>
         <div class="handle" style="top: calc(11px + ${1 - this.value} * (100% - 22px))"></div>

@@ -96,6 +96,19 @@
     #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
     #undo-redo[hidden] { display: none; }
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
+    [hidden] { display: none !important; }
+
+    /* The brush tip, shown beside the side bar while its sliders move:
+       one dab of the current brush, at the size it would land on screen. */
+    #tip-preview {
+      position: fixed;
+      right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      z-index: 3;
+    }
+    #tip-preview canvas { image-rendering: pixelated; display: block; }
 
     /* ----- panels: beside the side bar, which stays reachable ----- */
     mx-panel {
@@ -153,7 +166,9 @@
     .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; }
     .card { background: var(--mx-alt); box-shadow: var(--mx-shadow); display: flex; flex-direction: column; }
     .card.open { box-shadow: inset 0 0 0 2px var(--mx-slate), var(--mx-shadow); }
+    .card .thumb-button { display: block; width: 100%; border: none; padding: 0; background: none; cursor: pointer; }
     .card .thumb {
+      display: block;
       width: 100%;
       height: 128px;
       object-fit: contain;
@@ -185,13 +200,15 @@
     <span class="wordmark">minxel.</span>
     <mx-icon-button id="open-library" icon="library" label="library"></mx-icon-button>
     <mx-icon-button id="open-actions" icon="more" label="actions"></mx-icon-button>
+    <!-- Hidden where the browser can't go full screen (see interface.ts). -->
+    <mx-icon-button id="fullscreen" icon="expand" label="full screen" hidden></mx-icon-button>
     <span id="doc-name"></span>
   </div>
 
   <!-- Top right: what you draw with. -->
   <div class="bar right glass">
-    <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
     <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
+    <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
     <button id="current-color" title="palette"></button>
   </div>
 
@@ -208,6 +225,9 @@
       <mx-icon-button id="redo" icon="redo" quiet label="redo"></mx-icon-button>
     </div>
   </aside>
+
+  <!-- While the size or rotation slider moves: the brush tip, beside it. -->
+  <div id="tip-preview" class="glass" hidden><canvas></canvas></div>
 
   <!-- Panels. -->
   <mx-panel id="palette-panel" heading="palette" pinnable>

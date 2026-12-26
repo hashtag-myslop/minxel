@@ -8,7 +8,10 @@
 //! chain        = undo stack, redo stack     (each: count, then entries in push
 //!                                            order; the LAST entry is the one
 //!                                            undo/redo applies next)
-//! palette entry= slot index, r, g, b, listed        (index/r/g/b/listed are single bytes)
+//! palette entry= slot index, r, g, b, listed, replacement
+//!                (single bytes; replacement = 0 for none, or 1 then the
+//!                 replacing index, 0 meaning transparent. Format version 2
+//!                 on: version 1 entries end after `listed`)
 //! layers entry = tag byte, then:
 //!                  0 Insert: position, layer blob
 //!                  1 Remove: position
@@ -53,6 +56,8 @@ pub(crate) struct Bounds {
     pub tile_count: usize,
     /// Palette slots, including index 0. Every stored pixel must be below this.
     pub palette_len: usize,
+    /// The file's format version, for entries whose layout has changed.
+    pub version: u32,
 }
 
 impl Bounds {
@@ -125,11 +130,19 @@ fn write_chain<W: Write, E>(
 }
 
 fn write_slot_change<W: Write>(w: &mut Writer<W>, change: &SlotChange) {
-    let Slot { color, listed } = change.slot;
+    let Slot {
+        color,
+        listed,
+        replaced_by,
+    } = change.slot;
     for byte in [change.index, color.r, color.g, color.b] {
         w.u8(byte);
     }
     w.bool(listed);
+    w.bool(replaced_by.is_some());
+    if let Some(target) = replaced_by {
+        w.u8(target);
+    }
 }
 
 fn write_layer_op<W: Write>(w: &mut Writer<W>, op: &LayerOp) {
@@ -281,9 +294,25 @@ fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error
     }
     let color = Rgb::new(r.u8()?, r.u8()?, r.u8()?);
     let listed = r.bool()?;
+    // Version 1 had no replacements.
+    let replaced_by = if bounds.version >= 2 && r.bool()? {
+        let target = r.u8()?;
+        if target as usize >= bounds.palette_len {
+            return Err(Error::InvalidFile(format!(
+                "history: palette entry replaced by missing slot {target}"
+            )));
+        }
+        Some(target)
+    } else {
+        None
+    };
     Ok(SlotChange {
         index,
-        slot: Slot { color, listed },
+        slot: Slot {
+            color,
+            listed,
+            replaced_by,
+        },
     })
 }
 

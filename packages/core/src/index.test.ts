@@ -254,6 +254,30 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("replaces a removed color, finds colors in use and picks them", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.drawLine(0, 0, 3, 0, 2); // red
+    doc.endEdit();
+    expect(doc.colorInUse(2)).toBe(true);
+    expect(doc.colorInUse(1)).toBe(false);
+    expect(doc.colorAt(1.7, 0.2)).toBe(2); // fractions round down
+    expect(doc.colorAt(Number.NaN, 0)).toBe(0);
+    expect(doc.colorAt(-1, 0)).toBe(0);
+
+    doc.removeColorReplacing(2, 1); // red → ink
+    expect(doc.palette()).toEqual([{ index: 1, color: INK }]);
+    expect(doc.colorAt(1, 0)).toBe(1);
+    expect(doc.resolveTable()[2]).toBe(1);
+    expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0x22, 0x20, 0x34, 255]);
+    expect(() => doc.removeColorReplacing(1, 2)).toThrow();
+
+    doc.undo(); // one step brings red and its pixels back
+    expect(doc.colorAt(1, 0)).toBe(2);
+    expect(doc.resolveTable()[2]).toBe(2);
+    doc.dispose();
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

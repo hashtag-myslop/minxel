@@ -61,7 +61,13 @@ export class PreviewSource implements RenderSource {
     const rgba = this.#doc.paletteRgba();
     if (this.#preview) {
       const { index, color } = this.#preview;
-      rgba.set([(color >> 16) & 255, (color >> 8) & 255, color & 255, 255], index * 4);
+      const entry = [(color >> 16) & 255, (color >> 8) & 255, color & 255, 255];
+      // Every index showing this color: itself, and removed colors that
+      // were replaced by it.
+      const resolve = this.#doc.resolveTable();
+      for (let i = 1; i < 256; i++) {
+        if (resolve[i] === index) rgba.set(entry, i * 4);
+      }
     }
     return rgba;
   }

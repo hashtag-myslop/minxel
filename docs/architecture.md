@@ -77,6 +77,17 @@ A document has several independent history **chains**:
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
+- **Replacing a removed color is a palette change (Decided 2026-12-26).**
+  Removing a color the drawing uses asks for a replacement (another color,
+  or transparent). Rewriting the pixels would put an entry on every layer's
+  chain, and undoing the removal (palette chain) wouldn't bring them back.
+  Instead the removed slot records `replaced_by`, and everything that turns
+  indices into colors (the palette table the renderer uses, flattening,
+  export, the eyedropper) follows it. One palette-chain entry, one undo, no
+  layer touched. Replaced pixels then follow the replacement's later
+  recolors, as if painted with it. The pixels keep the old index until
+  something rewrites them; the planned history-free cleanup can fold them
+  into the replacement (see "Culling").
 - **Removed colors can still be painted with (Decided, permissive).** The engine
   accepts any existing slot for pixel edits, because replaying old strokes and
   an eyedropper need colors that have since left the palette. Hiding removed

@@ -125,9 +125,11 @@ touched constantly while drawing go on the **right**, in the right thumb's
 reach. (Procreate has the same option as "right-hand interface".)
 
 - **Top left:** the wordmark, **library** (Procreate's "Gallery"), **actions**
-  (save, export, import, new, settings), and the drawing's name.
-- **Top right:** what you draw with: **brushes**, **layers**, and the
-  **current color** as a swatch that opens the **palette**.
+  (save, export, import, new, settings), **full screen**, and the drawing's
+  name.
+- **Top right:** what you draw with: **layers**, **brushes**, and the
+  **current color** as a swatch that opens the **palette** (brushes sit
+  next to the color: owner, 2026-12-26).
 - **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
@@ -144,7 +146,11 @@ two-finger tap undo, three-finger tap redo.
 
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
   per architecture.md §6).
-- **Hotbar editing:** how shortcuts are added, removed and reordered.
+- **Hotbar editing (priority, owner 2026-12-26):** how shortcuts are added,
+  removed and reordered.
+- **Pinned panels overlap (tabled, owner 2026-12-26):** panels open in the
+  same spot, so a pinned one covers the next (pinned layers hides brushes).
+  Little in minxel needs pinning yet; revisit with the customization screen.
 
 ## 5. Built (2026-12-26)
 
@@ -167,6 +173,23 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   transparent and back), two brush shortcuts.
 - **Settings** (actions → settings): pixel grid, undo / redo buttons (off by
   default; for devices without multi-touch), kept in this browser.
+
+**Second round (owner feedback, 2026-12-26):**
+
+- **Tip preview:** while the size or rotation slider moves, one dab of the
+  brush (real engine, current color) shows beside it, at the size it would
+  land on the canvas at the current zoom and view rotation; tiny tips are
+  enlarged to 32 CSS px, huge ones shrunk to 200.
+- **Layers and brushes swapped**, so brushes sit next to the color.
+- **Library:** tapping a drawing's thumbnail opens it.
+- **Full screen** button (top left), where the browser allows it: iPad
+  Safari 16.4+ and desktop browsers; not iPhone.
+- **Removing a color the drawing uses** asks what replaces it: another
+  palette color or transparent. The answer is one palette-chain undo step
+  that also brings the pixels back (architecture.md, "History chains").
+  Unused colors are removed without asking. Afterwards the pen moves to the
+  replacement, or to the neighboring color, rather than to the eraser.
+
 - **Not yet:** the customization screen and profiles, themes beyond light,
   hotbar editing, layer thumbnails, a phone layout, hotkeys beyond undo.
   The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.

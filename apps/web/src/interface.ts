@@ -5,14 +5,14 @@
  * is armed). main.ts asks it what to draw with; drawing-level actions
  * (library, files) go back to main.ts through `InterfaceHost`.
  *
- * Layout (docs/ui-design.md): top left, the wordmark, library, actions menu
- * and the drawing's name; top right, brushes, layers and the current color
- * (which opens the palette); the right edge, the side bar: size, the hotbar
- * (eyedropper, eraser, brush shortcuts), rotation, and optionally undo/redo.
- * Panels open beside the side bar and close when the drawing is tapped,
- * unless pinned.
+ * Layout (docs/ui-design.md): top left, the wordmark, library, actions menu,
+ * full screen and the drawing's name; top right, layers, brushes and the
+ * current color (which opens the palette); the right edge, the side bar:
+ * size, the hotbar (eyedropper, eraser, brush shortcuts), rotation, and
+ * optionally undo/redo. Panels open beside the side bar and close when the
+ * drawing is tapped, unless pinned.
  */
-import { type Brush, type MinxelCore, type MinxelDocument, TILE_SIZE } from "@minxel/core";
+import type { Brush, MinxelCore, MinxelDocument } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
 import {
   type Brushes,
@@ -132,6 +132,42 @@ export function createInterface(host: InterfaceHost): Interface {
   el("open-actions").onclick = () => group.toggle(panels.actions);
   el("open-library").onclick = () => host.showLibrary();
 
+  // ----- full screen ----------------------------------------------------------------
+  // Like a video player's button: the page takes the whole screen, browser
+  // bars and all gone. Safari before 16.4 only knows the webkit-prefixed
+  // names. Browsers that can't do it at all (iPhone Safari, for one) don't
+  // get the button.
+
+  const fullscreenButton = el<IconButton>("fullscreen");
+  const prefixed = document as Document & {
+    webkitFullscreenEnabled?: boolean;
+    webkitFullscreenElement?: Element | null;
+    webkitExitFullscreen?: () => void;
+  };
+  const root = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => void;
+  };
+  const isFullscreen = () =>
+    Boolean(document.fullscreenElement ?? prefixed.webkitFullscreenElement);
+  fullscreenButton.hidden = !(document.fullscreenEnabled || prefixed.webkitFullscreenEnabled);
+  fullscreenButton.onclick = () => {
+    // The standard calls return promises that reject if the browser says no
+    // (it only allows this right after a tap); nothing to do then.
+    const ignore = () => {};
+    if (isFullscreen()) {
+      if (document.exitFullscreen) document.exitFullscreen().catch(ignore);
+      else prefixed.webkitExitFullscreen?.();
+    } else if (root.requestFullscreen) {
+      root.requestFullscreen().catch(ignore);
+    } else {
+      root.webkitRequestFullscreen?.();
+    }
+  };
+  // Leaving can also happen without the button (Esc, a system gesture).
+  for (const type of ["fullscreenchange", "webkitfullscreenchange"]) {
+    document.addEventListener(type, () => render());
+  }
+
   // ----- brushes ------------------------------------------------------------------
 
   /** Each preset's preview: a short wave drawn with it by the real engine. */
@@ -159,12 +195,54 @@ export function createInterface(host: InterfaceHost): Interface {
   sizeSlider.addEventListener("slide", (e) => {
     size = sizeFrom((e as CustomEvent<{ value: number }>).detail.value);
     render();
+    showTip(sizeSlider);
   });
   rotationSlider.value = 0.5;
   rotationSlider.addEventListener("slide", (e) => {
     rotation = Math.round(((e as CustomEvent<{ value: number }>).detail.value - 0.5) * 360);
     render();
+    showTip(rotationSlider);
   });
+  for (const slider of [sizeSlider, rotationSlider]) {
+    slider.addEventListener("slide-end", hideTip);
+  }
+
+  // The tip preview: while either slider moves, one dab of the brush as it
+  // stands (size, rotation, color), drawn by the real engine and shown beside
+  // the slider at the size it would land on the canvas at the current zoom
+  // and view rotation. Tips too small to make out are enlarged (pixelated)
+  // to a minimum, and huge ones shrunk to fit.
+  const tipPreview = el("tip-preview");
+  const tipCanvas = tipPreview.querySelector("canvas") as HTMLCanvasElement;
+  const TIP_MIN = 32; // CSS px: the smallest the preview shows a tip
+  const TIP_MAX = 200; // CSS px: the largest
+  let tipFrame = 0;
+  /** Draw the preview at the next frame (once, however many moves come first). */
+  function showTip(slider: VSlider) {
+    if (tipFrame) return;
+    tipFrame = requestAnimationFrame(() => {
+      tipFrame = 0;
+      // The pen's color, or for the eraser the color it returns to.
+      const ink = doc.palette().find((c) => c.index === (color || pencilColor))?.color ?? 0;
+      const tip = drawTip(host.core, currentBrush(), rotation, ink);
+      tipCanvas.width = tip.width;
+      tipCanvas.height = tip.height;
+      tipCanvas.getContext("2d")?.putImageData(tip, 0, 0);
+      const onScreen = tip.width * renderer.viewport.scale;
+      const shown = Math.min(TIP_MAX, Math.max(TIP_MIN, onScreen));
+      tipCanvas.style.width = tipCanvas.style.height = `${shown}px`;
+      tipCanvas.style.transform = `rotate(${renderer.viewport.rotation}rad)`;
+      // Beside the slider, centred on it.
+      tipPreview.hidden = false;
+      const box = slider.getBoundingClientRect();
+      tipPreview.style.top = `${box.top + box.height / 2 - tipPreview.offsetHeight / 2}px`;
+    });
+  }
+  function hideTip() {
+    cancelAnimationFrame(tipFrame);
+    tipFrame = 0;
+    tipPreview.hidden = true;
+  }
 
   eyedropButton.onclick = () => {
     eyedropper = !eyedropper;
@@ -248,12 +326,48 @@ export function createInterface(host: InterfaceHost): Interface {
   });
   const editColor = el<IconButton>("edit-color");
   editColor.onclick = () => {
+    palette.replacing = 0; // editing replaces an open "replace with…" question
     palette.editing = !palette.editing;
     render();
   };
+
+  // Removing a color. If the drawing uses it, the palette first asks what
+  // should take its place (another color, or transparent); otherwise it just
+  // goes. Either way it's one undo step on the palette chain.
   el("remove-color").onclick = () => {
-    if (color !== 0) act(() => doc.removeColor(color));
+    if (color === 0) return; // transparent isn't a palette color
+    if (doc.colorInUse(color)) {
+      palette.editing = false;
+      palette.replacing = color;
+      render();
+    } else {
+      removeColor(color, () => doc.removeColor(color));
+    }
   };
+  palette.addEventListener("replace", (e) => {
+    const { index, replacement } = (e as CustomEvent<{ index: number; replacement: number }>)
+      .detail;
+    palette.replacing = 0;
+    removeColor(index, () => doc.removeColorReplacing(index, replacement), replacement);
+  });
+  palette.addEventListener("cancel-replace", () => {
+    palette.replacing = 0;
+    render();
+  });
+  /**
+   * Remove color `index` with `remove`, then select what the pen should
+   * draw with next: the replacement, if one was chosen, or else the color
+   * beside it in the palette, so the pen keeps drawing.
+   */
+  function removeColor(index: number, remove: () => void, replacement = 0) {
+    const listed = doc.palette().map((c) => c.index);
+    const at = listed.indexOf(index);
+    const neighbor = listed[at + 1] ?? listed[at - 1] ?? 0;
+    act(() => {
+      remove();
+      if (color === index) selectColor(replacement || neighbor);
+    });
+  }
 
   // ----- layers -------------------------------------------------------------------
 
@@ -353,20 +467,32 @@ export function createInterface(host: InterfaceHost): Interface {
     const depth = doc.historyDepth;
     el<IconButton>("undo").toggleAttribute("disabled", depth.undo === 0);
     el<IconButton>("redo").toggleAttribute("disabled", depth.redo === 0);
+
+    const full = isFullscreen();
+    fullscreenButton.icon = full ? "contract" : "expand";
+    fullscreenButton.label = full ? "leave full screen" : "full screen";
   }
+
+  /** The brush to draw with: the preset, at the chosen size. */
+  const currentBrush = (): Brush => ({ ...preset.brush, size, pixelPerfect });
 
   return {
     get color() {
       return color;
     },
-    brush: () => ({ ...preset.brush, size, pixelPerfect }),
+    brush: currentBrush,
     get rotation() {
       return rotation;
     },
     canvasPointer(x, y) {
       group.closeUnpinned();
+      // A tap on the drawing also dismisses an unanswered "replace with…".
+      if (palette.replacing !== 0) {
+        palette.replacing = 0;
+        render();
+      }
       if (!eyedropper) return false;
-      selectColor(indexAt(doc, x, y));
+      selectColor(doc.colorAt(x, y));
       return true;
     },
     render,
@@ -374,21 +500,22 @@ export function createInterface(host: InterfaceHost): Interface {
 }
 
 /**
- * The palette index showing at document point (x, y): the topmost visible
- * layer's paint there, or 0 (transparent) if none.
+ * One dab of `brush` at full pressure, turned by `rotation` degrees, in
+ * color `ink` (0xRRGGBB): the tip preview's picture. Drawn by the real
+ * engine on a scratch document just big enough to hold any turn of the tip
+ * (its diagonal), so what it shows is exactly what a tap would paint.
  */
-function indexAt(doc: MinxelDocument, x: number, y: number): number {
-  const [px, py] = [Math.floor(x), Math.floor(y)];
-  if (px < 0 || py < 0 || px >= doc.width || py >= doc.height) return 0;
-  const across = Math.ceil(doc.width / TILE_SIZE);
-  const tile = Math.floor(py / TILE_SIZE) * across + Math.floor(px / TILE_SIZE);
-  const offset = (py % TILE_SIZE) * TILE_SIZE + (px % TILE_SIZE);
-  for (const layer of [...doc.layers()].reverse()) {
-    if (!layer.visible) continue;
-    const index = doc.tileView(layer.id, tile)?.[offset] ?? 0;
-    if (index !== 0) return index;
+function drawTip(core: MinxelCore, brush: Brush, rotation: number, ink: number): ImageData {
+  const side = Math.ceil(brush.size * Math.SQRT2) + 2;
+  const doc = core.createDocument({ width: side, height: side, colors: [ink] });
+  try {
+    doc.beginStroke(brush, 1);
+    doc.addSamples([{ x: side / 2, y: side / 2, pressure: 1, rotation, time: 0 }]);
+    doc.endStroke();
+    return new ImageData(new Uint8ClampedArray(doc.compositeRgba()), side);
+  } finally {
+    doc.dispose();
   }
-  return 0;
 }
 
 /**

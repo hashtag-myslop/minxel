@@ -5,11 +5,19 @@
  * erases), last a "+" to add a color. With `editing`, the color editor
  * opens below, for the selected swatch.
  *
- * Properties: `colors` (the listed colors, `{ index, color }`), `active`
- * (the selected index), `editing`.
+ * With `replacing` set to a color's index, the swatches give way to a
+ * question: that color is used in the drawing, so what should take its
+ * place? The choices are every other color and transparent (which erases
+ * it). The host sets `replacing` when asked to remove a color that's in use,
+ * and clears it once answered.
  *
- * Events: `select` `{ index }`, `add`, and the editor's `preview`, `commit`,
- * `revert` and `add-new` (see color-editor.ts), each with `index` added.
+ * Properties: `colors` (the listed colors, `{ index, color }`), `active`
+ * (the selected index), `editing`, `replacing` (0: not asking).
+ *
+ * Events: `select` `{ index }`, `add`, the editor's `preview`, `commit`,
+ * `revert` and `add-new` (see color-editor.ts), each with `index` added,
+ * and for the question, `replace` `{ index, replacement }` or
+ * `cancel-replace`.
  */
 import { css, html, LitElement, nothing } from "lit";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
@@ -28,12 +36,14 @@ export class Palette extends LitElement {
     colors: { attribute: false },
     active: { type: Number },
     editing: { type: Boolean },
+    replacing: { type: Number },
     original: { state: true },
   };
 
   declare colors: readonly Swatch[];
   declare active: number;
   declare editing: boolean;
+  declare replacing: number;
   /** The selected color as it was when editing it began: the editor's "was". */
   declare original: number;
 
@@ -42,6 +52,7 @@ export class Palette extends LitElement {
     this.colors = [];
     this.active = 0;
     this.editing = false;
+    this.replacing = 0;
     this.original = 0;
   }
 
@@ -98,6 +109,27 @@ export class Palette extends LitElement {
       mx-color-editor {
         border-top: 1px solid var(--mx-line);
       }
+      .question {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px 0;
+        font-size: 13px;
+        color: var(--mx-text-strong);
+      }
+      .question .chip {
+        flex: none;
+        width: 16px;
+        height: 16px;
+      }
+      .cancel {
+        display: block;
+        width: 100%;
+        padding: 8px;
+        font-size: 13px;
+        background: var(--mx-title);
+        color: var(--mx-text-strong);
+      }
     `,
   ];
 
@@ -108,6 +140,7 @@ export class Palette extends LitElement {
   }
 
   override render() {
+    if (this.replacing !== 0) return this.#renderQuestion();
     const swatch = (index: number, color: number | null, label: string) => html`
       <button
         class="swatch ${color === null ? "transparent" : ""} ${index === this.active ? "active" : ""}"
@@ -137,6 +170,32 @@ export class Palette extends LitElement {
           ></mx-color-editor>`
           : nothing
       }
+    `;
+  }
+
+  /** "Replace this color with…": every other color, and transparent. */
+  #renderQuestion() {
+    const index = this.replacing;
+    const choice = (replacement: number, color: number | null, label: string) => html`
+      <button
+        class="swatch ${color === null ? "transparent" : ""}"
+        style=${color === null ? "" : `background: ${cssColor(color)}`}
+        title=${label}
+        @click=${() => emit(this, "replace", { index, replacement })}
+      ></button>
+    `;
+    return html`
+      <div class="question">
+        <span class="chip" style="background: ${cssColor(this.#colorOf(index))}"></span>
+        <span>is in the drawing. replace it with:</span>
+      </div>
+      <div class="swatches">
+        ${choice(0, null, "transparent (erases it)")}
+        ${this.colors
+          .filter((s) => s.index !== index)
+          .map((s) => choice(s.index, s.color, cssColor(s.color)))}
+      </div>
+      <button class="cancel" @click=${() => emit(this, "cancel-replace")}>cancel</button>
     `;
   }
 }

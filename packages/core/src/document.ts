@@ -126,6 +126,44 @@ export class MinxelDocument {
     this.#wasm.removeColor(index);
   }
 
+  /**
+   * Remove a color and show `replacement` wherever it was used: another
+   * palette color, or 0 to erase it. One palette change: a single undo
+   * brings back the color and everything painted with it. (The pixels keep
+   * their index; the removed color just points at its replacement, so they
+   * also follow later changes to the replacement's color.)
+   */
+  removeColorReplacing(index: number, replacement: number): void {
+    this.#wasm.removeColorReplacing(index, replacement);
+  }
+
+  /**
+   * Where each palette index's pixels get their color: entry `i` is `i`
+   * itself, or for a color removed with a replacement, the replacement's
+   * index (0: transparent). 256 entries.
+   */
+  resolveTable(): Uint8Array {
+    return this.#wasm.resolveTable();
+  }
+
+  /**
+   * Whether any pixel on any layer, hidden ones included, shows this color.
+   * Scans the painted parts of every layer: fine for a button press, too
+   * slow for every frame.
+   */
+  colorInUse(index: number): boolean {
+    return this.#wasm.colorInUse(index);
+  }
+
+  /**
+   * The palette index showing at document point (x, y), fractions rounded
+   * down: the topmost visible layer's paint there, or 0 (transparent) if
+   * there's none or the point is off the canvas. What an eyedropper picks.
+   */
+  colorAt(x: number, y: number): number {
+    return this.#wasm.colorAt(x, y);
+  }
+
   // ----- layers -------------------------------------------------------------
 
   /** All layers, bottom first. */

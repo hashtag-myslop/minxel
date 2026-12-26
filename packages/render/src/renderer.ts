@@ -143,6 +143,9 @@ void main() {
   uint index = texelFetch(u_indices, pixel, 0).r;
   if (index == 0u) discard;  // transparent: leave what's underneath
   color = texelFetch(u_palette, ivec2(int(index), 0), 0);
+  // A color replaced by transparency has alpha 0 in the palette: also
+  // transparent. (Every other entry is fully opaque.)
+  if (color.a == 0.0) discard;
 }`;
 
 /**
