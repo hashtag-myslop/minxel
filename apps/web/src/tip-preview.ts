@@ -4,27 +4,26 @@
  * rotation, color), drawn by the real engine, as it would land on the
  * canvas at the current zoom and view rotation.
  *
- * The box never changes size; the extremes get their own cues instead
- * (owner, 2026-12-26):
- * - **Small tips** are magnified, up to `MAX_ZOOM`× (so a 1 px brush is a
- *   big block), until the tip spans about half the box, and a pixel grid
- *   fades in once pixels are big enough to see as cells.
+ * Its job is a quick idea of the brush at the current zoom, so normally
+ * the tip shows at exactly its size on the canvas. The box never changes
+ * size; only the extremes get their own cues (owner, 2026-12-26):
+ * - **Tiny tips** (under `TINY` CSS px on screen, too small to make out)
+ *   switch to a pixel view: magnified, up to `MAX_ZOOM`×, until the tip
+ *   spans about half the box, with a pixel grid.
  * - **Big tips** stay at their true size: the box shows the part that fits,
  *   and where the tip runs past the box, its outline continues over the
  *   canvas (`outline`, a full-window overlay), so its reach is visible.
- * In between, the tip shows at exactly its size on the canvas.
  */
 import type { Brush, MinxelCore } from "@minxel/core";
 
 /** The box's side, in CSS px. */
 const BOX = 120;
-/** The most a small tip is magnified (CSS px per document pixel). */
+/** Below this size on screen (CSS px), a tip gets the magnified pixel view. */
+const TINY = 10;
+/** The most a tiny tip is magnified (CSS px per document pixel). */
 const MAX_ZOOM = 32;
 /** A magnified tip grows until it spans this share of the box. */
 const FILL = 0.5;
-/** The pixel grid fades in between these zooms (CSS px per document pixel). */
-const GRID_FROM = 4;
-const GRID_FULL = 8;
 
 /** What the preview needs to know about the canvas view. */
 export interface TipView {
@@ -57,17 +56,22 @@ export class TipPreview {
     box.style.width = box.style.height = `${BOX}px`;
   }
 
-  /** Show `brush` turned by `rotation` degrees in color `ink`, beside `slider`. */
+  /**
+   * Show `brush` in color `ink`, beside `slider`. `rotation` is the tip's
+   * turn on the *document* in degrees (what the engine paints with); the
+   * box then turns it with the view, as the canvas does.
+   */
   show(brush: Brush, rotation: number, ink: number, view: TipView, slider: Element) {
     const dpr = window.devicePixelRatio || 1;
 
     // ----- how big a document pixel shows ------------------------------------
-    // True size, unless the tip is small: then magnified until it spans
-    // FILL of the box, at most MAX_ZOOM. Rounded to whole device pixels so
-    // every magnified pixel is the same size.
-    const fill = (BOX * FILL) / Math.max(1, brush.size);
-    const wanted = Math.max(view.scale, Math.min(MAX_ZOOM, fill));
-    const scale = wanted > view.scale ? Math.max(1, Math.round(wanted * dpr)) / dpr : view.scale;
+    // True size, unless the tip would be tiny on screen: then the pixel
+    // view, magnified until the tip spans FILL of the box (at most
+    // MAX_ZOOM), rounded to whole device pixels so every magnified pixel is
+    // the same size.
+    const tiny = brush.size * view.scale < TINY;
+    const zoom = Math.min(MAX_ZOOM, (BOX * FILL) / Math.max(1, brush.size));
+    const scale = tiny ? Math.max(1, Math.round(zoom * dpr)) / dpr : view.scale;
 
     // ----- the tip's pixels ----------------------------------------------------
     // Never more pixels than the screen shows: when document pixels are
@@ -98,9 +102,8 @@ export class TipPreview {
       ctx.translate(-this.#tip.width / 2, -this.#tip.height / 2);
       ctx.imageSmoothingEnabled = false; // pixel art: hard edges, never blurred
       ctx.drawImage(this.#tip, 0, 0);
-      // The pixel grid, on the tip's own pixel boundaries, fading in.
-      const grid = (scale - GRID_FROM) / (GRID_FULL - GRID_FROM);
-      if (grid > 0 && detail === 1) drawGrid(ctx, this.#tip.width, Math.min(1, grid), BOX / shown);
+      // The pixel view's grid, on the tip's own pixel boundaries.
+      if (tiny) drawGrid(ctx, this.#tip.width, BOX / shown);
       ctx.restore();
     }
 
@@ -222,9 +225,9 @@ function segment(path: Path2D, x0: number, y0: number, x1: number, y1: number) {
 /**
  * Pixel grid lines over the tip's square (`size` tip pixels a side) and
  * `reach` tip pixels around it, so the grid fills the box whatever the
- * tip's size; `strength` 0–1 fades it.
+ * tip's size.
  */
-function drawGrid(ctx: CanvasRenderingContext2D, size: number, strength: number, reach: number) {
+function drawGrid(ctx: CanvasRenderingContext2D, size: number, reach: number) {
   const from = Math.floor(size / 2 - reach);
   const to = Math.ceil(size / 2 + reach);
   // One device pixel wide, whatever the current scale.
@@ -237,7 +240,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, size: number, strength: number,
     ctx.lineTo(to, i);
   }
   ctx.lineWidth = unit;
-  ctx.strokeStyle = `rgba(60, 60, 80, ${0.28 * strength})`;
+  ctx.strokeStyle = "rgba(60, 60, 80, 0.28)";
   ctx.stroke();
 }
 

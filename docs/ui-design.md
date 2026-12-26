@@ -180,10 +180,16 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
 - **Tip preview:** while the size or rotation slider moves, one dab of the
   brush (real engine, current color) shows beside it, at the size it would
   land on the canvas at the current zoom and view rotation. Revised (owner,
-  2026-12-26): the box stays 120 px; small tips are magnified (up to 32×)
-  until they span half of it, with a pixel grid fading in; big tips stay at
-  their true size, filling the box, and their pixel-stepped outline
-  continues over the canvas past its edges (`apps/web/src/tip-preview.ts`).
+  2026-12-26): it's a quick idea of the brush at the current zoom, so the
+  tip shows at its true size in a fixed 120 px box. Only the extremes
+  differ: a tip under 10 px on screen switches to a pixel view (magnified
+  up to 32× to span half the box, with a grid); a tip bigger than the box
+  fills it, and its pixel-stepped outline continues over the canvas past
+  the edges (`apps/web/src/tip-preview.ts`).
+- **Brush rotation is independent of canvas rotation (owner, 2026-12-26):**
+  the rotation slider sets the brush's angle on screen, like a nib held
+  at a steady angle while the paper turns. The pen paints with the
+  slider's angle minus the view's turn.
 - **Layers and brushes swapped**, so brushes sit next to the color.
 - **Library:** tapping a drawing's thumbnail opens it.
 - **Typing a value:** the size and rotation labels are text fields; tap

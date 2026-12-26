@@ -64,7 +64,12 @@ export interface Interface {
   readonly color: number;
   /** The brush to draw with: the preset, at the chosen size. */
   brush(): Brush;
-  /** The brush rotation slider, in degrees. */
+  /**
+   * The brush's rotation on the document, in degrees: what the pen paints
+   * with. The slider sets the angle *on screen* (owner: brush rotation is
+   * independent of the canvas's), so this is the slider minus the view's
+   * current turn.
+   */
   readonly rotation: number;
   /**
    * A pointer went down on the canvas. Closes the panels; if the
@@ -230,7 +235,7 @@ export function createInterface(host: InterfaceHost): Interface {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
       const ink = colorOf(color || pencilColor);
-      tipPreview.show(currentBrush(), rotation, ink, renderer.viewport, slider);
+      tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
     });
   }
   function hideTip() {
@@ -679,6 +684,13 @@ export function createInterface(host: InterfaceHost): Interface {
     el<IconButton>("redo").toggleAttribute("disabled", depth.redo === 0);
   }
 
+  /**
+   * The slider's on-screen angle as an angle on the document: the view turns
+   * the document clockwise by `viewport.rotation` (as the engine turns tips,
+   * clockwise), so the document angle is the slider's minus the view's.
+   */
+  const docRotation = () => rotation - (renderer.viewport.rotation * 180) / Math.PI;
+
   /** The brush to draw with: the preset, at the chosen size. */
   const currentBrush = (): Brush => ({ ...preset.brush, size, pixelPerfect });
 
@@ -688,7 +700,7 @@ export function createInterface(host: InterfaceHost): Interface {
     },
     brush: currentBrush,
     get rotation() {
-      return rotation;
+      return docRotation();
     },
     canvasPointer(x, y) {
       group.closeAll();
