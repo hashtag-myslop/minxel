@@ -57,8 +57,9 @@ export class Menu extends LitElement {
         text-align: left;
       }
       .main img {
-        width: 36px;
-        height: 15px;
+        /* Shrunk to fit, never stretched: any picture shape works. */
+        max-width: 36px;
+        max-height: 20px;
         image-rendering: pixelated;
         flex: none;
       }

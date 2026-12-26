@@ -27,9 +27,11 @@
  * trigger one, however the finger rolls before lifting.
  *
  * Properties: `slots` (`HotbarSlot[]`, in order), `editing`, `full`.
- * Style: `--mx-hotbar-max-height` caps the column's height (it scrolls).
- * While editing the cap is lifted, so the ×s can overhang (a scrolling box
- * would clip them).
+ * Style: `--mx-hotbar-max-height` caps the column's height (it scrolls;
+ * while editing, dragging a slot near an end scrolls it along).
+ *
+ * Only the primary button / first finger counts, and one drag at a time.
+ * The editing controls are real buttons, so keyboards can use them too.
  */
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -69,12 +71,21 @@ export class Hotbar extends LitElement {
   /** The id of the slot being dragged while editing, or "" for none. */
   declare dragging: string;
 
-  /** The pending long press: its timer, slot, and where the pointer went down. */
+  /** The pending long press: its timer, and where the pointer went down. */
   #press: { timer: number; x: number; y: number } | null = null;
   /** Set when a long press fired, so the click that ends it isn't a tap. */
   #swallowClick = false;
   /** The editing control the latest press began on, if any (see `#control`). */
   #pressedControl: Element | null = null;
+  /**
+   * The drag in progress: which pointer, and how far (CSS px) the pointer is
+   * below the dragged slot's middle. `offset` is null until measured: when a
+   * long press starts editing, the bar grows (+ and ✓ appear) and moves
+   * under the finger, so the grab is only measured once that has settled.
+   */
+  #drag: { pointerId: number; offset: number | null } | null = null;
+  /** The dragging pointer's latest height on screen (clientY). */
+  #lastY = 0;
 
   constructor() {
     super();
@@ -98,13 +109,27 @@ export class Hotbar extends LitElement {
         max-height: var(--mx-hotbar-max-height, none);
         overflow-y: auto;
         touch-action: pan-y;
+        /* A scrolling box clips what sticks out of it, at its padding edge.
+           The ×s overhang each slot's top left corner, so the box gets that
+           much padding, cancelled by negative margins so the layout doesn't
+           move. Only its contents take pointer events, so the padding
+           doesn't cover what's beside it. */
+        padding: 6px 0 0 8px;
+        margin: -6px 0 0 -8px;
+        pointer-events: none;
       }
-      :host([editing]) .column {
-        touch-action: none; /* while arranging, drags reorder instead of scrolling */
-        /* A scrolling box clips on both axes, which would cut the ×s off
-           where they overhang: no cap while arranging. */
-        max-height: none;
-        overflow: visible;
+      .column > * {
+        pointer-events: auto;
+      }
+      .cell {
+        position: relative;
+        flex: none;
+      }
+      :host([editing]) .cell {
+        touch-action: none; /* while arranging, dragging a slot moves it */
+      }
+      .cell.dragging {
+        z-index: 1;
       }
       .slot {
         position: relative;
@@ -128,7 +153,8 @@ export class Hotbar extends LitElement {
         width: 100%;
         height: 100%;
       }
-      /* Pictures: on paper, with a slate ring when active. */
+      /* Pictures: on paper, with a slate ring when active. Any shape fits:
+         the picture is shrunk (never stretched) to the slot. */
       .slot.image {
         background: var(--mx-paper);
       }
@@ -136,8 +162,8 @@ export class Hotbar extends LitElement {
         box-shadow: inset 0 0 0 2px var(--mx-slate);
       }
       .slot img {
-        width: 28px;
-        height: 12px;
+        max-width: 28px;
+        max-height: 28px;
         image-rendering: pixelated;
         pointer-events: none;
       }
@@ -145,21 +171,29 @@ export class Hotbar extends LitElement {
       :host([editing]) .slot.use {
         cursor: grab;
       }
-      .slot.dragging {
-        z-index: 1;
+      .dragging .slot {
         transform: scale(1.12);
         box-shadow: var(--mx-shadow);
       }
+      /* The ×: a 16 px badge on the slot's corner, inside a bigger (22 px)
+         invisible button so it's easier to hit. */
       .remove {
         position: absolute;
-        top: -4px;
-        left: -6px;
+        top: -6px;
+        left: -8px;
+        width: 22px;
+        height: 22px;
+        display: grid;
+        place-items: center;
+        z-index: 2;
+      }
+      .remove span {
         width: 16px;
         height: 16px;
         padding: 2px;
         background: var(--mx-ink);
         color: var(--mx-paper);
-        z-index: 2;
+        display: block;
       }
       .tool {
         background: var(--mx-paper);
@@ -174,8 +208,10 @@ export class Hotbar extends LitElement {
 
   // ----- tapping and long presses --------------------------------------------
 
-  #tap(id: string) {
-    if (this.#swallowClick) {
+  #tap(e: MouseEvent, id: string) {
+    // `detail` 0: a click made by the keyboard (Enter / Space), never the
+    // tail of a long press.
+    if (this.#swallowClick && e.detail !== 0) {
       this.#swallowClick = false;
       return;
     }
@@ -191,34 +227,35 @@ export class Hotbar extends LitElement {
     this.#press = null;
   }
 
+  /**
+   * An editing control (×, + or ✓) was tapped: send `name` with `detail`,
+   * but only if the press began on this control while editing (or it came
+   * from the keyboard, `detail` 0, which has no press to check).
+   */
+  #control(e: MouseEvent, name: string, detail?: unknown) {
+    e.stopPropagation();
+    const pressedHere = this.#pressedControl === e.currentTarget || e.detail === 0;
+    this.#pressedControl = null;
+    if (pressedHere) emit(this, name, detail);
+  }
+
   // ----- pointer handling, on the whole column --------------------------------
   // The handlers sit on the column rather than on each slot: while dragging,
   // the host reorders the slots and Lit moves their elements around, which
   // could cost a slot its pointer capture. The column never moves.
 
-  /**
-   * An editing control (×, + or ✓) was tapped: send `name` with `detail`,
-   * but only if the press began on this control while editing.
-   */
-  #control(e: Event, name: string, detail?: unknown) {
-    e.stopPropagation();
-    const pressedHere = this.#pressedControl === e.currentTarget;
-    this.#pressedControl = null;
-    if (pressedHere) emit(this, name, detail);
-  }
-
   #down(e: PointerEvent) {
+    // The primary button or first finger only, and one drag at a time.
+    if (!e.isPrimary || e.button !== 0 || this.#drag) return;
     this.#swallowClick = false;
     // Remember an editing control pressed while editing; the opening long
     // press began before editing, so it never qualifies.
     this.#pressedControl = this.editing ? (e.target as Element).closest(".control") : null;
     const column = e.currentTarget as HTMLElement;
-    const slot = (e.target as Element).closest<HTMLElement>(".slot.use");
-    const id = slot?.dataset.id;
+    const id = (e.target as Element).closest<HTMLElement>(".slot.use")?.dataset.id;
     if (!id) return;
     if (this.editing) {
-      // Start dragging this slot (but not when the × was pressed).
-      if (!(e.target as Element).closest(".remove")) this.#pickUp(id, column, e.pointerId);
+      this.#pickUp(id, column, e.pointerId, e.clientY);
       return;
     }
     this.#cancelPress();
@@ -229,44 +266,82 @@ export class Hotbar extends LitElement {
         this.#press = null;
         this.#swallowClick = true; // the release isn't a tap
         this.#startEditing();
-        this.#pickUp(id, column, e.pointerId);
+        this.#pickUp(id, column, e.pointerId, this.#lastY || e.clientY);
       }, LONG_PRESS_MS),
     };
+    this.#lastY = e.clientY;
   }
 
   /** Start dragging slot `id`, keeping the pointer's events on the column. */
-  #pickUp(id: string, column: HTMLElement, pointerId: number) {
-    this.dragging = id;
-    // Throws if the pointer is already gone (released during the press).
+  #pickUp(id: string, column: HTMLElement, pointerId: number, y: number) {
     try {
+      // Throws if the pointer is already gone (released during the press).
       column.setPointerCapture(pointerId);
     } catch {
-      this.dragging = "";
+      return;
     }
+    this.dragging = id;
+    this.#lastY = y;
+    this.#drag = { pointerId, offset: null };
+    // Measure the grab once this update (and the host's, if editing just
+    // started) has been laid out.
+    void this.updateComplete.then(() => {
+      const slot = this.#slotElements().find((s) => s.dataset.id === id);
+      if (!slot || this.#drag?.pointerId !== pointerId) return;
+      const box = slot.getBoundingClientRect();
+      this.#drag.offset = this.#lastY - (box.top + box.height / 2);
+    });
+  }
+
+  #slotElements() {
+    return [...this.renderRoot.querySelectorAll<HTMLElement>(".slot.use")];
   }
 
   #move(e: PointerEvent) {
     if (this.#press) {
+      this.#lastY = e.clientY;
       const moved = Math.hypot(e.clientX - this.#press.x, e.clientY - this.#press.y);
       if (moved > PRESS_SLOP) this.#cancelPress();
     }
-    if (!this.dragging) return;
-    // The dragged slot's new position: how many of the *other* slots have
-    // their middle above the pointer.
-    const others = [...this.renderRoot.querySelectorAll<HTMLElement>(".slot.use")].filter(
-      (s) => s.dataset.id !== this.dragging,
-    );
-    const to = others.filter((s) => {
-      const box = s.getBoundingClientRect();
-      return box.top + box.height / 2 < e.clientY;
+    const drag = this.#drag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    this.#lastY = e.clientY;
+    if (drag.offset === null) return; // not measured yet
+    // Near either end of a capped (scrolling) bar, scroll along.
+    const column = e.currentTarget as HTMLElement;
+    const box = column.getBoundingClientRect();
+    if (e.clientY < box.top + 12) column.scrollTop -= 8;
+    else if (e.clientY > box.bottom - 12) column.scrollTop += 8;
+    // Where the dragged slot's middle would be, following the pointer; its
+    // new position is how many of the *other* slots have their middle above.
+    const y = e.clientY - drag.offset;
+    const to = this.#slotElements().filter((s) => {
+      if (s.dataset.id === this.dragging) return false;
+      const b = s.getBoundingClientRect();
+      return b.top + b.height / 2 < y;
     }).length;
     const from = this.slots.findIndex((s) => s.id === this.dragging);
     if (from >= 0 && to !== from) emit(this, "hotbar-move", { id: this.dragging, to });
   }
 
-  #up() {
+  #up(e: PointerEvent) {
     this.#cancelPress();
+    if (this.#drag && e.pointerId !== this.#drag.pointerId) return;
+    this.#drag = null;
     this.dragging = "";
+  }
+
+  override willUpdate(changed: Map<string, unknown>) {
+    if (changed.has("editing") && !this.editing) {
+      // Editing ended: forget presses that belonged to it.
+      this.#swallowClick = false;
+      this.#pressedControl = null;
+      // If focus was on a control that's about to disappear (✓), move it to
+      // the first shortcut after this update rather than lose it.
+      if (this.renderRoot.querySelector(".control:focus")) {
+        void this.updateComplete.then(() => this.#slotElements()[0]?.focus());
+      }
+    }
   }
 
   override disconnectedCallback() {
@@ -285,6 +360,15 @@ export class Hotbar extends LitElement {
         @pointerup=${this.#up}
         @pointercancel=${this.#up}
         @lostpointercapture=${this.#up}
+        @touchmove=${{
+          // A long press that started editing then drags: the touch began
+          // when the bar still scrolled (touch-action is fixed when a finger
+          // lands), so stop the browser scrolling, which would cancel the drag.
+          handleEvent: (e: TouchEvent) => {
+            if (this.#drag) e.preventDefault();
+          },
+          passive: false,
+        }}
         @contextmenu=${(e: Event) => {
           // A right click (or a platform's long-press menu) edits instead.
           e.preventDefault();
@@ -294,28 +378,30 @@ export class Hotbar extends LitElement {
         ${repeat(
           this.slots,
           (s) => s.id,
-          (s) => html`<button
-            class="slot use ${s.image ? "image" : "icon"} ${s.active && !this.editing ? "active" : ""} ${s.id === this.dragging ? "dragging" : ""}"
-            data-id=${s.id}
-            title=${s.label}
-            aria-label=${this.editing ? `${s.label} (drag to move)` : s.label}
-            aria-pressed=${this.editing ? nothing : String(Boolean(s.active))}
-            @click=${() => this.#tap(s.id)}
-          >
-            ${s.image ? html`<img src=${s.image} alt="" />` : s.icon ? unsafeSVG(ICONS[s.icon]) : nothing}
+          (s) => html`<div class="cell ${s.id === this.dragging ? "dragging" : ""}">
+            <button
+              class="slot use ${s.image ? "image" : "icon"} ${s.active && !this.editing ? "active" : ""}"
+              data-id=${s.id}
+              title=${s.label}
+              aria-label=${this.editing ? `${s.label} (drag to move)` : s.label}
+              aria-pressed=${this.editing ? nothing : String(Boolean(s.active))}
+              @click=${(e: MouseEvent) => this.#tap(e, s.id)}
+            >
+              ${s.image ? html`<img src=${s.image} alt="" />` : s.icon ? unsafeSVG(ICONS[s.icon]) : nothing}
+            </button>
             ${
               this.editing
-                ? html`<span
+                ? html`<button
                   class="remove control"
-                  role="button"
                   aria-label="remove ${s.label}"
                   title="remove"
-                  @click=${(e: Event) => this.#control(e, "hotbar-remove", { id: s.id })}
-                  >${unsafeSVG(ICONS.close)}</span
-                >`
+                  @click=${(e: MouseEvent) => this.#control(e, "hotbar-remove", { id: s.id })}
+                >
+                  <span>${unsafeSVG(ICONS.close)}</span>
+                </button>`
                 : nothing
             }
-          </button>`,
+          </div>`,
         )}
         ${
           this.editing
@@ -326,7 +412,7 @@ export class Hotbar extends LitElement {
                   : html`<button
                     class="slot tool control"
                     title="add a shortcut"
-                    @click=${(e: Event) => this.#control(e, "hotbar-add")}
+                    @click=${(e: MouseEvent) => this.#control(e, "hotbar-add")}
                   >
                     ${unsafeSVG(ICONS.add)}
                   </button>`
@@ -334,7 +420,7 @@ export class Hotbar extends LitElement {
               <button
                 class="slot tool control"
                 title="done"
-                @click=${(e: Event) => this.#control(e, "hotbar-edit", { editing: false })}
+                @click=${(e: MouseEvent) => this.#control(e, "hotbar-edit", { editing: false })}
               >
                 ${unsafeSVG(ICONS.done)}
               </button>

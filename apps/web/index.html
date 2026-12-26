@@ -82,7 +82,9 @@
        than push the sliders off screen (a phone layout comes later). */
     #hotbar {
       padding: 4px 0;
-      --mx-hotbar-max-height: max(70px, calc(100dvh - 340px));
+      /* Room for the sliders (~300px) and the top bars above the centered
+         side bar (~2 × 46px): it stays clear of the top-right buttons. */
+      --mx-hotbar-max-height: max(70px, calc(100dvh - 400px));
     }
     #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
     #undo-redo[hidden] { display: none; }

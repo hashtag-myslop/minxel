@@ -262,10 +262,37 @@ export function createInterface(host: InterfaceHost): Interface {
   // The shortcuts live in `settings.hotbar` as ids (hotbar.ts); here they
   // become <mx-hotbar> slots, and slot taps become tool changes.
 
-  /** The tools a shortcut can be for, besides brushes. */
-  const TOOLS: Record<string, { label: string; icon: IconName }> = {
-    eyedropper: { label: "eyedropper", icon: "eyedrop" },
-    eraser: { label: "eraser", icon: "eraser" },
+  /**
+   * The tools a shortcut can be for, besides brushes: how each looks, when
+   * it shows as in use, and what tapping it does. A new tool (fill, …) is
+   * one more entry here.
+   */
+  interface Tool {
+    label: string;
+    icon: IconName;
+    active(): boolean;
+    use(): void;
+  }
+  const TOOLS: Record<string, Tool> = {
+    eyedropper: {
+      label: "eyedropper",
+      icon: "eyedrop",
+      active: () => eyedropper,
+      use: () => {
+        eyedropper = !eyedropper;
+      },
+    },
+    eraser: {
+      label: "eraser",
+      icon: "eraser",
+      active: () => color === 0,
+      // The eraser is drawing with transparent (index 0); off again returns
+      // to the color it left.
+      use: () => {
+        color = color === 0 ? pencilColor : 0;
+        eyedropper = false;
+      },
+    },
   };
   /** Brush previews as image URLs: an <img> can show one in many places. */
   const brushImages = new Map(PRESETS.map((p) => [p.name, previews.get(p.name)?.toDataURL()]));
@@ -280,9 +307,8 @@ export function createInterface(host: InterfaceHost): Interface {
       const active = preset.name === name && color !== 0 && !eyedropper;
       return { id, label: `${name} brush`, image: brushImages.get(name), active };
     }
-    const tool = TOOLS[id] ?? { label: id, icon: "brush" };
-    const active = id === "eyedropper" ? eyedropper : id === "eraser" && color === 0;
-    return { id, ...tool, active };
+    const tool = TOOLS[id];
+    return { id, label: tool?.label ?? id, icon: tool?.icon ?? "brush", active: tool?.active() };
   }
 
   /** A shortcut was tapped. */
@@ -293,13 +319,8 @@ export function createInterface(host: InterfaceHost): Interface {
       // A brush shortcut also leaves the eraser: it's for drawing.
       if (color === 0) color = pencilColor;
       choosePreset(brush);
-    } else if (id === "eyedropper") {
-      eyedropper = !eyedropper;
-    } else if (id === "eraser") {
-      // The eraser is drawing with transparent (index 0); off again returns
-      // to the color it left.
-      color = color === 0 ? pencilColor : 0;
-      eyedropper = false;
+    } else {
+      TOOLS[id]?.use();
     }
     render();
   }
@@ -544,6 +565,8 @@ export function createInterface(host: InterfaceHost): Interface {
   }
 
   let shownLayersVersion = -1;
+  let shownSlotsKey = "";
+  let shownHotbarList: readonly string[] | null = null;
 
   function render() {
     if (doc.isEditing) return; // nothing changes mid-stroke
@@ -561,18 +584,33 @@ export function createInterface(host: InterfaceHost): Interface {
 
     brushes.active = preset.name;
     brushes.pixelPerfect = pixelPerfect;
-    hotbar.slots = settings.hotbar.map(slotFor);
+    // The hotbar and its "add" list, handed over only when they changed
+    // (render() also runs on every slider move; new arrays would make the
+    // components redraw each time).
+    const slots = settings.hotbar.map(slotFor);
+    const slotsKey = JSON.stringify(slots.map((s) => [s.id, s.active]));
+    if (slotsKey !== shownSlotsKey) {
+      shownSlotsKey = slotsKey;
+      hotbar.slots = slots;
+    }
     hotbar.full = settings.hotbar.length >= HOTBAR_MAX;
-    // The "add" panel offers what isn't on the bar.
-    hotbarMenu.items = allShortcuts
-      .filter((id) => !settings.hotbar.includes(id))
-      .map((id) => {
-        const slot = slotFor(id);
-        return { id, label: slot.label, icon: slot.icon, image: slot.image };
-      });
+    if (settings.hotbar !== shownHotbarList) {
+      shownHotbarList = settings.hotbar;
+      // The "add" panel offers what isn't on the bar.
+      hotbarMenu.items = allShortcuts
+        .filter((id) => !settings.hotbar.includes(id))
+        .map((id) => {
+          const slot = slotFor(id);
+          return { id, label: slot.label, icon: slot.icon, image: slot.image };
+        });
+    }
     const brushOnBar = settings.hotbar.includes(brushId(preset.name));
     brushToHotbar.toggleAttribute("disabled", brushOnBar || hotbar.full);
-    brushToHotbar.label = brushOnBar ? "on the hotbar" : `add ${preset.name} to the hotbar`;
+    brushToHotbar.label = brushOnBar
+      ? "on the hotbar"
+      : hotbar.full
+        ? "the hotbar is full"
+        : `add ${preset.name} to the hotbar`;
 
     // Layers, top of the stack first (the engine lists them bottom first).
     // Re-read only when they changed: render() also runs on every slider move.
