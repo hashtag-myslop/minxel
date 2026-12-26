@@ -1,0 +1,144 @@
+/**
+ * `<mx-palette>`: the palette's swatches, butted together, the selected one
+ * drawn larger and in front of the others with a shadow and no border (the
+ * old minxel's design). First comes transparent (index 0: drawing with it
+ * erases), last a "+" to add a color. With `editing`, the color editor
+ * opens below, for the selected swatch.
+ *
+ * Properties: `colors` (the listed colors, `{ index, color }`), `active`
+ * (the selected index), `editing`.
+ *
+ * Events: `select` `{ index }`, `add`, and the editor's `preview`, `commit`,
+ * `revert` and `add-new` (see color-editor.ts), each with `index` added.
+ */
+import { css, html, LitElement, nothing } from "lit";
+import { unsafeSVG } from "lit/directives/unsafe-svg.js";
+import { cssColor } from "./color";
+import "./color-editor";
+import { ICONS } from "./icons";
+import { base, emit } from "./shared";
+
+export interface Swatch {
+  readonly index: number;
+  readonly color: number;
+}
+
+export class Palette extends LitElement {
+  static override properties = {
+    colors: { attribute: false },
+    active: { type: Number },
+    editing: { type: Boolean },
+    original: { state: true },
+  };
+
+  declare colors: readonly Swatch[];
+  declare active: number;
+  declare editing: boolean;
+  /** The selected color as it was when editing it began: the editor's "was". */
+  declare original: number;
+
+  constructor() {
+    super();
+    this.colors = [];
+    this.active = 0;
+    this.editing = false;
+    this.original = 0;
+  }
+
+  #colorOf(index: number) {
+    return this.colors.find((s) => s.index === index)?.color ?? 0;
+  }
+
+  override willUpdate(changed: Map<string, unknown>) {
+    // A new selection, or the editor opening: that color is what "was" means now.
+    if (changed.has("active") || (changed.has("editing") && this.editing)) {
+      this.original = this.#colorOf(this.active);
+    }
+  }
+
+  /** Forget the current "was": after a revert or an added color, editing starts afresh. */
+  restartEditing() {
+    this.original = this.#colorOf(this.active);
+  }
+
+  static override styles = [
+    base,
+    css`
+      :host {
+        display: block;
+      }
+      .swatches {
+        display: grid;
+        grid-template-columns: repeat(6, 1fr);
+        padding: 6px;
+      }
+      .swatch {
+        aspect-ratio: 1;
+        position: relative;
+        transition: transform 80ms;
+      }
+      .swatch.active {
+        transform: scale(1.32);
+        z-index: 1;
+        box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.5);
+      }
+      .transparent {
+        background: repeating-conic-gradient(#bdbdbd 0 25%, #f0f0f0 0 50%) 0 0 / 12px 12px;
+      }
+      .add {
+        background: var(--mx-paper);
+        color: var(--mx-slate);
+        display: grid;
+        place-items: center;
+      }
+      .add svg {
+        width: 20px;
+        height: 20px;
+      }
+      mx-color-editor {
+        border-top: 1px solid var(--mx-line);
+      }
+    `,
+  ];
+
+  #editorEvent(e: CustomEvent<{ color: number }>) {
+    // Re-send the editor's event from here, with which swatch it's about.
+    e.stopPropagation();
+    emit(this, e.type, { index: this.active, color: e.detail.color, original: this.original });
+  }
+
+  override render() {
+    const swatch = (index: number, color: number | null, label: string) => html`
+      <button
+        class="swatch ${color === null ? "transparent" : ""} ${index === this.active ? "active" : ""}"
+        style=${color === null ? "" : `background: ${cssColor(color)}`}
+        title=${label}
+        @click=${() => emit(this, "select", { index })}
+      ></button>
+    `;
+    const editable = this.editing && this.active !== 0;
+    return html`
+      <div class="swatches">
+        ${swatch(0, null, "transparent (erases)")}
+        ${this.colors.map((s) => swatch(s.index, s.color, cssColor(s.color)))}
+        <button class="swatch add" title="add a color" @click=${() => emit(this, "add")}>
+          ${unsafeSVG(ICONS.add)}
+        </button>
+      </div>
+      ${
+        editable
+          ? html`<mx-color-editor
+            .color=${this.#colorOf(this.active)}
+            .original=${this.original}
+            @preview=${this.#editorEvent}
+            @commit=${this.#editorEvent}
+            @revert=${this.#editorEvent}
+            @add-new=${this.#editorEvent}
+          ></mx-color-editor>`
+          : nothing
+      }
+    `;
+  }
+}
+
+customElements.get("mx-palette") ?? customElements.define("mx-palette", Palette);

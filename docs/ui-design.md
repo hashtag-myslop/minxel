@@ -145,3 +145,28 @@ two-finger tap undo, three-finger tap redo.
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
   per architecture.md §6).
 - **Hotbar editing:** how shortcuts are added, removed and reordered.
+
+## 5. Built (2026-12-26)
+
+The design above is now the app (`apps/web`), from `@minxel/ui` components:
+
+- **Renderer:** the workspace checkerboard covers the screen (fixed to it),
+  and the canvas look is drawn by the GPU in one pass: the radial sheet, the
+  hairline edge and the two shadows, with analytic shadows instead of blur
+  (`packages/render/src/canvas-style.ts`; `LIGHT_CANVAS`, `DARK_CANVAS`).
+- **Components** (`packages/ui`): icon button, panel (title bar, pin),
+  vertical slider, palette (butted swatches, selected in front), color
+  editor (was / now, revert, add as new), layers, brushes (previews drawn
+  by the real engine), menu (with choices, e.g. export scales), toggle;
+  `PanelGroup` for open / close / pin; the theme as `--mx-*` variables.
+- **Live recoloring without flooding history:** while a color slider moves,
+  the new color is only previewed in what the renderer draws
+  (`apps/web/src/preview-source.ts`); the document records it once, when
+  the drag ends: one undo step per drag.
+- **Hotbar:** eyedropper (picks the topmost visible paint), eraser (toggles
+  transparent and back), two brush shortcuts.
+- **Settings** (actions → settings): pixel grid, undo / redo buttons (off by
+  default; for devices without multi-touch), kept in this browser.
+- **Not yet:** the customization screen and profiles, themes beyond light,
+  hotbar editing, layer thumbnails, a phone layout, hotkeys beyond undo.
+  The mockups (`/mockup.html`, `/canvas-lab.html`) stay as design references.

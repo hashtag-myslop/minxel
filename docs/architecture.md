@@ -180,10 +180,16 @@ or touches.**
 | `packages/core` (`@minxel/core`)     | TS       | loads the WASM, wraps generated bindings in a hand-written typed API     |
 | `packages/render` (`@minxel/render`) | TS       | WebGL2 compositing, palette-lookup shader, viewport                      |
 | `packages/input` (`@minxel/input`)   | TS       | pointer events, pressure, coalesced samples, sent in batches to the core |
-| `packages/ui` (`@minxel/ui`)         | TS       | default UI as web components (`<minxel-painter>`)                        |
+| `packages/ui` (`@minxel/ui`)         | TS       | default UI as Lit web components (`<mx-panel>`, `<mx-palette>`, …)       |
 | `apps/web`                           | TS       | dev/demo app; later a Tauri desktop shell                                |
 
-`input` and `ui` are created when their phases begin, not before.
+`input` is created when its phase begins, not before. **`ui` exists since
+phase 5 (2026-12-26):** **Lit** web components (owner's choice over plain DOM
+or Preact: custom elements embed in any host page or framework, with sealed
+styles that still take the theme's CSS variables). The components are
+presentational (properties in, events out, no engine calls); `apps/web`
+arranges them and wires them to a document (`src/interface.ts`). A single
+`<minxel-editor>` element wrapping them for hosts is a later step.
 
 Why Rust for the core:
 
@@ -392,7 +398,7 @@ freely (only the golden hashes need updating).
 | 2     | WebGL2 renderer and viewport (zoom/pan/rotate, pinch-to-fit snap)          | done (#2) |
 | 3     | File format (`.minxel`) and autosave (#3); file download/open + PNG export | done      |
 | 4     | Brush engine (#4, #5); stroke records deferred (see below)                 | core done |
-| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | planned   |
+| 5     | Real UI (`@minxel/ui`): dedicated small-screen and large-screen UX passes  | started   |
 | 6     | Embedding API, packaging, Tauri desktop shell                              | planned   |
 
 ### Requirements collected along the way

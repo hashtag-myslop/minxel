@@ -12,8 +12,10 @@
  */
 import {
   addSharp,
+  arrowDownSharp,
   arrowRedoSharp,
   arrowUndoSharp,
+  arrowUpSharp,
   brushSharp,
   closeSharp,
   cogSharp,
@@ -46,6 +48,7 @@ const eraser = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" cl
 
 export const ICONS = {
   add: svg(addSharp),
+  down: svg(arrowDownSharp),
   brush: svg(brushSharp),
   close: svg(closeSharp),
   edit: svg(createSharp),
@@ -63,6 +66,7 @@ export const ICONS = {
   settings: svg(cogSharp),
   trash: svg(trashSharp),
   undo: svg(arrowUndoSharp),
+  up: svg(arrowUpSharp),
   visible: svg(eyeSharp),
 } as const;
 

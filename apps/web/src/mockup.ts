@@ -7,7 +7,7 @@
  * Throwaway code: the real UI will be built properly once the look is
  * agreed. Kept small and plain.
  */
-import { type IconName, setIcon } from "./icons";
+import { type IconName, setIcon } from "@minxel/ui";
 import { H, hex, paint, palette, pixels, W } from "./mockup-art";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;

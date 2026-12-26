@@ -18,7 +18,8 @@
  */
 import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
-import { PRESETS } from "./brushes";
+import { applyTheme, LIGHT_THEME } from "@minxel/ui";
+import { createInterface } from "./interface";
 import {
   currentId,
   type DocData,
@@ -34,6 +35,7 @@ import {
   setCurrent,
 } from "./library-store";
 import { renderLibrary } from "./library-view";
+import { PreviewSource } from "./preview-source";
 
 /** Autosave this long after the document stops changing. */
 const AUTOSAVE_DELAY_MS = 1000;
@@ -59,9 +61,8 @@ function $<T extends HTMLElement = HTMLElement>(id: string): T {
   return el as T;
 }
 
-const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
-
 async function main() {
+  applyTheme(LIGHT_THEME); // the interface's colors, fonts and sizes
   const core = await loadCore();
   requestPersistence();
   // Before anything touches storage: an upgrade blocked by another tab waits
@@ -71,7 +72,10 @@ async function main() {
   });
   const { doc, meta, restored, problem, autosaveOff } = await openLibrary(core);
   const canvas = $<HTMLCanvasElement>("canvas");
-  const renderer = new Renderer(canvas, doc);
+  // The renderer draws through a preview layer, so the color editor can
+  // recolor the drawing live while its sliders move (preview-source.ts).
+  const source = new PreviewSource(doc);
+  const renderer = new Renderer(canvas, source);
   // A damaged record could hold NaN or missing view fields. Only use a view
   // whose every number is real, or fitting it would inherit the damage (e.g.
   // fit keeps the current rotation's quarter turn).
@@ -96,54 +100,6 @@ async function main() {
   // isn't cleared by the next successful action.
   if (problem) $("notice").textContent = problem;
 
-  const picker = $<HTMLInputElement>("picker");
-
-  // ----- brush ----------------------------------------------------------------
-
-  const rotationSlider = $<HTMLInputElement>("rotation");
-  const sizeSlider = $<HTMLInputElement>("size");
-  let preset = PRESETS[1] ?? PRESETS[0];
-  const pixelPerfect = $<HTMLInputElement>("pixel-perfect");
-  /** The selected preset, at the size slider's size, pixel perfect or not. */
-  const currentBrush = () => ({
-    ...(preset?.brush ?? { tip: [], size: 1 }),
-    size: Number(sizeSlider.value),
-    pixelPerfect: pixelPerfect.checked,
-  });
-  // The grid is a renderer setting: display only, nothing to do with the document.
-  const gridToggle = $<HTMLInputElement>("grid");
-  gridToggle.onchange = () => {
-    renderer.grid = gridToggle.checked;
-  };
-  // Browsers (Firefox especially) restore checkbox states on reload: start
-  // from whatever the box shows.
-  renderer.grid = gridToggle.checked;
-
-  function renderBrushControls() {
-    $("presets").replaceChildren(
-      ...PRESETS.map((p) => {
-        const b = document.createElement("button");
-        b.textContent = p.name;
-        b.className = p === preset ? "active" : "";
-        b.onclick = () => {
-          preset = p;
-          sizeSlider.value = String(p.brush.size);
-          renderBrushControls();
-        };
-        return b;
-      }),
-    );
-    $("size-value").textContent = `${sizeSlider.value}px`;
-    $("rotation-value").textContent = `${rotationSlider.value}°`;
-  }
-  sizeSlider.oninput = renderBrushControls;
-  rotationSlider.oninput = renderBrushControls;
-  sizeSlider.value = String(preset?.brush.size ?? 12);
-  renderBrushControls();
-
-  // The only harness-side document state: which color the pencil uses (0 = eraser).
-  let color = restored?.color ?? DEFAULT_COLOR;
-
   // ----- panel actions ------------------------------------------------------
 
   /** Run an action, report engine errors, then refresh the panels. */
@@ -158,10 +114,29 @@ async function main() {
     renderPanels();
   }
 
-  const pickerColor = () => Number.parseInt(picker.value.slice(1), 16);
-
-  $("undo").onclick = () => act(() => doc.undo());
-  $("redo").onclick = () => act(() => doc.redo());
+  // The interface (interface.ts): bars, side bar and panels, and the tool
+  // state (color, brush, size, rotation). Drawing-level actions come back here.
+  const ui = createInterface({
+    core,
+    doc,
+    renderer,
+    source,
+    act,
+    startColor: restored?.color ?? DEFAULT_COLOR,
+    showLibrary: () => void showLibrary(),
+    newDrawing: () => void newDrawing(),
+    importFile: () => fileInput.click(),
+    save: (history) =>
+      act(() => {
+        // application/octet-stream: browsers keep the .minxel name as given.
+        download(doc.save({ history }), `${fileName()}.minxel`, "application/octet-stream");
+      }),
+    exportPng: (scale) =>
+      act(() => {
+        const suffix = scale === 1 ? "" : `@${scale}x`;
+        download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
+      }),
+  });
   // ----- the library -----------------------------------------------------------
   // Every drawing lives in the library (library-store.ts). Moving to another
   // drawing (new, import, open from the list, deleting the open one) saves
@@ -235,7 +210,6 @@ async function main() {
     }
   }
   const newDrawing = () => switchTo(addBlank);
-  $("new-doc").onclick = newDrawing;
   $("library-new").onclick = newDrawing;
 
   // The library screen. Its buttons act on the stored drawings; for the open
@@ -344,24 +318,9 @@ async function main() {
     link.click();
   }
 
-  $("save-file").onclick = () =>
-    act(() => {
-      const history = $<HTMLInputElement>("save-history").checked;
-      // application/octet-stream: browsers keep the .minxel name as given.
-      download(doc.save({ history }), `${fileName()}.minxel`, "application/octet-stream");
-    });
-
-  $("export-png").onclick = () =>
-    act(() => {
-      const scale = Number($<HTMLSelectElement>("export-scale").value);
-      const suffix = scale === 1 ? "" : `@${scale}x`;
-      download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
-    });
-
   const fileInput = $<HTMLInputElement>("file-input");
   // No `accept` filter: iOS greys out files whose type it doesn't know, and
   // it doesn't know .minxel. The engine checks the contents instead.
-  $("open-file").onclick = () => fileInput.click();
   $("library-import").onclick = () => fileInput.click();
   fileInput.onchange = async () => {
     const file = fileInput.files?.[0];
@@ -379,6 +338,7 @@ async function main() {
     // Keep the pencil's palette index if the imported file lists it (the
     // color there may differ), and keep the eraser (0, never listed) as is.
     const listed = opened.palette().map((c) => c.index);
+    const color = ui.color;
     const pencil = color === 0 || listed.includes(color) ? color : (listed[0] ?? 0);
     const name = file.name.replace(/\.minxel$/i, "") || "Imported";
     try {
@@ -386,28 +346,6 @@ async function main() {
     } finally {
       opened.dispose();
     }
-  };
-
-  $("toggle-panel").onclick = (e) => {
-    const hidden = $("panel").classList.toggle("hidden");
-    (e.target as HTMLElement).textContent = hidden ? "show panel" : "hide panel";
-  };
-
-  $("add-color").onclick = () =>
-    act(() => {
-      color = doc.addColor(pickerColor());
-    });
-  $("set-color").onclick = () => act(() => doc.setColor(color, pickerColor()));
-  $("remove-color").onclick = () => act(() => doc.removeColor(color));
-
-  $("add-layer").onclick = () => act(() => doc.addLayer());
-  $("delete-layer").onclick = () => act(() => doc.deleteLayer(doc.activeLayer));
-  $("layer-up").onclick = () => act(() => moveActiveLayer(doc, +1));
-  $("layer-down").onclick = () => act(() => moveActiveLayer(doc, -1));
-  $("rename-layer").onclick = () => {
-    const current = doc.layers().find((l) => l.id === doc.activeLayer);
-    const name = prompt("Layer name", current?.name);
-    if (name !== null) act(() => doc.renameLayer(doc.activeLayer, name));
   };
 
   // ----- keyboard -----------------------------------------------------------
@@ -502,7 +440,7 @@ async function main() {
       x: p.x,
       y: p.y,
       pressure: e.pointerType === "pen" ? e.pressure : 1,
-      rotation: Number(rotationSlider.value),
+      rotation: ui.rotation,
       time: e.timeStamp - startTime,
     };
   };
@@ -510,7 +448,7 @@ async function main() {
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     if (switching) return; // leaving this drawing: nothing more gets saved
     act(() => {
-      doc.beginStroke(currentBrush(), color);
+      doc.beginStroke(ui.brush(), ui.color);
       stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
     });
     if (stroke) feedStroke([sampleOf(e, e.timeStamp)]);
@@ -539,6 +477,13 @@ async function main() {
     // wanders outside the canvas (e.g. over a panel).
     canvas.setPointerCapture(e.pointerId);
     const at = renderer.clientToView(e.clientX, e.clientY);
+    // A tap on the drawing closes unpinned panels; with the eyedropper armed,
+    // it picks the color there instead of drawing. (Not for a finger joining
+    // a gesture already under way.)
+    if (touches.size === 0) {
+      const p = renderer.screenToDoc(e.clientX, e.clientY);
+      if (ui.canvasPointer(p.x, p.y)) return;
+    }
 
     if (e.pointerType === "pen") {
       penSeen = true;
@@ -710,66 +655,9 @@ async function main() {
 
   // ----- panels ---------------------------------------------------------------
 
+  /** Bring the interface up to date with the document (after any change). */
   function renderPanels() {
-    if (doc.isEditing) return; // panels can't change mid-stroke
-
-    // Toolbar: which chain undo/redo act on, and how deep it is.
-    const chain = doc.activeChain;
-    const depth = doc.historyDepth;
-    const layerName = (id: number) => doc.layers().find((l) => l.id === id)?.name ?? "?";
-    $("chain").textContent =
-      (chain.kind === "layer" ? `layer "${layerName(chain.layerId)}"` : chain.kind) +
-      `  (${depth.undo} undo / ${depth.redo} redo)`;
-    $<HTMLButtonElement>("undo").disabled = depth.undo === 0;
-    $<HTMLButtonElement>("redo").disabled = depth.redo === 0;
-
-    // Palette. If the pencil's color was removed, fall back to the eraser.
-    const palette = doc.palette();
-    if (color !== 0 && !palette.some((c) => c.index === color)) color = 0;
-    const swatches = $("palette");
-    swatches.replaceChildren(
-      ...palette.map(({ index, color: rgb }) => {
-        const b = document.createElement("button");
-        b.className = `swatch${index === color ? " active" : ""}`;
-        b.style.background = hex(rgb);
-        b.title = `index ${index}`;
-        b.onclick = () => {
-          color = index;
-          picker.value = hex(rgb);
-          renderPanels();
-        };
-        return b;
-      }),
-    );
-    const eraser = document.createElement("button");
-    eraser.className = `swatch eraser${color === 0 ? " active" : ""}`;
-    eraser.title = "eraser (index 0)";
-    eraser.onclick = () => {
-      color = 0;
-      renderPanels();
-    };
-    swatches.append(eraser);
-
-    // Layers, top of the stack first (the engine lists them bottom first).
-    $("layers").replaceChildren(
-      ...doc
-        .layers()
-        .reverse()
-        .map((layer) => {
-          const row = document.createElement("div");
-          row.className = `layer${layer.id === doc.activeLayer ? " active" : ""}`;
-          const visible = document.createElement("input");
-          visible.type = "checkbox";
-          visible.checked = layer.visible;
-          visible.title = "visible (not recorded in history)";
-          visible.onchange = () => act(() => doc.setLayerVisible(layer.id, visible.checked));
-          const select = document.createElement("button");
-          select.textContent = layer.name;
-          select.onclick = () => act(() => doc.selectLayer(layer.id));
-          row.append(visible, select);
-          return row;
-        }),
-    );
+    ui.render();
   }
 
   // ----- autosave -------------------------------------------------------------
@@ -836,7 +724,7 @@ async function main() {
       thumbnailRevision = doc.revision;
     }
     delete meta.problem; // it opened, so it isn't a problem any more
-    const data: DocData = { bytes, view: renderer.viewport.state, color };
+    const data: DocData = { bytes, view: renderer.viewport.state, color: ui.color };
     try {
       await saveDoc(meta, data);
       const kb = Math.round(bytes.length / 1024);
@@ -863,7 +751,6 @@ async function main() {
   // Backup for browsers that unload without a visibility change.
   window.addEventListener("pagehide", autosave);
 
-  picker.value = hex(doc.palette().find((c) => c.index === color)?.color ?? 0);
   renderPanels();
   tick();
 }
@@ -973,13 +860,6 @@ function nextDrawingName(docs: readonly DocMeta[]): string {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** Move the active layer one step up (+1) or down (-1) the stack. */
-function moveActiveLayer(doc: MinxelDocument, step: number) {
-  const ids = doc.layers().map((l) => l.id);
-  const target = ids.indexOf(doc.activeLayer) + step;
-  if (target >= 0 && target < ids.length) doc.moveLayer(doc.activeLayer, target);
 }
 
 main().catch((error: unknown) => {

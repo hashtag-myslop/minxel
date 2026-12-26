@@ -12,10 +12,10 @@
   },
   "dependencies": {
     "@minxel/core": "workspace:*",
-    "@minxel/render": "workspace:*"
+    "@minxel/render": "workspace:*",
+    "@minxel/ui": "workspace:*"
   },
   "devDependencies": {
-    "ionicons": "8.1.1",
     "vite": "^8.4.5"
   }
 }
