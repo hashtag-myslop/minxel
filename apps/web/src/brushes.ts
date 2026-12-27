@@ -53,17 +53,20 @@ export const SEED_TIPS: readonly TipAsset[] = [
   { id: "line", name: "line", points: line },
 ];
 
+/** A pressure curve that changes nothing (1× at any pressure). */
+export const FLAT_CURVE = { atZero: 1, atFull: 1, gamma: 1 } as const;
+
 /** Every setting at its engine default; brushes below change what they need. */
-export const DEFAULT_SETTINGS: BrushSettings = {
+const DEFAULT_SETTINGS: BrushSettings = {
   size: 12,
   spacing: 0.1,
   innerRotation: 0,
   squashX: 1,
   squashY: 1,
   // Curves start flat (no effect) and off; brushes below switch them on.
-  pressureSize: { atZero: 1, atFull: 1, gamma: 1 },
+  pressureSize: FLAT_CURVE,
   pressureSizeOn: false,
-  pressureDensity: { atZero: 1, atFull: 1, gamma: 1 },
+  pressureDensity: FLAT_CURVE,
   pressureDensityOn: false,
   pixelPerfect: true,
 };

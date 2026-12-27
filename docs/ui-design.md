@@ -209,8 +209,8 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
 **Hotbar editing (2026-12-26):** the hotbar is `<mx-hotbar>`; its contents
 are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 
-- **Shortcuts:** the eyedropper, the eraser, and any brush preset (shown by
-  its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
+- **Shortcuts:** the eyedropper, the eraser, and any brush in the library
+  (shown by its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
   Tapping a brush shortcut also leaves the eraser.
 - **Arranging:** long-press a shortcut (or right-click, or settings → "edit
   hotbar", which works even when the bar is empty). Each shortcut gets a ×;
@@ -303,8 +303,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   brush in the studio makes it the pen's brush; its size sets the pen's.
 - **Pixel perfect** moved from a global switch into each brush.
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
-  add one, select a point for its corner radius, or its × to delete it; the
-  engine's own rendering shows behind the outline, pixel-sharp. **Snap to
+  add one, select a point for its corner radius, or its × (or the "delete
+  point" button) to delete it; the engine's own rendering shows behind the
+  outline, pixel-sharp. **Snap to
   grid** puts dragged points on a grid, its density adjustable while snap is
   on (2 to 64 divisions across the tip, 16 to start; anchored at the tip
   box's edges, so thirds work too). **Undo / redo** (buttons, or

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { loadCore, type MinxelCore } from "@minxel/core";
 import { beforeAll, describe, expect, it } from "vitest";
-import { BrushLibrary, type Storage } from "./brush-library";
+import { BrushLibrary, type BrushStorage } from "./brush-library";
 import { SEED_BRUSHES, SEED_TIPS } from "./brushes";
 
 const wasm = readFileSync(
@@ -15,7 +15,9 @@ beforeAll(async () => {
 });
 
 /** A stand-in for localStorage. */
-function memory(initial: Record<string, string> = {}): Storage & { data: Record<string, string> } {
+function memory(
+  initial: Record<string, string> = {},
+): BrushStorage & { data: Record<string, string> } {
   const data = { ...initial };
   return {
     data,
@@ -50,6 +52,21 @@ describe("BrushLibrary", () => {
     expect(again.brush("round")?.settings.size).toBe(40);
     expect(again.brush("pixel")).toBeUndefined();
     expect(again.loadProblems[0]).toContain("pixel");
+    // What was stored is kept, untouched, before anything overwrites it.
+    expect(store.data["minxel-brush-library-backup"]).toBe(JSON.stringify(record));
+  });
+
+  it("leaves out stored tips the engine refuses, used or not", () => {
+    const record = {
+      version: 1,
+      tips: [
+        { id: "ok", name: "ok", points: [{ x: 0, y: 0, radius: 0.5 }] },
+        { id: "empty", name: "empty", points: [] },
+      ],
+      brushes: [],
+    };
+    const lib = new BrushLibrary(core, memory({ "minxel-brush-library": JSON.stringify(record) }));
+    expect(lib.loadProblems[0]).toContain("empty");
   });
 
   it("switches pressure off without losing the curve", () => {
@@ -102,6 +119,20 @@ describe("BrushLibrary", () => {
     expect(lib.updateBrush("round", { settings: { squashX: 50 } })).toContain("squash");
     expect(lib.brush("round")?.settings.squashX).toBe(1);
     expect(lib.version).toBe(before);
+    // A change to what's already there isn't a change.
+    expect(lib.updateBrush("round", { name: " ", settings: { size: 12 } })).toBeNull();
+    expect(lib.version).toBe(before);
+  });
+
+  it("knows the biggest size each brush can paint at", () => {
+    const lib = new BrushLibrary(core, null);
+    expect(lib.sizeLimit("pixel")).toBe(2048);
+    lib.updateBrush("pixel", { settings: { squashX: 4 } });
+    expect(lib.sizeLimit("pixel")).toBe(512);
+    const resolved = lib.resolve("pixel");
+    if (!resolved) throw new Error("no pixel brush");
+    expect(core.brushProblem({ ...resolved, size: 512 })).toBeNull();
+    expect(core.brushProblem({ ...resolved, size: 513 })).toContain("too big");
   });
 
   it("shares tips: editing one changes every brush using it", () => {
@@ -115,15 +146,18 @@ describe("BrushLibrary", () => {
     ];
     expect(lib.updateTip("round", { points: square })).toBeNull();
     for (const id of users) expect(lib.resolve(id)?.tip).toEqual(square);
-    // A tip the engine can't take is refused for all.
+    // A tip the engine can't take is refused for all, and when unused too.
     expect(lib.updateTip("round", { points: [] })).toContain("points");
+    const unused = lib.addTip("spare", square) ?? "";
+    expect(lib.updateTip(unused, { points: [] })).toContain("points");
+    expect(lib.addTip("none", [])).toBeNull();
   });
 
   it("won't delete a tip in use, or the last brush", () => {
     const lib = new BrushLibrary(core, null);
     expect(lib.deleteTip("line").map((b) => b.id)).toEqual(["hairline"]);
     expect(lib.tip("line")).toBeDefined();
-    const fresh = lib.addTip("blob", [{ x: 0, y: 0, radius: 0.3 }]);
+    const fresh = lib.addTip("blob", [{ x: 0, y: 0, radius: 0.3 }]) ?? "";
     expect(lib.deleteTip(fresh)).toEqual([]);
     expect(lib.tip(fresh)).toBeUndefined();
     for (const b of [...lib.brushes].slice(1)) lib.deleteBrush(b.id);

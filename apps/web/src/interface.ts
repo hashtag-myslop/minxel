@@ -32,7 +32,7 @@ import {
 } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
 import { BrushPictures } from "./brush-pictures";
-import { createStudio } from "./brush-studio";
+import { createStudio, PAD_ZOOM } from "./brush-studio";
 import {
   brushShortcut,
   cleanHotbar,
@@ -67,6 +67,8 @@ export interface Interface {
   readonly color: number;
   /** The brush to draw with: the library brush, at the pen's size. */
   brush(): Brush;
+  /** What went wrong loading the stored brush library, for the page to show. */
+  readonly libraryProblems: readonly string[];
   /**
    * The brush's rotation on the document, in degrees: what the pen paints
    * with. The slider sets the angle *on screen* (owner: brush rotation is
@@ -147,6 +149,13 @@ export function createInterface(host: InterfaceHost): Interface {
   let pencilColor = color !== 0 ? color : (doc.palette()[0]?.index ?? 0);
   // The brush library (brush-library.ts) and pictures of its brushes.
   const library = new BrushLibrary(host.core, localStorage);
+  // The library saves after a pause in editing; leaving the page (or iOS
+  // putting the tab away) mustn't lose the last edit.
+  const saveLibrary = () => library.save();
+  window.addEventListener("pagehide", saveLibrary);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveLibrary();
+  });
   const pictures = new BrushPictures(host.core);
   /** The pen's brush: an id in the library. */
   let brushId = library.brush("round") ? "round" : (library.brushes[0]?.id ?? "");
@@ -265,7 +274,13 @@ export function createInterface(host: InterfaceHost): Interface {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
       const ink = colorOf(color || pencilColor);
-      tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
+      // In the studio the sliders act on the scratch pad, which is shown at
+      // its own zoom and never turned: preview what the pad would paint.
+      if (studio.isOpen) {
+        tipPreview.show(studio.padBrush(), rotation, ink, { scale: PAD_ZOOM, rotation: 0 }, slider);
+      } else {
+        tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
+      }
     });
   }
   function hideTip() {
@@ -770,10 +785,15 @@ export function createInterface(host: InterfaceHost): Interface {
    */
   const docRotation = () => rotation - (renderer.viewport.rotation * 180) / Math.PI;
 
-  /** The brush to draw with: the library brush, at the pen's size. */
+  /**
+   * The brush to draw with: the library brush, at the pen's size, kept
+   * within what that brush can paint at (a big squash or pressure → size
+   * lowers its limit below the slider's top; past it the engine would
+   * refuse the stroke).
+   */
   const currentBrush = (): Brush => ({
     ...(library.resolve(brushId) ?? { tip: [{ x: 0, y: 0, radius: 0.5 }] }),
-    size,
+    size: Math.min(size, library.sizeLimit(brushId)),
   });
 
   return {
@@ -781,6 +801,7 @@ export function createInterface(host: InterfaceHost): Interface {
       return color;
     },
     brush: currentBrush,
+    libraryProblems: library.loadProblems,
     get rotation() {
       return docRotation();
     },

@@ -10,7 +10,8 @@
  * - **Move** a point: drag it.
  * - **Add** a point: tap a "+" in the middle of an edge.
  * - **Select** a point (tap): its corner radius gets a slider below, and a
- *   × beside it deletes it (a tip keeps at least one point).
+ *   × beside it (or the "delete point" button by the slider) deletes it (a
+ *   tip keeps at least one point).
  * - **Snap to grid** (a switch): dragged points land on a grid, shown as
  *   finer lines; handy for clean shapes, or putting one back exactly. Its
  *   density (`grid`: divisions across the tip box, 16 to start) has a slider
@@ -21,8 +22,8 @@
  *   it shows a different tip (or the editor is left), which forgets them.
  *
  * Properties: `points` (`{ x, y, radius? }[]`, in order around the shape),
- * `grid` (snap grid divisions across the tip box, 2 to 64), `preview` (an image URL of the engine's rendering, covering −1 to 1
- * units each way).
+ * `grid` (snap grid divisions across the tip box, 2 to 64), `preview` (an
+ * image URL of the engine's rendering, covering −1 to 1 units each way).
  *
  * Events: `tip-input` `{ points }` while a drag or slider moves (for live
  * previews), `tip-change` `{ points }` when an edit is done (drop, add,
@@ -97,6 +98,7 @@ export class TipEditor extends LitElement {
   /** Forget the edit history (the host shows another tip, or leaves). */
   resetHistory() {
     this.#before = null;
+    this.selected = -1; // a point index means nothing in another tip
     this.history = { undo: [], redo: [] };
   }
 

@@ -17,8 +17,6 @@
  *     using it: an edit changes them all). "+" copies the selected tip, to
  *     change on its own; a tip in use can't be deleted.
  *
- * Each list has a "+" and a trash can on a bar at its top; deleting asks
- * on that bar (`<mx-ask>`), as deleting a layer does (owner).
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
  *   where they always are). With the tips tab open it also lists the
@@ -27,6 +25,9 @@
  *   it the pen's brush, the same as picking it in the brushes tab, so the
  *   side bar's sliders act on the brush the pad draws with (owner). A tip no
  *   brush uses is tried on its own at the size slider's size.
+ *
+ * Each list has a "+" and a trash can on a bar at its top; deleting asks
+ * on that bar (`<mx-ask>`), as deleting a layer does (owner).
  *
  * The tip editor's undo history lasts while a tip is open; picking another
  * tip, another tab, or closing the studio forgets it (owner).
@@ -58,13 +59,15 @@ export interface StudioHost {
 export interface Studio {
   /** Open the studio on brush `id`. */
   open(id: string): void;
+  /** What the scratch pad draws with now (for the side bar's tip preview). */
+  padBrush(): Brush;
   readonly isOpen: boolean;
 }
 
 type Tab = "brushes" | "tips" | "textures";
 
 /** Scratch pad pixels are shown this big (CSS px per document pixel). */
-const PAD_ZOOM = 2;
+export const PAD_ZOOM = 2;
 
 const el = <T extends HTMLElement>(id: string) => {
   const found = document.getElementById(id);
@@ -94,6 +97,7 @@ export function createStudio(host: StudioHost): Studio {
   function showTab(next: Tab) {
     if (next !== tab) tipEditor.resetHistory();
     dismissAsks();
+    commitTyping();
     tab = next;
     if (tab === "tips") followTip();
     for (const b of tabButtons) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
@@ -137,6 +141,9 @@ export function createStudio(host: StudioHost): Studio {
     if (next) selectBrush(next.id);
   };
   function selectBrush(id: string) {
+    // A question or a typed name belongs to the brush selected until now.
+    dismissAsks();
+    commitTyping();
     brushId = id;
     host.chooseBrush(id);
     render();
@@ -147,16 +154,15 @@ export function createStudio(host: StudioHost): Studio {
   const nameField = el<HTMLInputElement>("studio-name");
   nameField.addEventListener("change", () => {
     show(library.updateBrush(brushId, { name: nameField.value }));
+    // Back to the name the library holds (a blank one is kept as it was).
+    nameField.value = library.brush(brushId)?.name ?? "";
   });
   el<Tiles>("studio-brush-tip").addEventListener("tile-select", (e) => {
     show(library.updateBrush(brushId, { tip: (e as CustomEvent<{ id: string }>).detail.id }));
   });
   el("studio-edit-tip").onclick = () => {
     const b = library.brush(brushId);
-    if (b && b.tip !== tipId) {
-      tipEditor.resetHistory();
-      tipId = b.tip;
-    }
+    if (b) setTip(b.tip);
     showTab("tips");
   };
 
@@ -214,10 +220,22 @@ export function createStudio(host: StudioHost): Studio {
 
   // ----- tips tab --------------------------------------------------------------------
 
+  /**
+   * Make `id` the open tip. Every change of tip goes through here: the
+   * editor's undo history belongs to one tip, so it's forgotten whenever
+   * the tip changes (otherwise undo could write one tip's old shapes into
+   * another).
+   */
+  function setTip(id: string) {
+    if (id === tipId) return;
+    tipEditor.resetHistory();
+    tipId = id;
+  }
   /** Open tip `id` in the tips tab (its own, fresh edit history). */
   function openTip(id: string) {
-    if (id !== tipId) tipEditor.resetHistory();
-    tipId = id;
+    dismissAsks();
+    commitTyping();
+    setTip(id);
     followTip();
     render();
   }
@@ -240,7 +258,8 @@ export function createStudio(host: StudioHost): Studio {
   // "+": a copy of the selected tip.
   el("studio-tip-copy").onclick = () => {
     const tip = library.tip(tipId);
-    if (tip) openTip(library.addTip(`${tip.name} copy`, tip.points));
+    const copy = tip && library.addTip(`${tip.name} copy`, tip.points);
+    if (copy) openTip(copy);
   };
   // The trash can is off while brushes use the tip (a note says so).
   el("studio-tip-delete").onclick = async () => {
@@ -254,7 +273,21 @@ export function createStudio(host: StudioHost): Studio {
   const tipName = el<HTMLInputElement>("studio-tip-name");
   tipName.addEventListener("change", () => {
     show(library.updateTip(tipId, { name: tipName.value }));
+    tipName.value = library.tip(tipId)?.name ?? "";
   });
+
+  /**
+   * Finish typing in a name field before the selection changes, so the
+   * name goes to the brush or tip it was typed for. (A tap on a tile
+   * usually takes focus away first anyway, firing "change"; this makes
+   * sure of it.) A typed slider value needs nothing: re-rendering for the
+   * new selection replaces it.
+   */
+  function commitTyping() {
+    for (const field of [nameField, tipName]) {
+      if (document.activeElement === field) field.blur(); // fires "change" now
+    }
+  }
   // Undo / redo keys for the tip editor, while the tips tab is open (not
   // while typing a name: that field has its own undo).
   // (On the document: after a tap in the editor, focus is often on the page.)
@@ -317,10 +350,19 @@ export function createStudio(host: StudioHost): Studio {
     paintPad();
   }
 
+  /**
+   * Show the pad's pixels, at most once a frame: a Pencil sends moves
+   * faster than the screen redraws, and each paint copies the whole pad.
+   */
+  let padFrame = 0;
   function paintPad() {
-    if (!padDoc) return;
-    const pixels = new Uint8ClampedArray(padDoc.compositeRgba());
-    pad.getContext("2d")?.putImageData(new ImageData(pixels, padDoc.width), 0, 0);
+    if (padFrame) return;
+    padFrame = requestAnimationFrame(() => {
+      padFrame = 0;
+      if (!padDoc) return;
+      const pixels = new Uint8ClampedArray(padDoc.compositeRgba());
+      pad.getContext("2d")?.putImageData(new ImageData(pixels, padDoc.width), 0, 0);
+    });
   }
 
   const sample = (e: PointerEvent, start: number): StrokeSample => {
@@ -339,7 +381,14 @@ export function createStudio(host: StudioHost): Studio {
     pad.setPointerCapture(e.pointerId);
     // The pen's color may have changed since the pad was made.
     padDoc.setColor(1, host.ink());
-    padDoc.beginStroke(padBrush(), 1);
+    try {
+      padDoc.beginStroke(padBrush(), 1);
+    } catch (error) {
+      // Shouldn't happen (the library checks brushes, the pen's size is
+      // kept within each brush's limit), but if the engine refuses, say why.
+      show(error instanceof Error ? error.message : String(error));
+      return;
+    }
     padStroke = { pointerId: e.pointerId, start: e.timeStamp };
     padDoc.addSamples([sample(e, e.timeStamp)]);
     paintPad();
@@ -368,8 +417,13 @@ export function createStudio(host: StudioHost): Studio {
   // ----- open, close, render --------------------------------------------------------------
 
   el("studio-done").onclick = () => {
+    commitTyping();
     tipEditor.resetHistory();
     dismissAsks();
+    // The pad's document goes with the studio (opening makes a new one).
+    padDoc?.dispose();
+    padDoc = null;
+    padStroke = null;
     panel.open = false;
     document.body.classList.remove("studio-open");
     library.save(); // don't wait for the pause
@@ -383,7 +437,7 @@ export function createStudio(host: StudioHost): Studio {
     const b = library.brush(brushId) ?? library.brushes[0];
     if (!b) return;
     brushId = b.id;
-    if (!library.tip(tipId)) tipId = b.tip;
+    if (!library.tip(tipId)) setTip(b.tip); // e.g. the open tip was deleted
     const tipTiles = (size: number) =>
       library.tips.map((t) => ({
         id: t.id,
@@ -401,7 +455,7 @@ export function createStudio(host: StudioHost): Studio {
       el("studio-delete").toggleAttribute("disabled", library.brushes.length <= 1);
       if (document.activeElement !== nameField) nameField.value = b.name;
       const resolved = library.resolve(b.id);
-      if (resolved) el<HTMLImageElement>("studio-preview").src = pictures.preview(resolved, 0);
+      if (resolved) el<HTMLImageElement>("studio-preview").src = pictures.preview(resolved);
       const choice = el<Tiles>("studio-brush-tip");
       choice.tiles = tipTiles(48);
       choice.active = b.tip;
@@ -467,5 +521,6 @@ export function createStudio(host: StudioHost): Studio {
     get isOpen() {
       return panel.open;
     },
+    padBrush,
   };
 }

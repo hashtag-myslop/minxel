@@ -137,6 +137,11 @@ async function main() {
         download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
       }),
   });
+  // Brushes the stored library held that couldn't be used (it was kept as
+  // it was, under a backup key): say so beside any drawing problem.
+  if (ui.libraryProblems.length > 0) {
+    $("notice").textContent = [problem, ...ui.libraryProblems].filter(Boolean).join("; ");
+  }
   // ----- the library -----------------------------------------------------------
   // Every drawing lives in the library (library-store.ts). Moving to another
   // drawing (new, import, open from the list, deleting the open one) saves

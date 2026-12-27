@@ -18,7 +18,7 @@
  * bitmaps, will need IndexedDB; that move happens with them.
  */
 import type { Brush, MinxelCore, PressureCurve, TipPoint } from "@minxel/core";
-import { SEED_BRUSHES, SEED_TIPS } from "./brushes";
+import { FLAT_CURVE, SEED_BRUSHES, SEED_TIPS } from "./brushes";
 
 export interface TipAsset {
   readonly id: string;
@@ -66,12 +66,20 @@ export interface BrushChange {
 }
 
 /** Where the library keeps itself: localStorage, or a stand-in in tests. */
-export interface Storage {
+export interface BrushStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }
 
 const STORAGE_KEY = "minxel-brush-library";
+/** Where a stored library that couldn't be read whole is copied, untouched. */
+const BACKUP_KEY = "minxel-brush-library-backup";
+/**
+ * The engine's limit on a tip's box, in pixels: size × the most pressure
+ * → size can multiply it × the larger squash (crates/minxel-core
+ * brush/mod.rs, MAX_TIP_BOX_PX).
+ */
+const MAX_TIP_BOX = 2048;
 /** The stored record's layout version; bump when it changes incompatibly. */
 const RECORD_VERSION = 1;
 
@@ -80,29 +88,36 @@ const newId = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(
 
 export class BrushLibrary {
   readonly #core: MinxelCore;
-  readonly #storage: Storage | null;
+  readonly #storage: BrushStorage | null;
   #tips: TipAsset[];
   #brushes: BrushAsset[];
   #listeners = new Set<() => void>();
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** What went wrong loading the stored library, for the page to show (if anything). */
   readonly loadProblems: readonly string[];
-
-  /** Changes whenever anything in the library does. */
-  version = 0;
+  #version = 0;
 
   /**
    * Load the library from `storage` (null: start fresh and keep nothing,
    * e.g. tests). Anything stored that the engine wouldn't accept is left
    * out (and listed in `loadProblems`); an empty or missing library starts
-   * from the seed set.
+   * from the seed set. If anything was left out, the stored record is first
+   * copied untouched to a backup key, since the next save replaces it.
    */
-  constructor(core: MinxelCore, storage: Storage | null) {
+  constructor(core: MinxelCore, storage: BrushStorage | null) {
     this.#core = core;
     this.#storage = storage;
     const loaded = this.#load();
     this.#tips = loaded.tips;
     this.#brushes = loaded.brushes;
+    if (loaded.problems.length > 0 && loaded.text) {
+      try {
+        storage?.setItem(BACKUP_KEY, loaded.text);
+        loaded.problems.push(`the stored library was kept as it was, under “${BACKUP_KEY}”`);
+      } catch {
+        // Storage full: nothing more to be done about it here.
+      }
+    }
     this.loadProblems = loaded.problems;
     if (this.#brushes.length === 0) {
       this.#tips = [...SEED_TIPS];
@@ -111,6 +126,11 @@ export class BrushLibrary {
   }
 
   // ----- reading --------------------------------------------------------------
+
+  /** Changes whenever anything in the library does. */
+  get version(): number {
+    return this.#version;
+  }
 
   get brushes(): readonly BrushAsset[] {
     return this.#brushes;
@@ -155,6 +175,20 @@ export class BrushLibrary {
     };
   }
 
+  /**
+   * The biggest size brush `id` can paint at: the engine refuses a tip box
+   * past MAX_TIP_BOX pixels, and pressure → size and squash enlarge it. The
+   * library checks each brush at its own size; a pen size from the side bar
+   * must stay within this too.
+   */
+  sizeLimit(id: string): number {
+    const s = this.brush(id)?.settings;
+    if (!s) return MAX_TIP_BOX;
+    const pressure = s.pressureSizeOn ? Math.max(s.pressureSize.atZero, s.pressureSize.atFull) : 1;
+    const growth = pressure * Math.max(s.squashX, s.squashY);
+    return growth > 0 ? Math.floor(MAX_TIP_BOX / growth) : MAX_TIP_BOX;
+  }
+
   /** Call `listener` after every change. Returns a function that stops it. */
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -180,6 +214,7 @@ export class BrushLibrary {
     if (!tip) return `no tip ${next.tip}`;
     const problem = this.#core.brushProblem(this.#resolve(next, tip.points));
     if (problem) return problem;
+    if (same(old, next)) return null; // e.g. a blank name, or a slider let go where it was
     this.#brushes = this.#brushes.map((b) => (b.id === id ? next : b));
     this.#changed();
     return null;
@@ -219,17 +254,24 @@ export class BrushLibrary {
       name: change.name?.trim() || old.name,
       points: change.points ?? old.points,
     };
+    const problem = this.#tipProblem(next.points);
+    if (problem) return problem;
     for (const b of this.usersOf(id)) {
       const problem = this.#core.brushProblem(this.#resolve(b, next.points));
       if (problem) return `${b.name}: ${problem}`;
     }
+    if (same(old, next)) return null;
     this.#tips = this.#tips.map((t) => (t.id === id ? next : t));
     this.#changed();
     return null;
   }
 
-  /** A new tip with `points` (copied), named `name`. Returns its id. */
-  addTip(name: string, points: readonly TipPoint[]): string {
+  /**
+   * A new tip with `points` (copied), named `name`. Returns its id, or null
+   * if the engine refuses the shape.
+   */
+  addTip(name: string, points: readonly TipPoint[]): string | null {
+    if (this.#tipProblem(points)) return null;
     const tip: TipAsset = { id: newId("t"), name, points: points.map((p) => ({ ...p })) };
     this.#tips = [...this.#tips, tip];
     this.#changed();
@@ -251,8 +293,16 @@ export class BrushLibrary {
 
   // ----- storage ----------------------------------------------------------------
 
+  /**
+   * Why the engine refuses tip `points` on its own (any brush using it is
+   * checked too, at its size), or null. Size 1: no size limit can bite.
+   */
+  #tipProblem(points: readonly TipPoint[]): string | null {
+    return this.#core.brushProblem({ tip: points, size: 1 });
+  }
+
   #changed() {
-    this.version++;
+    this.#version++;
     // Saving waits for a pause: a slider drag changes the library many
     // times a second, and only where it ends matters.
     clearTimeout(this.#saveTimer);
@@ -274,13 +324,18 @@ export class BrushLibrary {
   }
 
   /** The stored library, keeping only what's well-formed and paintable. */
-  #load(): { tips: TipAsset[]; brushes: BrushAsset[]; problems: string[] } {
+  #load(): { tips: TipAsset[]; brushes: BrushAsset[]; problems: string[]; text: string | null } {
     const problems: string[] = [];
-    const empty = { tips: [], brushes: [], problems };
+    let text: string | null = null;
     let record: unknown;
     try {
-      const text = this.#storage?.getItem(STORAGE_KEY);
-      if (!text) return empty;
+      text = this.#storage?.getItem(STORAGE_KEY) ?? null;
+    } catch {
+      // Storage unavailable (private browsing): start fresh.
+    }
+    const empty = { tips: [], brushes: [], problems, text };
+    if (!text) return empty;
+    try {
       record = JSON.parse(text);
     } catch {
       problems.push("the stored brush library was damaged; starting over");
@@ -290,7 +345,13 @@ export class BrushLibrary {
       problems.push("the stored brush library is from another version; starting over");
       return empty;
     }
-    const tips = (Array.isArray(record.tips) ? record.tips : []).filter(isTip);
+    const tips: TipAsset[] = [];
+    for (const stored of Array.isArray(record.tips) ? record.tips : []) {
+      if (!isTip(stored)) continue;
+      const problem = this.#tipProblem(stored.points);
+      if (problem) problems.push(`left out tip “${stored.name}”: ${problem}`);
+      else tips.push(stored);
+    }
     const brushes: BrushAsset[] = [];
     for (const stored of Array.isArray(record.brushes) ? record.brushes : []) {
       const b = asBrush(stored);
@@ -302,9 +363,12 @@ export class BrushLibrary {
       if (problem) problems.push(`left out brush “${b.name}”: ${problem}`);
       else brushes.push(b);
     }
-    return { tips, brushes, problems };
+    return { tips, brushes, problems, text };
   }
 }
+
+/** Whether two library entries hold the same values (plain data, so JSON tells). */
+const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
 // ----- shape checks for stored data ----------------------------------------------
 // localStorage can hold anything (an older version, a hand edit); these only
@@ -320,9 +384,6 @@ function isCurve(v: unknown): v is PressureCurve {
   return isRecord(v) && isNumber(v.atZero) && isNumber(v.atFull);
 }
 
-/** A curve that changes nothing: where an older record had none. */
-const FLAT: PressureCurve = { atZero: 1, atFull: 1, gamma: 1 };
-
 function isTip(v: unknown): v is TipAsset {
   return (
     isRecord(v) &&
@@ -336,7 +397,9 @@ function isTip(v: unknown): v is TipAsset {
 /**
  * A stored brush in today's shape, or null if it isn't one. Brushes saved
  * before the pressure switches existed had a curve or null instead: null
- * becomes a flat curve, switched off.
+ * becomes a flat curve, switched off. (That shape only existed during this
+ * feature's first test round, but it's in the owner's test devices'
+ * storage, so it's read rather than dropped.)
  */
 function asBrush(v: unknown): BrushAsset | null {
   if (!isRecord(v) || !isRecord(v.settings)) return null;
@@ -351,7 +414,7 @@ function asBrush(v: unknown): BrushAsset | null {
     (s.pressureDensity === null || isCurve(s.pressureDensity)) &&
     typeof s.pixelPerfect === "boolean";
   if (!ok) return null;
-  const curve = (c: unknown) => (isCurve(c) ? c : FLAT);
+  const curve = (c: unknown) => (isCurve(c) ? c : FLAT_CURVE);
   const on = (flag: unknown, c: unknown) => (typeof flag === "boolean" ? flag : c !== null);
   return {
     ...(v as unknown as BrushAsset),

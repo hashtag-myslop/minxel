@@ -34,7 +34,11 @@ function wave(x: number, y: number, length: number, count: number): StrokeSample
 
 /** The ink pictures are drawn in. */
 const INK = 0x3c2837;
-/** Past this many remembered pictures, start over (old edits pile up). */
+/**
+ * At most this many pictures are remembered; past it the longest unused go
+ * first (a slider drag leaves a trail of pictures nobody will ask for again,
+ * while the ones on screen keep being asked for).
+ */
 const MAX_REMEMBERED = 300;
 
 export class BrushPictures {
@@ -80,11 +84,12 @@ export class BrushPictures {
   /**
    * A 256×64 picture for the brush editor: one stamp of `brush` at 48 px,
    * whatever its size (so its shape and cage are plain to see), then a
-   * wave stroked with it at its size up to 20 px, both turned by `rotation`
-   * degrees.
+   * wave stroked with it at its size up to 20 px (unturned: the cage's own
+   * tip rotation shows).
    */
-  preview(brush: Brush, rotation: number): string {
-    return this.#remember(`preview:${rotation}:${JSON.stringify(brush)}`, () =>
+  preview(brush: Brush): string {
+    const rotation = 0;
+    return this.#remember(`preview:${JSON.stringify(brush)}`, () =>
       this.#paint(256, 64, (doc) => {
         doc.beginStroke({ ...brush, size: 48 }, 1);
         doc.addSamples([{ x: 32, y: 32, pressure: 1, rotation, time: 0 }]);
@@ -118,12 +123,19 @@ export class BrushPictures {
   }
 
   #remember(key: string, make: () => string): string {
+    // A Map keeps insertion order: deleting and re-adding on each use keeps
+    // the most recently used last, so the first key is the longest unused.
     let url = this.#remembered.get(key);
     if (url === undefined) {
-      if (this.#remembered.size >= MAX_REMEMBERED) this.#remembered.clear();
       url = make();
-      this.#remembered.set(key, url);
+      if (this.#remembered.size >= MAX_REMEMBERED) {
+        const oldest = this.#remembered.keys().next().value;
+        if (oldest !== undefined) this.#remembered.delete(oldest);
+      }
+    } else {
+      this.#remembered.delete(key);
     }
+    this.#remembered.set(key, url);
     return url;
   }
 
