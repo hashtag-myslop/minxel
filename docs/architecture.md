@@ -553,3 +553,50 @@ freely (only the golden hashes need updating).
 - **UX passes (owner).** Both small-screen (phones, including small phones)
   and large-screen UX need dedicated design passes. The current page is a
   debug harness, not a UI.
+
+### Loose ends after textures (2026-12-27)
+
+Things noticed while building and reviewing brush textures (PR #15) that
+aren't covered elsewhere. None blocks anything; each is worth a look when
+its area is next touched.
+
+- **Next up: library organization (owner).** The engine now makes enough
+  kinds of brushes, tips and textures that the studio's flat lists need
+  organizing. Ask the owner what shape it takes (folders, tags, favorites,
+  sorting, search) before designing it.
+- **No way to back up or move the brush library.** Brushes and tips live in
+  localStorage and textures in IndexedDB, in this browser only. Clearing
+  site data loses them, and there's no export/import (ui-design.md's
+  "sharing brushes" is the same need). It may fit with library
+  organization: a brush pack file holding brushes, tips and textures.
+- **Two tabs editing the brush library:** the record is last-writer-wins
+  (a tab only writes what it changed, but a whole record at a time), and
+  textures are written one by one, so two tabs editing at once can mix
+  their results. Same shape as the drawing library's open question above.
+- **Textures travel as JSON on every stroke.** A brush goes to the engine
+  as JSON at each stroke start (and each `brushProblem` check), texels
+  included: up to ~350 KB of base64 to encode and parse per pen-down for a
+  512×512 texture. Fine at starter sizes. If big textures make pen-down
+  lag, register textures with the engine once (by id and revision) and let
+  brushes refer to them. The per-pixel cost of textured stamps is noted
+  separately (docs/brush-engine.md §6, "Cost").
+- **Texture editor details:**
+  - after an edit the library refuses, the editor shows the library's
+    texture again but its undo history keeps the refused step. Unreachable
+    today (the editor only makes textures the engine accepts), but real if
+    the engine ever checks textures against each brush;
+  - it doesn't redraw when the theme changes, only on its next update.
+- **Textured brush samples look sparse** in the brush lists: samples are
+  drawn small (a 13 px stamp, a 5 px stroke), so a texture shows only a few
+  texels. Drawing textured samples bigger was offered; not decided.
+- **iPad page zoom is a compromise (owner: "navigable").** Double-tap zoom
+  is cancelled on drawing surfaces and a stray zoom snaps back once the
+  fingers lift. The snap-back and the tap blurring a text field were only
+  tested in headless Chrome. If zooms come back, look there first.
+- **No automated browser tests.** The studio, the editors and the touch
+  gestures were checked with ad-hoc headless Chrome scripts that aren't in
+  the repo. A small smoke suite (Playwright, or the Chrome DevTools
+  Protocol directly) would catch things like the texture editor's bug where
+  coalesced pen events had no target. Such scripts should wait for the app
+  to be ready, not a fixed time: the first load after Chrome starts is
+  sometimes still running when a fixed wait ends.
