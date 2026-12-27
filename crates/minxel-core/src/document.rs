@@ -339,8 +339,14 @@ impl Document {
     }
 
     /// Show or hide a layer. View state only, not recorded in history.
+    ///
+    /// The layer being drawn on can't be hidden mid-stroke (hidden layers
+    /// can't be drawn on: `begin_edit`); other layers can, any time.
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), Error> {
         let i = self.index_of(id)?;
+        if !visible && id == self.active_layer {
+            self.ensure_idle()?;
+        }
         if self.layers[i].visible() != visible {
             self.layers[i].set_visible(visible);
             self.layers_changed();
@@ -350,8 +356,13 @@ impl Document {
 
     // ----- pixel edits (active layer's chain) ------------------------------
 
-    /// Start an edit (usually one stroke) on the active layer.
+    /// Start an edit (usually one stroke) on the active layer. Refused if
+    /// that layer is hidden (`Error::LayerHidden`). Every pixel edit, brush
+    /// strokes included, starts here, so the rule holds for all of them.
     pub fn begin_edit(&mut self) -> Result<(), Error> {
+        if !self.active().visible() {
+            return Err(Error::LayerHidden);
+        }
         self.active_mut().begin_edit()?;
         self.chain_before_edit = Some(self.active_chain);
         self.active_chain = Chain::Layer(self.active_layer);
@@ -1359,6 +1370,42 @@ mod tests {
         assert_eq!(d.layers_version(), l);
         d.set_layer_visible(id, false).unwrap();
         assert_ne!(d.layers_version(), l);
+    }
+
+    #[test]
+    fn hidden_layers_cannot_be_drawn_on() {
+        let mut d = doc();
+        let id = d.active_layer();
+        d.set_layer_visible(id, false).unwrap();
+        let before = d.revision();
+        // Neither a pixel edit nor a brush stroke can start, and nothing
+        // about the document changes (it can still be edited after).
+        assert_eq!(d.begin_edit(), Err(Error::LayerHidden));
+        assert_eq!(
+            d.begin_stroke(&round_brush(6.0), 1),
+            Err(Error::LayerHidden)
+        );
+        assert!(!d.is_editing());
+        assert_eq!(d.revision(), before);
+        // Shown again, it can.
+        d.set_layer_visible(id, true).unwrap();
+        dot(&mut d, 3, 4, 1);
+        assert_eq!(pixel(&d, id, 3, 4), 1);
+    }
+
+    #[test]
+    fn the_layer_being_drawn_on_cannot_be_hidden() {
+        let mut d = doc();
+        let bottom = d.active_layer();
+        let top = d.add_layer().unwrap();
+        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        assert_eq!(d.set_layer_visible(top, false), Err(Error::EditInProgress));
+        assert!(d.layer(top).unwrap().visible());
+        // Other layers can be hidden mid-stroke, and the stroke goes on.
+        d.set_layer_visible(bottom, false).unwrap();
+        d.add_samples(&[pen(10.0, 10.0)]).unwrap();
+        assert!(d.end_stroke().unwrap());
+        assert_eq!(pixel(&d, top, 10, 10), 1);
     }
 
     #[test]

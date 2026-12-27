@@ -196,7 +196,10 @@ export class MinxelDocument {
     this.#wasm.selectLayer(id);
   }
 
-  /** Show or hide a layer. Not recorded in history. */
+  /**
+   * Show or hide a layer. Not recorded in history. Hidden layers can't be
+   * drawn on, so the layer being drawn on can't be hidden mid-stroke.
+   */
   setLayerVisible(id: number, visible: boolean): void {
     this.#wasm.setLayerVisible(id, visible);
   }
@@ -259,7 +262,11 @@ export class MinxelDocument {
   // beginStroke, then addSamples as pen input arrives (any batch sizes, the
   // result is the same), then endStroke or cancelStroke.
 
-  /** Start a brush stroke on the active layer, painting palette index `color` (0 erases). */
+  /**
+   * Start a brush stroke on the active layer, painting palette index
+   * `color` (0 erases). Throws if that layer is hidden (with a message fit
+   * to show the user).
+   */
   beginStroke(brush: Brush, color: number): void {
     this.#wasm.beginStroke(JSON.stringify(brush), color);
   }
