@@ -19,6 +19,7 @@
 import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import { applyTheme, LIGHT_THEME } from "@minxel/ui";
+import { BrushLibrary } from "./brush-library";
 import { createInterface } from "./interface";
 import {
   currentId,
@@ -36,6 +37,7 @@ import {
 } from "./library-store";
 import { renderLibrary } from "./library-view";
 import { PreviewSource } from "./preview-source";
+import { indexedDbTextures } from "./texture-store";
 
 /** Autosave this long after the document stops changing. */
 const AUTOSAVE_DELAY_MS = 1000;
@@ -71,6 +73,9 @@ async function main() {
     $("notice").textContent = text;
   });
   const { doc, meta, restored, problem, autosaveOff } = await openLibrary(core);
+  // The brush library: brushes and tips in localStorage, textures in
+  // IndexedDB (texture-store.ts), loaded before the interface needs them.
+  const brushLibrary = await BrushLibrary.open(core, localStorage, indexedDbTextures);
   const canvas = $<HTMLCanvasElement>("canvas");
   // The renderer draws through a preview layer, so the color editor can
   // recolor the drawing live while its sliders move (preview-source.ts).
@@ -118,6 +123,7 @@ async function main() {
   // state (color, brush, size, rotation). Drawing-level actions come back here.
   const ui = createInterface({
     core,
+    library: brushLibrary,
     doc,
     renderer,
     source,

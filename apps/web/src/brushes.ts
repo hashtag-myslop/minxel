@@ -1,18 +1,18 @@
 /**
  * The starting brush library: what a new user (or a damaged library) gets.
- * A small sampler of what the tip model can do. Users edit, copy and add
- * to these in the brush studio; brush-library.ts keeps them.
+ * A small sampler of what the tip model and textures can do. Users edit,
+ * copy and add to these in the brush studio; brush-library.ts keeps them.
  *
  * Tips are their own library entries, shared by brushes: the round tip
- * below serves four brushes, and editing it changes all four.
+ * below serves six brushes, and editing it changes all six.
  * Tip coordinates run from −0.5 to 0.5 across the brush's full size.
  *
  * Ids are permanent names other things refer to (the hotbar stores brush
  * ids). These brush ids are the names the old built-in presets had, so
  * shortcuts made before the library existed keep working.
  */
-import type { TipPoint } from "@minxel/core";
-import type { BrushAsset, BrushSettings, TipAsset } from "./brush-library";
+import { encodeTexels, type TipPoint } from "@minxel/core";
+import type { BrushAsset, BrushSettings, TextureAsset, TipAsset } from "./brush-library";
 
 const round: TipPoint[] = [{ x: 0, y: 0, radius: 0.5 }];
 
@@ -53,6 +53,55 @@ export const SEED_TIPS: readonly TipAsset[] = [
   { id: "line", name: "line", points: line },
 ];
 
+// ----- textures -----------------------------------------------------------------
+// A few basics, small and quick to delete (owner: "deleting the ones you
+// don't use is faster than creating the ones you will"). 1 = paint.
+
+/** A `width × height` texture painting where `paints(x, y)` says. */
+function texture(
+  id: string,
+  width: number,
+  height: number,
+  paints: (x: number, y: number) => boolean,
+): TextureAsset {
+  const texels = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) texels[y * width + x] = paints(x, y) ? 1 : 0;
+  }
+  return { id, name: id, width, height, texels: encodeTexels(texels) };
+}
+
+/**
+ * Grain: about a third of the texels, scattered. From a small seeded
+ * generator (mulberry32), so every library starts with the same grain.
+ */
+function grain(): TextureAsset {
+  let seed = 0x6d696e78; // "minx"
+  const random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  return texture("grain", 64, 64, () => random() < 0.35);
+}
+
+export const SEED_TEXTURES: readonly TextureAsset[] = [
+  texture("checker", 2, 2, (x, y) => (x + y) % 2 === 0),
+  // A 25% screentone: a round dot of 16 texels in each 8×8 cell.
+  texture("dots", 8, 8, (x, y) => (x - 3.5) ** 2 + (y - 3.5) ** 2 <= 4.5),
+  texture("lines", 1, 4, (_, y) => y === 0),
+  texture("hatch", 8, 8, (x, y) => (x + y) % 8 === 0),
+  texture("crosshatch", 8, 8, (x, y) => (x + y) % 8 === 0 || (x - y + 8) % 8 === 0),
+  grain(),
+];
+
+/**
+ * How a brush lays a texture on until it's told otherwise: tiled at one
+ * pixel a texel, the crispest (the pattern stays put on the canvas).
+ */
+export const DEFAULT_TEXTURE = { textureMode: "tile", textureScale: 1 } as const;
+
 /** A pressure curve that changes nothing (1× at any pressure). */
 export const FLAT_CURVE = { atZero: 1, atFull: 1, gamma: 1 } as const;
 
@@ -69,16 +118,22 @@ const DEFAULT_SETTINGS: BrushSettings = {
   pressureDensity: FLAT_CURVE,
   pressureDensityOn: false,
   pixelPerfect: true,
+  ...DEFAULT_TEXTURE,
 };
 
 /** Light pressure → 20% of full size. */
 const pressureToSize = { pressureSize: { atZero: 0.2, atFull: 1, gamma: 1 }, pressureSizeOn: true };
 
-const brush = (id: string, tip: string, settings: Partial<BrushSettings>): BrushAsset => ({
+const brush = (
+  id: string,
+  tip: string,
+  settings: Partial<BrushSettings>,
+  texture: string | null = null,
+): BrushAsset => ({
   id,
   name: id,
   tip,
-  texture: null,
+  texture,
   settings: { ...DEFAULT_SETTINGS, ...settings },
 });
 
@@ -98,4 +153,7 @@ export const SEED_BRUSHES: readonly BrushAsset[] = [
     pressureDensity: { atZero: 1, atFull: 6, gamma: 1 },
     pressureDensityOn: true,
   }),
+  // Textured (a library from before textures gets these with the textures).
+  brush("screentone", "round", { size: 32 }, "dots"),
+  brush("grain", "round", { size: 24, ...pressureToSize }, "grain"),
 ];
