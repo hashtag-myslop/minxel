@@ -45,6 +45,39 @@ const line: TipPoint[] = [
   { x: 0.5, y: 0 },
 ];
 
+/**
+ * A plus-shaped cross, arms a quarter of the size wide: one outline of
+ * twelve corners. Lines that cross or bend are made this way, as a single
+ * shape around them, on the tip editor's 1/16 grid (owner, wishing for a
+ * clean, scalable cross or V).
+ */
+const w = 0.125; // half an arm's width
+const cross: TipPoint[] = [
+  { x: -w, y: -0.5 },
+  { x: w, y: -0.5 },
+  { x: w, y: -w },
+  { x: 0.5, y: -w },
+  { x: 0.5, y: w },
+  { x: w, y: w },
+  { x: w, y: 0.5 },
+  { x: -w, y: 0.5 },
+  { x: -w, y: w },
+  { x: -0.5, y: w },
+  { x: -0.5, y: -w },
+  { x: -w, y: -w },
+];
+
+/** A V: two arms a quarter of the size wide, meeting at the bottom. */
+const vee: TipPoint[] = [
+  { x: -0.5, y: -0.5 },
+  { x: -0.25, y: -0.5 },
+  { x: 0, y: 0.125 },
+  { x: 0.25, y: -0.5 },
+  { x: 0.5, y: -0.5 },
+  { x: 0.125, y: 0.5 },
+  { x: -0.125, y: 0.5 },
+];
+
 export const SEED_TIPS: readonly TipAsset[] = [
   { id: "round", name: "round", points: round },
   { id: "square", name: "square", points: square },
@@ -106,4 +139,6 @@ export const TIP_STARTERS: readonly {
   { name: "square", points: square },
   { name: "line", points: line },
   { name: "triangle", points: softTriangle.map(({ x, y }) => ({ x, y })) },
+  { name: "cross", points: cross },
+  { name: "v", points: vee },
 ];

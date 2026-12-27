@@ -16,12 +16,14 @@
  *   - a **tip**: its name, which brushes use it (an edit changes them all),
  *     and the tip editor. New tips start from a few shapes; "copy" makes one
  *     to change on its own; a tip in use can't be deleted.
- * - **try it**: a scratch pad. With the brushes tab open it draws with the
- *   pen's brush, size and rotation (the side bar's size and rotation
- *   sliders show over the studio, where they always are). With the tips tab
- *   open it lists the brushes using the tip, their samples changing as the
- *   tip is edited, and draws with the one picked there (owner: see how a
- *   tip edit affects that group).
+ * - **try it**: a scratch pad, drawing with the pen's brush, size and
+ *   rotation (the side bar's size and rotation sliders show over the pad,
+ *   where they always are). With the tips tab open it also lists the
+ *   brushes using the tip, their samples changing as the tip is edited
+ *   (owner: see how a tip edit affects that group). Picking one there makes
+ *   it the pen's brush, the same as picking it in the brushes tab, so the
+ *   side bar's sliders act on the brush the pad draws with (owner). A tip no
+ *   brush uses is tried on its own at the size slider's size.
  *
  * The tip editor's undo history lasts while a tip is open; picking another
  * tip, another tab, or closing the studio forgets it (owner).
@@ -76,8 +78,6 @@ export function createStudio(host: StudioHost): Studio {
   let brushId = library.brushes[0]?.id ?? "";
   /** The tip open in the tips tab. */
   let tipId = library.tips[0]?.id ?? "";
-  /** In the tips tab: which of the tip's brushes the pad tries it with. */
-  let padBrushId = "";
 
   // ----- tabs ----------------------------------------------------------------------
 
@@ -88,6 +88,7 @@ export function createStudio(host: StudioHost): Studio {
   function showTab(next: Tab) {
     if (next !== tab) tipEditor.resetHistory();
     tab = next;
+    if (tab === "tips") followTip();
     for (const b of tabButtons) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
     for (const pane of panel.querySelectorAll<HTMLElement>("[data-pane]")) {
       pane.hidden = pane.dataset.pane !== tab;
@@ -210,7 +211,21 @@ export function createStudio(host: StudioHost): Studio {
   function openTip(id: string) {
     if (id !== tipId) tipEditor.resetHistory();
     tipId = id;
+    followTip();
     render();
+  }
+  /**
+   * Keep the selected brush (the pen's) one that uses the open tip, if any
+   * does: the pad draws with it and the side bar's sliders act on it. The
+   * selection stays where it was if it already uses the tip.
+   */
+  function followTip() {
+    const users = library.usersOf(tipId);
+    const first = users[0];
+    if (first && !users.some((b) => b.id === brushId)) {
+      brushId = first.id;
+      host.chooseBrush(first.id);
+    }
   }
   el<Tiles>("studio-tips").addEventListener("tile-select", (e) => {
     openTip((e as CustomEvent<{ id: string }>).detail.id);
@@ -274,22 +289,20 @@ export function createStudio(host: StudioHost): Studio {
   // ----- the scratch pad --------------------------------------------------------------
   // A small document of its own, at PAD_ZOOM. Not saved anywhere.
 
+  // The tip's brushes (tips tab): picking one selects it, as in the brushes tab.
   el<Tiles>("studio-pad-brushes").addEventListener("tile-select", (e) => {
-    padBrushId = (e as CustomEvent<{ id: string }>).detail.id;
-    render();
+    selectBrush((e as CustomEvent<{ id: string }>).detail.id);
   });
 
   /**
-   * What the pad draws with: the pen's brush (brushes tab), or in the tips
-   * tab the picked brush using the tip, at that brush's own size. A tip no
-   * brush uses yet is tried as a plain brush.
+   * What the pad draws with: the pen's brush, which in the tips tab is one
+   * using the tip (followTip) — unless no brush uses it yet: then the tip
+   * on its own, at the pen's size.
    */
   function padBrush(): Brush {
-    if (tab !== "tips") return host.penBrush();
-    const users = library.usersOf(tipId);
-    const picked = users.find((b) => b.id === padBrushId) ?? users[0];
-    if (picked) return library.resolve(picked.id) ?? host.penBrush();
-    return { tip: library.tip(tipId)?.points ?? [], size: 24 };
+    const pen = host.penBrush();
+    if (tab !== "tips" || library.brush(brushId)?.tip === tipId) return pen;
+    return { tip: library.tip(tipId)?.points ?? [], size: pen.size };
   }
 
   const pad = el<HTMLCanvasElement>("studio-pad");
@@ -433,20 +446,17 @@ export function createStudio(host: StudioHost): Studio {
             : `used by ${users.map((x) => x.name).join(", ")}${users.length > 1 ? ": editing it changes them all (or copy it)." : "."}`;
         el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
 
-        // The pad's brushes: the tip's users, the pen's brush picked first.
-        if (!users.some((x) => x.id === padBrushId)) {
-          padBrushId = users.find((x) => x.id === brushId)?.id ?? users[0]?.id ?? "";
-        }
+        // The pad's brushes: the tip's users, the selected one (the pen's) lit.
         const padList = el<Tiles>("studio-pad-brushes");
         padList.tiles = users.map((x) => {
           const brush = library.resolve(x.id);
           return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
         });
-        padList.active = padBrushId;
+        padList.active = brushId;
         el("studio-pad-note").textContent =
           users.length === 0
-            ? "no brush uses this tip yet: trying it as a plain 24 px brush."
-            : "trying it with:";
+            ? "no brush uses this tip yet: trying it on its own, at the size slider's size."
+            : "brushes that use this tip:";
       }
     }
   }

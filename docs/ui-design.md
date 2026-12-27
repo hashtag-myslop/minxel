@@ -271,13 +271,22 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     size and → density, each switchable: off ignores the curve but keeps
     it (owner: a future shortcut), and folds its controls away.
   - a **tip**: name, which brushes use it, and the tip editor; new tips
-    from round / square / line / triangle, copy, delete (only when unused).
-  - the right column is a **scratch pad**. In the brushes tab it draws with
-    the pen's brush, size and rotation (the side bar's size and rotation
-    sliders show over the studio where they always are). In the tips tab
-    it lists the brushes using the tip, their samples changing live as the
-    tip is edited, and draws with the one picked (owner: see how an edit
-    affects that group); a tip nobody uses is tried as a plain brush.
+    from round / square / line / triangle / cross / v, copy, delete (only
+    when unused). Crossing or bent lines are one outline around them (the
+    cross and v starters show how); several shapes per tip was considered
+    (owner) and left for later, if the single outline proves limiting.
+  - the right column is a **scratch pad**, drawing with the pen's brush,
+    size and rotation. It fills the column to the window's edge, under the
+    side bar's size and rotation sliders (as the canvas is), and under the
+    column's title and the tips tab's list; its size doesn't depend on
+    them, so switching tabs or tips doesn't clear it. In the tips tab it
+    lists the "brushes that use this tip" (scrolling past three rows),
+    their samples changing live as the tip is edited (owner: see how an
+    edit affects that group). Picking one makes it the pen's brush, as in
+    the brushes tab, so the side bar's sliders act on what the pad draws
+    with (owner); opening a tip picks one of its brushes if the selected
+    one doesn't use it. A tip nobody uses is tried on its own at the size
+    slider's size.
 - **Brush preview:** a big stamp (always 48 px, so cage edits show) and a
   stroke at the top of the brush editor, kept in view while scrolling.
 - **Brush samples** (studio and brushes panel): one stamp, then a stroke

@@ -219,9 +219,20 @@
     .studio [data-pane][hidden] { display: none; }
     /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
     mx-tiles.samples { --mx-tile-image: 34px; }
-    /* Room on the right of the pad for the side bar's sliders, which show
-       over the studio (body.studio-open below). */
-    .studio-pad-column { padding-right: calc(var(--mx-tap) + 12px); }
+    /* The pad fills its whole column, under everything else there, like the
+       canvas under the app's panels: the side bar's sliders show over it
+       (body.studio-open below), as do the title and, in the tips tab, the
+       tip's brushes. Its size never depends on them, so switching tabs or
+       tips doesn't resize (and so clear) it. The overlays keep clear of the
+       sliders on the right. */
+    .studio-pad-column { position: relative; }
+    .studio-pad-column > :not(canvas) { position: relative; z-index: 1; }
+    .studio-pad-column > .studio-title { padding-right: calc(var(--mx-tap) + 20px); }
+    .studio-pad-column > [data-pane] { margin-right: calc(var(--mx-tap) + 12px); background: var(--mx-glass); }
+    /* Breathing room under the last settings when scrolled to the bottom. */
+    .studio-list::after, .studio-settings::after { content: ""; flex: 0 0 48px; }
+    /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
+    #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
     body.studio-open #sidebar { z-index: 6; }
     body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
@@ -236,9 +247,10 @@
     }
     .studio-preview img { display: block; width: 100%; image-rendering: pixelated; }
     #studio-pad {
-      flex: 1;
-      min-height: 200px;
+      position: absolute;
+      inset: 0;
       width: 100%;
+      height: 100%;
       background: #fff;
       image-rendering: pixelated;
       touch-action: none;

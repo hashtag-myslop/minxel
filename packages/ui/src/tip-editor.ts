@@ -270,12 +270,20 @@ export class TipEditor extends LitElement {
         font-size: 12px;
         color: var(--mx-text);
       }
+      /* The app's button look: sky on slate, inverted while pressed. */
       .tools button {
         padding: 7px 10px;
         margin: 0 4px 4px 0;
+        font: inherit;
         font-size: 13px;
-        background: var(--mx-title);
-        color: var(--mx-text-strong);
+        border: none;
+        background: var(--mx-slate);
+        color: var(--mx-sky);
+        cursor: pointer;
+      }
+      .tools button:active {
+        background: var(--mx-sky);
+        color: var(--mx-slate);
       }
       .tools button:disabled {
         opacity: 0.4;
