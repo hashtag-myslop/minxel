@@ -106,7 +106,6 @@ impl fmt::Display for Error {
             Error::NoStrokeInProgress => {
                 write!(f, "no stroke in progress (call begin_stroke first)")
             }
-            // Users see this one (the app shows engine errors as they are).
             // Users see this one (the app shows engine errors as they are),
             // in the owner's form: "can't [action], selected layer is hidden".
             Error::LayerHidden(action) => {

@@ -234,6 +234,7 @@ export class MinxelDocument {
   // samples (so a recorded stroke replays exactly), and it ends with
   // endStroke.
 
+  /** Start an edit on the active layer. Throws if that layer is hidden. */
   beginEdit(): void {
     this.#wasm.beginEdit();
   }

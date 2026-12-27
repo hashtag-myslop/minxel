@@ -986,9 +986,10 @@ impl Document {
         &mut self.layers[i]
     }
 
-    /// Most operations must wait until the current stroke ends.
     /// Refuse `action` if the active layer is hidden (hidden layers can't
-    /// change: `Error::LayerHidden`).
+    /// change: `Error::LayerHidden`). For pixel edits, which always go to
+    /// the active layer; undo and redo check the active chain's layer
+    /// instead (`chain_hidden`), which may not be a layer at all.
     fn ensure_shown(&self, action: LayerAction) -> Result<(), Error> {
         if self.active().visible() {
             Ok(())
@@ -997,6 +998,7 @@ impl Document {
         }
     }
 
+    /// Most operations must wait until the current stroke ends.
     fn ensure_idle(&self) -> Result<(), Error> {
         if self.is_editing() {
             Err(Error::EditInProgress)
@@ -1461,6 +1463,33 @@ mod tests {
         assert!(d.redo().unwrap());
         assert!(d.undo().unwrap() && d.undo().unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 0);
+    }
+
+    #[test]
+    fn a_hidden_layer_leaves_palette_and_layer_list_undo_alone() {
+        // Only the hidden layer's own history is locked: the palette and the
+        // layer list are what the user sees, so their undo and redo work.
+        let mut d = doc();
+        let hidden = d.active_layer();
+        let other = d.add_layer().unwrap();
+        d.select_layer(hidden).unwrap();
+        d.set_layer_visible(hidden, false).unwrap();
+
+        d.set_color(1, RED).unwrap(); // the palette chain
+        assert_eq!(d.active_history_lens(), (1, 0));
+        assert!(d.undo().unwrap());
+        assert_eq!(d.palette().color(1), Some(INK));
+
+        d.rename_layer(other, "sky".into()).unwrap(); // the layers chain
+        assert_eq!(d.active_history_lens().0, 2); // the add, and the rename
+        assert!(d.undo().unwrap());
+        assert_eq!(d.layer(other).unwrap().name(), "Layer 2");
+
+        // Back on the hidden layer's chain, a refusal changes nothing.
+        d.select_layer(hidden).unwrap();
+        let before = d.revision();
+        assert!(d.undo().is_err());
+        assert_eq!(d.revision(), before);
     }
 
     #[test]
