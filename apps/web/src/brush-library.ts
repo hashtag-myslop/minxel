@@ -461,9 +461,11 @@ export class BrushLibrary {
   updateTexture(id: string, change: TextureChange): string | null {
     const old = this.texture(id);
     if (!old) return `no texture ${id}`;
+    // Only the pixels from the change (never an id or name riding along).
+    const pixels = change.pixels;
     const next: TextureAsset = {
       ...old,
-      ...change.pixels,
+      ...(pixels ? { width: pixels.width, height: pixels.height, texels: pixels.texels } : {}),
       name: change.name?.trim() || old.name,
     };
     const problem = this.#textureProblem(next);
@@ -486,7 +488,10 @@ export class BrushLibrary {
    * texels). Returns its id, or null if the engine refuses it.
    */
   addTexture(name: string, pixels: TextureChange["pixels"] & object): string | null {
-    const texture: TextureAsset = { id: newId("x"), name, ...pixels };
+    // Only the pixels: a whole texture passed in (to copy it) mustn't bring
+    // its id along, or the "copy" would be the original under a new name.
+    const { width, height, texels } = pixels;
+    const texture: TextureAsset = { id: newId("x"), name, width, height, texels };
     if (this.#textureProblem(texture)) return null;
     this.#textures = [...this.#textures, texture];
     this.#textureWrites.set(texture.id, texture);

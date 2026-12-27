@@ -21,12 +21,20 @@
       -webkit-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
+    }
+    * {
+      border-radius: 0; /* sharp corners, everywhere */
+      box-sizing: border-box;
       /* Scrolling only: no double-tap or pinch zoom of the page (iPad zooms
          on quick double taps, e.g. with the Pencil, and it's hard to get
-         back out). The drawing has its own zoom; it says touch-action none. */
+         back out). On every element, not just the page: touch-action isn't
+         inherited, and the browser only combines an element's with its
+         ancestors' up to the nearest scrolling box (a studio column, a
+         panel's list), so one set on <body> alone stops there. Anything
+         saying otherwise (the canvas, sliders: none) wins, being more
+         specific. The components do the same inside (shared.ts). */
       touch-action: pan-x pan-y;
     }
-    * { border-radius: 0; box-sizing: border-box; } /* sharp corners, everywhere */
 
     /* The canvas fills the window; the interface floats over it. The
        renderer draws the workspace checkerboard (transparency) itself. */

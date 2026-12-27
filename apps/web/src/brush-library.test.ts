@@ -261,6 +261,21 @@ describe("BrushLibrary", () => {
     expect(lib.updateBrush("round", { texture: "checker" })).toContain("no texture");
   });
 
+  it("copies a texture as a texture of its own", () => {
+    const lib = new BrushLibrary(core, null);
+    const original = lib.texture("checker");
+    if (!original) throw new Error("no checker");
+    // The studio's "+" hands over the whole texture: only its pixels count.
+    const copy = lib.addTexture("checker copy", original) ?? "";
+    expect(copy).not.toBe("checker");
+    expect(lib.textures.filter((t) => t.id === "checker")).toHaveLength(1);
+    const blank = { width: 2, height: 2, texels: encodeTexels(new Uint8Array(4)) };
+    expect(lib.updateTexture(copy, { pixels: blank })).toBeNull();
+    expect(lib.texture("checker")?.texels).toBe(original.texels); // untouched
+    expect(lib.deleteTexture(copy)).toEqual([]);
+    expect(lib.texture("checker")).toBeDefined();
+  });
+
   it("keeps a brush whose texture is missing, painting solid", async () => {
     const store = memory();
     const textures = textureMemory();

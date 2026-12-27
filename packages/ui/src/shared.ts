@@ -14,9 +14,15 @@ export const base = css`
     -webkit-user-select: none;
     user-select: none;
   }
+  :host,
   * {
     border-radius: 0; /* sharp corners, everywhere */
     box-sizing: border-box;
+    /* No double-tap or pinch zoom of the page from inside a component (as
+       the page's own rule, index.html: touch-action isn't inherited, and
+       the page's rule doesn't reach into shadow DOM). Parts that take
+       drags say touch-action: none, which wins, being more specific. */
+    touch-action: pan-x pan-y;
   }
   button {
     font: inherit;
@@ -25,7 +31,6 @@ export const base = css`
     background: none;
     color: inherit;
     cursor: pointer;
-    touch-action: manipulation;
   }
   :focus-visible {
     outline: 2px solid var(--mx-focus);
