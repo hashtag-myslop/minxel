@@ -294,18 +294,19 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 **Brush studio (2026-12-26, owner):** a full-screen editor (it will grow
 in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts`.
 
-- **Libraries:** a complete brush is a **tip** + a **texture** (none yet:
-  "solid") + its **settings**. Tips (and later textures) are libraries of
+- **Libraries:** a complete brush is a **tip** + a **texture** (or
+  "solid") + its **settings**. Tips and textures are libraries of
   their own, shared by brushes and reusable: editing a tip changes every
   brush using it, and the studio says which; "copy" gives a brush its own.
   Kept in this browser (`brush-library.ts`); the starting set is the old
   presets, keeping their ids so hotbar shortcuts carry over.
 - **Layout (revised after the first iPad test):** the left pane holds the
-  libraries as **tabs**: brushes, tips, textures (later). The open tab's
+  libraries as **tabs**: brushes, tips, textures. The open tab's
   selection gets its editor in the middle, keeping brush and tip concerns
   apart (it matters more on phones):
   - a **brush**: name; which tip (tiles; "edit this tip" opens it in the
-    tips tab); texture (solid for now); shape (tip rotation, width,
+    tips tab); texture (tiles, "solid" first; "edit this texture"; how
+    it's laid on, below); shape (tip rotation, width,
     height); stroke (size, spacing from 0.01, pixel perfect); pressure →
     size and → density, each switchable: off ignores the curve but keeps
     it (owner: a future shortcut), and folds its controls away.
@@ -351,11 +352,40 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   box's edges, so thirds work too). **Undo / redo** (buttons, or
   ⌘Z / ⇧⌘Z in the tips tab) for as long as that tip is open: picking
   another tip or tab, or closing the studio, forgets it (owner).
-- **No page zoom:** double-tap and pinch zoom of the page are off (quick
-  Pencil taps zoomed in and it was hard to get out), and leaving a text
-  field snaps the page back if iPad zoomed in on it.
-- **Later:** textures (their own library), favorites, undo inside the
-  studio, sharing brushes.
+- **No page zoom:** double-tap zoom of the page is off (quick Pencil taps
+  zoomed in and it was hard to get out): `touch-action: manipulation` on
+  every element, and the drawing surfaces (canvas, pad, tip and texture
+  editors) cancel their touches' default, as iPad's WebKit doesn't always
+  honour touch-action there. If the page zooms anyway, it snaps back once
+  the fingers lift (and when a text field iPad zoomed in on is left).
+  Pinch stays possible, so a zoom can always be undone by hand (owner,
+  2026-12-27: with pinch off too, a stray zoom couldn't be undone).
+- **Textures (2026-12-27, owner):** bitmaps a brush paints through
+  (engine side: `docs/brush-engine.md` §6). In the brush editor, under the
+  texture tiles, a three-way choice of how it's laid on, with a line saying
+  what each does: **distort** (stretched over the tip's box, turning and
+  squashing with it), **trim** (texels at a fixed size, centred on each
+  stamp, turning with the brush) and **tile** (fixed to the canvas), and a
+  whole-number **texel size** for trim and tile. **Rotate 90°** turns the
+  texture a quarter clockwise for this brush, in any mode (owner: on
+  purpose as well as the editor's), and tile mode has **x / y offsets** in
+  whole texels, as far as the texture's own width / height either way,
+  with a tick at each texel when there are few enough to tell apart. The **textures tab** works
+  as the tips tab: tiles, "+" (a copy; a blank 128×128 if none are left),
+  a trash can that's off while brushes use the texture, the pad's list of
+  "brushes that use this texture" (one unused is tried on the pen's
+  brush). Its editor is the **texture editor** (`<mx-texture-editor>`),
+  roughly the painter in miniature (owner): pencil and eraser with a pen
+  size, gapless lines, undo / redo (buttons, ⌘Z) while that texture is
+  open, rotate 90° (owner: also covers other tile orientations), invert,
+  clear, width and height (1 to 512, resized from the top-left), zoom
+  (fits to start, − / +; a texel grid when zoomed in). Six starter
+  textures (checker, dots, lines, hatch, crosshatch, grain) and two
+  brushes using them (screentone, grain) come with the library, and once
+  to a library from before textures (owner: "deleting the ones you don't
+  use is faster than creating the ones you will"). Image import comes
+  later, specified then.
+- **Later:** favorites, undo inside the studio, sharing brushes.
 
 - **Not yet:** the customization screen and profiles, themes beyond light,
   a phone layout, hotkeys beyond undo.

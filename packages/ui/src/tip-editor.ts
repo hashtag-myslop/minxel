@@ -33,7 +33,7 @@ import { css, html, LitElement, nothing, svg } from "lit";
 import "./icon-button";
 import "./range";
 import "./toggle";
-import { base, emit } from "./shared";
+import { base, emit, noTapZoom } from "./shared";
 
 export interface EditablePoint {
   readonly x: number;
@@ -436,6 +436,7 @@ export class TipEditor extends LitElement {
         @pointerup=${this.#drop}
         @pointercancel=${this.#drop}
         @lostpointercapture=${this.#drop}
+        @touchend=${noTapZoom}
         @pointerdown=${() => {
           this.selected = -1; // a tap on empty space deselects
         }}

@@ -14,9 +14,16 @@ export const base = css`
     -webkit-user-select: none;
     user-select: none;
   }
+  :host,
   * {
     border-radius: 0; /* sharp corners, everywhere */
     box-sizing: border-box;
+    /* No double-tap zoom of the page from inside a component (as the
+       page's own rule, index.html: touch-action isn't inherited, and the
+       page's rule doesn't reach into shadow DOM). Pinch stays, to undo a
+       zoom. Parts that take drags say touch-action: none, which wins,
+       being more specific (and cancel touchend: noTapZoom). */
+    touch-action: manipulation;
   }
   button {
     font: inherit;
@@ -25,7 +32,6 @@ export const base = css`
     background: none;
     color: inherit;
     cursor: pointer;
-    touch-action: manipulation;
   }
   :focus-visible {
     outline: 2px solid var(--mx-focus);
@@ -57,6 +63,27 @@ export const handle = css`
     pointer-events: none;
   }
 `;
+
+/**
+ * For surfaces drawn on with pointer events (canvases, editors): listen on
+ * `touchend` with this, and a quick second tap can't zoom the page. iPad's
+ * WebKit doesn't always honour `touch-action: none` (inside shadow DOM, in
+ * a scrolling box), but a touch whose default is cancelled never becomes a
+ * double-tap zoom. Pointer events are unaffected; what's lost is the tap's
+ * synthesized mouse events, which these surfaces don't use, and with them
+ * the tap taking focus away from a text field, so that's done here: the
+ * field is left (committing what was typed) and the keyboard goes away.
+ */
+export function noTapZoom(e: Event) {
+  e.preventDefault();
+  let focused = document.activeElement;
+  while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+  const typing =
+    focused instanceof HTMLInputElement ||
+    focused instanceof HTMLTextAreaElement ||
+    (focused instanceof HTMLElement && focused.isContentEditable);
+  if (typing) (focused as HTMLElement).blur();
+}
 
 /**
  * Send a custom event from `from` that crosses shadow DOM boundaries.

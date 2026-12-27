@@ -4,8 +4,18 @@
 // exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { maxBrushSize, tileSize } from "../wasm/minxel_wasm.js";
-import { type Brush, loadCore, MAX_BRUSH_SIZE, type MinxelCore, TILE_SIZE } from "./index";
+import { maxBrushSize, maxTextureScale, maxTextureSide, tileSize } from "../wasm/minxel_wasm.js";
+import {
+  type Brush,
+  decodeTexels,
+  encodeTexels,
+  loadCore,
+  MAX_BRUSH_SIZE,
+  MAX_TEXTURE_SCALE,
+  MAX_TEXTURE_SIDE,
+  type MinxelCore,
+  TILE_SIZE,
+} from "./index";
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
@@ -76,6 +86,30 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("paints through a texture the engine reads from base64", () => {
+    // Bytes survive the trip (any length, every value), and the engine
+    // reads what TS wrote: a tiled checker shows through a stroke.
+    const bytes = Uint8Array.from({ length: 70000 }, (_, i) => i % 256);
+    expect(decodeTexels(encodeTexels(bytes))).toEqual(bytes);
+    const doc = newDoc();
+    const texture = { width: 2, height: 2, texels: encodeTexels(Uint8Array.of(1, 0, 0, 1)) };
+    doc.beginStroke(
+      { tip: [{ x: 0, y: 0, radius: 0.5 }], size: 6, texture: { ...texture, mode: "tile" } },
+      1,
+    );
+    doc.addSamples([{ x: 5, y: 5, pressure: 1, rotation: 0, time: 0 }]);
+    doc.endStroke();
+    const rgba = doc.compositeRgba();
+    const alpha = (x: number, y: number) => rgba[(y * doc.width + x) * 4 + 3];
+    expect(alpha(4, 4)).toBe(255); // (4 + 4) even: painted
+    expect(alpha(5, 4)).toBe(0); // odd: the texture's gap
+    // A bad texture is refused with the engine's reason.
+    expect(
+      core.brushProblem({ tip: [{ x: 0, y: 0 }], size: 3, texture: { ...texture, width: 3 } }),
+    ).toMatch("texels don't match");
+    doc.dispose();
+  });
+
   it("rejects numbers that would otherwise wrap around", () => {
     const doc = newDoc();
     doc.beginEdit();
@@ -100,6 +134,8 @@ describe("MinxelDocument", () => {
   it("reports dirty tiles and views tile bytes in place", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
+    expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());
+    expect(MAX_TEXTURE_SCALE).toBe(maxTextureScale());
     const doc = core.createDocument({ width: 100, height: 70, colors: [INK] }); // 2×2 tiles
     expect(doc.tileView(1, 1)).toBeUndefined(); // empty tile
     doc.beginEdit();

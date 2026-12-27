@@ -30,7 +30,7 @@ import {
   type Toggle,
   type VSlider,
 } from "@minxel/ui";
-import { BrushLibrary } from "./brush-library";
+import type { BrushLibrary } from "./brush-library";
 import { BrushPictures } from "./brush-pictures";
 import { createStudio, PAD_ZOOM } from "./brush-studio";
 import {
@@ -48,6 +48,8 @@ import { TipPreview } from "./tip-preview";
 /** What the interface needs from its page. */
 export interface InterfaceHost {
   core: MinxelCore;
+  /** The brush library, loaded (`BrushLibrary.open`). */
+  library: BrushLibrary;
   doc: MinxelDocument;
   renderer: Renderer;
   source: PreviewSource;
@@ -148,7 +150,7 @@ export function createInterface(host: InterfaceHost): Interface {
   /** The color the eraser toggle returns to (0 only if the palette is empty). */
   let pencilColor = color !== 0 ? color : (doc.palette()[0]?.index ?? 0);
   // The brush library (brush-library.ts) and pictures of its brushes.
-  const library = new BrushLibrary(host.core, localStorage);
+  const library = host.library;
   // The library saves after a pause in editing; leaving the page (or iOS
   // putting the tab away) mustn't lose the last edit.
   // Only unsaved edits are written: another tab may have saved since.

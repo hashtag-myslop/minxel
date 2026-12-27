@@ -61,6 +61,71 @@ export interface Brush {
    * stroke as a clean pixel path with L-shaped corners removed.
    */
   readonly pixelPerfect?: boolean;
+  /** A texture masking the stamps (omitted or null: solid). */
+  readonly texture?: BrushTexture | null;
+}
+
+/**
+ * How a texture is laid over the stamps (docs/brush-engine.md §6):
+ * - `distort`: printed on the tip box, following size, squash and the brush
+ *   rotation;
+ * - `trim`: at its own scale, centered on each stamp, turned with the
+ *   brush; the tip cuts a window out of it;
+ * - `tile`: pinned to the canvas (never turned by the brush), shifted by
+ *   the offsets; strokes reveal it.
+ *
+ * The tip's inner rotation never turns the texture; `turns` does, in any
+ * mode, before it's laid on.
+ */
+export type TextureMode = "distort" | "trim" | "tile";
+
+/** A brush texture: a mask, one byte a texel (0 = no paint, 1 = paint). */
+export interface BrushTexture {
+  /** Size in texels, 1 to `MAX_TEXTURE_SIDE` each way. */
+  readonly width: number;
+  readonly height: number;
+  /** The texels, row by row from the top-left, as base64 (`encodeTexels`). */
+  readonly texels: string;
+  /** Default `distort`. */
+  readonly mode?: TextureMode;
+  /** Pixels a texel covers in trim and tile modes: 1 to `MAX_TEXTURE_SCALE`, whole (default 1). */
+  readonly scale?: number;
+  /** Quarter turns clockwise, 0 to 3, before it's laid on (default 0). */
+  readonly turns?: number;
+  /**
+   * Tile mode: the pattern's shift right and down, in whole texels of the
+   * turned texture, −512 to 512 (past its size it just repeats; default 0).
+   */
+  readonly offsetX?: number;
+  readonly offsetY?: number;
+}
+
+/**
+ * Engine limits for textures, in texels and pixels a texel. (Plain
+ * constants, usable before the engine loads; a test checks they match it.)
+ */
+export const MAX_TEXTURE_SIDE = 512;
+export const MAX_TEXTURE_SCALE = 64;
+
+/**
+ * Texels (one byte each) as the base64 text a `BrushTexture` carries.
+ * (`btoa` works on "binary strings", one character a byte, so the bytes are
+ * turned into one first, in chunks to keep the argument lists short.)
+ */
+export function encodeTexels(texels: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < texels.length; i += 0x8000) {
+    binary += String.fromCharCode(...texels.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/** The reverse of `encodeTexels`. Throws on text that isn't base64. */
+export function decodeTexels(text: string): Uint8Array {
+  const binary = atob(text);
+  const texels = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) texels[i] = binary.charCodeAt(i);
+  return texels;
 }
 
 /**

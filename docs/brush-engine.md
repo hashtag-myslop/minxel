@@ -87,7 +87,7 @@ Both rotations are needed for full flexibility: because squash comes after
 inner rotation, rotating the tip inside a squashed cage produces shapes that
 brush rotation alone can't.
 
-## 6. Textures (Decided: sizes and storage; Proposed: modes)
+## 6. Textures (Decided: sizes, storage and modes, 2026-12-27)
 
 A texture is a bitmap of up to **512×512** (default **128×128**). Color comes
 from the palette, so a texture is a **mask**: a pixel is painted only if it's
@@ -111,6 +111,67 @@ brush's _color slots_, chosen when drawing, not to fixed palette indices.
   orientation, wallpaper angle and whole-number scale transform the canvas →
   texture lookup. Hex and triangle tilings are different lookup functions
   over the same bitmap.
+
+**Decided (owner, 2026-12-27):**
+
+- **Bytes, not bits** (confirmed): the 8× size only shows at the library's
+  storage, never at painting speed, and compressing on save would erase it;
+  the room for multi-color textures is worth it.
+- **Orientation.** The tip's _inner_ rotation turns the tip and leaves the
+  texture alone (so it changes the shape the texture is cut into); the
+  _brush_ rotation (the side bar's slider, live per sample) turns the whole
+  assembly, texture included. In tile mode the pattern belongs to the
+  canvas and doesn't turn with the brush (its own angle comes with the
+  freeform wallpaper angle). Quarter turns of a texture are an editor
+  operation (rotate the bitmap 90°), which also covers the "4 tile
+  orientations", and also a per-brush setting in every mode (`turns`;
+  owner, 2026-12-27: redundant with the editor's, on purpose, so one
+  texture serves brushes at different turns).
+- **Tile offsets (owner, 2026-12-27):** x and y, in whole texels of the
+  (turned) texture, where the tiled pattern starts: a 5-wide texture
+  shifts up to 5 either way (the studio's sliders span that, with a tick
+  at each texel for small textures). Whole texels are whole pixels, so
+  texel edges stay on pixel edges. The engine takes up to ±512 (past the
+  texture's size it only repeats), so resizing a texture never makes a
+  brush's offset invalid.
+- **Order of work:** (1) textures: the engine's stamp (distort, trim) and
+  square tile modes, a texture library, the studio's textures tab with an
+  editor that works roughly like the painter, and a few starter textures;
+  (2) rotation jitter and scatter; (3) the wallpaper angle, then hex and
+  triangle tilings. Importing an image as a texture comes after (2)–(3),
+  specified then.
+
+**How the modes map pixels to texels** (each painted pixel is tested at
+its center; texels repeat in every direction):
+
+- _distort_: the texture covers the tip box (its longer side spans −0.5 to
+  0.5 tip units, texels square, centered), in the frame of size, squash and
+  the brush rotation, but not the inner rotation;
+- _trim_: one texel is `scale` pixels, centered on the stamp with its
+  top-left corner rounded to whole pixels, so an unrotated texture lands
+  exactly on the pixel grid (rounding the center instead would put an
+  odd-sized texture's texel edges through pixel centers), turned by the
+  brush rotation;
+- _tile_: one texel is `scale` pixels, anchored at the canvas's top-left
+  corner moved by the offsets, never turned by the brush.
+
+Each mode sees the texture after its `turns` (clockwise; width and height
+swap for odd turns). The texels aren't copied: each lookup maps the turned
+coordinates back to the stored ones.
+
+**Cost:** a solid stamp fills whole row spans; a textured one tests each
+covered pixel (an affine map, a wrap, a lookup). If big textured brushes
+at small spacing turn out slow on the iPad (measure first), the lookups
+can step along each row instead of mapping every pixel afresh, and tile
+mode's rows could be cached (they don't depend on the stamp).
+
+**In the brush description** a texture is `{ width, height, texels, mode,
+scale, turns?, offsetX?, offsetY? }` (turns 0–3, offsets in whole texels;
+left out when 0), texels as base64 (one byte each; 0 = no paint, 1 = paint, other
+values refused for now, reserved). Brushes stay self-contained, so a stroke
+record's snapshot needs nothing else. Pixel-perfect paths are masked too: a
+single-pixel stamp on a "no paint" texel paints nothing and breaks the
+path (a gap, which never forms an L).
 
 ## 7. Determinism rules (Proposed)
 

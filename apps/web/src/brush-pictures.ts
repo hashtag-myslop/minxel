@@ -6,14 +6,24 @@
  * - `preview`: a big stamp and stroke, for the brush editor, where cage
  *   edits (squash, tip rotation) need to show;
  * - `tip`: a tip's shape alone (one dab), for tip tiles and behind the tip
- *   editor.
+ *   editor;
+ * - `texture`: a texture's texels, repeated, for texture tiles (drawn
+ *   directly: a texture is already pixels, no engine needed).
  *
  * Each picture is remembered by what it shows (the brush or tip's exact
  * description), so asking again is free until something changes; editing
  * a brush or tip makes new pictures for it and nothing else. Image URLs
  * rather than canvases, so one picture can show in several places.
  */
-import type { Brush, MinxelCore, MinxelDocument, StrokeSample, TipPoint } from "@minxel/core";
+import {
+  type Brush,
+  type BrushTexture,
+  decodeTexels,
+  type MinxelCore,
+  type MinxelDocument,
+  type StrokeSample,
+  type TipPoint,
+} from "@minxel/core";
 
 /**
  * Pen samples along a wave from (`x`, `y`), `length` px long, in `count`
@@ -41,6 +51,42 @@ const INK = 0x3c2837;
  */
 const MAX_REMEMBERED = 300;
 
+/**
+ * Short stand-ins for texels in picture keys. A key is the brush as JSON,
+ * and a big texture's texels are hundreds of KB of base64: as keys, 300
+ * remembered pictures could hold on to many MB. Each distinct texels string
+ * gets a number instead (the lookup is quick: the library hands over the
+ * same string each time, and a string remembers its hash). The map holds
+ * the texels it has seen, so it's cleared once they add up past
+ * TEXEL_MEMORY characters (old texels from edits), at worst costing a few
+ * pictures redrawn.
+ */
+const texelIds = new Map<string, number>();
+/** How many characters of texels `texelIds` may hold: a few big textures' worth. */
+const TEXEL_MEMORY = 4_000_000;
+let texelMemory = 0;
+/** Never reused (not even after a clear), so an old key can't match new texels. */
+let nextTexelId = 0;
+function texelId(texels: string): number {
+  let id = texelIds.get(texels);
+  if (id === undefined) {
+    if (texelMemory + texels.length > TEXEL_MEMORY) {
+      texelIds.clear();
+      texelMemory = 0;
+    }
+    id = nextTexelId++;
+    texelIds.set(texels, id);
+    texelMemory += texels.length;
+  }
+  return id;
+}
+
+/** A brush (or any picture's subject) as a key: its JSON, texels by number. */
+const keyOf = (subject: unknown) =>
+  JSON.stringify(subject, (field, value) =>
+    field === "texels" && typeof value === "string" ? `#${texelId(value)}` : value,
+  );
+
 export class BrushPictures {
   readonly #core: MinxelCore;
   readonly #remembered = new Map<string, string>();
@@ -54,7 +100,7 @@ export class BrushPictures {
    * and fading along it, at a size that fits (at most 5 px).
    */
   stroke(brush: Brush): string {
-    return this.#remember(`stroke:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`stroke:${keyOf(brush)}`, () =>
       this.#paint(36, 15, (doc) => {
         doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
         doc.addSamples(wave(3, 7.5, 30, 13));
@@ -69,7 +115,7 @@ export class BrushPictures {
    * stroke's length (owner, 2026-12-26).
    */
   sample(brush: Brush): string {
-    return this.#remember(`sample:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`sample:${keyOf(brush)}`, () =>
       this.#paint(96, 17, (doc) => {
         doc.beginStroke({ ...brush, size: Math.min(brush.size, 13) }, 1);
         doc.addSamples([{ x: 8.5, y: 8.5, pressure: 1, rotation: 30, time: 0 }]);
@@ -89,7 +135,7 @@ export class BrushPictures {
    */
   preview(brush: Brush): string {
     const rotation = 0;
-    return this.#remember(`preview:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`preview:${keyOf(brush)}`, () =>
       this.#paint(256, 64, (doc) => {
         doc.beginStroke({ ...brush, size: 48 }, 1);
         doc.addSamples([{ x: 32, y: 32, pressure: 1, rotation, time: 0 }]);
@@ -120,6 +166,35 @@ export class BrushPictures {
         doc.endStroke();
       }),
     );
+  }
+
+  /**
+   * A `side`×`side` picture of texture `t`, repeated from the top-left,
+   * small textures enlarged (2× a texel, when that fits) so their pattern
+   * shows. 30 px by default: what a tile shows (--mx-tile-image), so the
+   * picture isn't rescaled, which would make uneven texels.
+   */
+  texture(t: Pick<BrushTexture, "width" | "height" | "texels">, side = 30): string {
+    return this.#remember(`texture:${side}:${t.width}:${t.height}:${texelId(t.texels)}`, () => {
+      const texels = decodeTexels(t.texels);
+      const zoom = Math.max(1, Math.min(2, Math.floor(side / Math.max(t.width, t.height))));
+      const canvas = document.createElement("canvas");
+      canvas.width = side;
+      canvas.height = side;
+      const context = canvas.getContext("2d");
+      if (!context) return "";
+      const image = context.createImageData(side, side);
+      for (let y = 0; y < side; y++) {
+        for (let x = 0; x < side; x++) {
+          const tx = Math.floor(x / zoom) % t.width;
+          const ty = Math.floor(y / zoom) % t.height;
+          if (texels[ty * t.width + tx] === 0) continue;
+          image.data.set([INK >> 16, (INK >> 8) & 0xff, INK & 0xff, 255], (y * side + x) * 4);
+        }
+      }
+      context.putImageData(image, 0, 0);
+      return canvas.toDataURL();
+    });
   }
 
   #remember(key: string, make: () => string): string {

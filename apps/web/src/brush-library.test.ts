@@ -1,10 +1,15 @@
 // The brush library (brush-library.ts): loading and checking what's stored,
 // shared tips, and the engine refusing brushes it couldn't paint.
 import { readFileSync } from "node:fs";
-import { loadCore, type MinxelCore } from "@minxel/core";
+import { encodeTexels, loadCore, type MinxelCore } from "@minxel/core";
 import { beforeAll, describe, expect, it } from "vitest";
-import { BrushLibrary, type BrushStorage } from "./brush-library";
-import { SEED_BRUSHES, SEED_TIPS } from "./brushes";
+import {
+  BrushLibrary,
+  type BrushStorage,
+  type TextureAsset,
+  type TextureStorage,
+} from "./brush-library";
+import { SEED_BRUSHES, SEED_TEXTURES, SEED_TIPS } from "./brushes";
 
 const wasm = readFileSync(
   new URL("../../../packages/core/wasm/minxel_wasm_bg.wasm", import.meta.url),
@@ -27,6 +32,24 @@ function memory(
     },
   };
 }
+
+/** A stand-in for the IndexedDB texture store. */
+function textureMemory(): TextureStorage & { data: Map<string, TextureAsset> } {
+  const data = new Map<string, TextureAsset>();
+  return {
+    data,
+    load: async () => [...data.values()],
+    put: async (t) => {
+      data.set(t.id, t);
+    },
+    remove: async (id) => {
+      data.delete(id);
+    },
+  };
+}
+
+/** Let the texture store's (instant) promises settle. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("BrushLibrary", () => {
   it("starts from the seed set, every brush paintable", () => {
@@ -151,7 +174,7 @@ describe("BrushLibrary", () => {
   it("shares tips: editing one changes every brush using it", () => {
     const lib = new BrushLibrary(core, null);
     const users = lib.usersOf("round").map((b) => b.id);
-    expect(users).toEqual(["pixel", "round", "nib", "stipple"]);
+    expect(users).toEqual(["pixel", "round", "nib", "stipple", "screentone", "grain"]);
     const square = [
       { x: -0.4, y: -0.4 },
       { x: 0.4, y: -0.4 },
@@ -184,5 +207,171 @@ describe("BrushLibrary", () => {
     const ids = lib.brushes.map((b) => b.id);
     expect(ids[ids.indexOf("nib") + 1]).toBe(copy);
     expect(lib.brush(copy ?? "")?.name).toBe("nib copy");
+  });
+
+  it("gives a library from before textures the starter textures, once", async () => {
+    // A library saved before textures: no flag, no textured brushes.
+    const store = memory();
+    const old = new BrushLibrary(core, store, { stored: null, storage: null });
+    old.updateBrush("round", { settings: { size: 30 } });
+    old.save();
+    expect(old.textures).toEqual([]); // textures unavailable: none given yet
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    expect(lib.textures.map((t) => t.id)).toEqual(SEED_TEXTURES.map((t) => t.id));
+    expect(lib.brush("screentone")?.texture).toBe("dots");
+    expect(lib.brush("round")?.settings.size).toBe(30); // kept
+    // Saved with the record; a deleted starter stays deleted.
+    lib.deleteBrush("screentone");
+    expect(lib.deleteTexture("dots")).toEqual([]);
+    lib.save();
+    await settled();
+    expect(textures.data.has("dots")).toBe(false);
+    expect(textures.data.has("grain")).toBe(true);
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.texture("dots")).toBeUndefined();
+    expect(again.brush("screentone")).toBeUndefined();
+    // In the library's order, not the store's (which sorts by id).
+    const order = SEED_TEXTURES.map((t) => t.id).filter((id) => id !== "dots");
+    expect(again.textures.map((t) => t.id)).toEqual(order);
+  });
+
+  it("lays textures on as each brush says, and checks texture edits", () => {
+    const lib = new BrushLibrary(core, null);
+    lib.updateBrush("round", {
+      texture: "checker",
+      settings: { textureMode: "trim", textureScale: 3 },
+    });
+    const texture = lib.resolve("round")?.texture;
+    expect(texture).toMatchObject({ width: 2, height: 2, mode: "trim", scale: 3 });
+    expect(lib.textureUsers("checker").map((b) => b.id)).toEqual(["round"]);
+    // Turns and offsets (whole texels) reach the engine, which refuses past 512.
+    const turned = { textureTurns: 3, textureOffsetX: 1, textureOffsetY: -2 };
+    expect(lib.updateBrush("round", { settings: turned })).toBeNull();
+    expect(lib.resolve("round")?.texture).toMatchObject({ turns: 3, offsetX: 1, offsetY: -2 });
+    expect(lib.updateBrush("round", { settings: { textureOffsetX: 600 } })).toContain("offset");
+    // An edit reaches every user; one the engine refuses changes nothing.
+    const stripes = { width: 2, height: 1, texels: encodeTexels(Uint8Array.of(1, 0)) };
+    expect(lib.updateTexture("checker", { pixels: stripes })).toBeNull();
+    expect(lib.resolve("round")?.texture?.width).toBe(2);
+    expect(lib.resolve("round")?.texture?.height).toBe(1);
+    const tooBig = { width: 600, height: 1, texels: encodeTexels(new Uint8Array(600)) };
+    expect(lib.updateTexture("checker", { pixels: tooBig })).toContain("512");
+    expect(lib.addTexture("huge", tooBig)).toBeNull();
+    // In use: not deleted. Solid again: deletable.
+    expect(lib.deleteTexture("checker").map((b) => b.id)).toEqual(["round"]);
+    lib.updateBrush("round", { texture: null });
+    expect(lib.resolve("round")?.texture).toBeUndefined();
+    expect(lib.deleteTexture("checker")).toEqual([]);
+    expect(lib.updateBrush("round", { texture: "checker" })).toContain("no texture");
+  });
+
+  it("copies a texture as a texture of its own", () => {
+    const lib = new BrushLibrary(core, null);
+    const original = lib.texture("checker");
+    if (!original) throw new Error("no checker");
+    // The studio's "+" hands over the whole texture: only its pixels count.
+    const copy = lib.addTexture("checker copy", original) ?? "";
+    expect(copy).not.toBe("checker");
+    expect(lib.textures.filter((t) => t.id === "checker")).toHaveLength(1);
+    const blank = { width: 2, height: 2, texels: encodeTexels(new Uint8Array(4)) };
+    expect(lib.updateTexture(copy, { pixels: blank })).toBeNull();
+    expect(lib.texture("checker")?.texels).toBe(original.texels); // untouched
+    expect(lib.deleteTexture(copy)).toEqual([]);
+    expect(lib.texture("checker")).toBeDefined();
+  });
+
+  it("keeps a brush whose texture is missing, painting solid", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    lib.updateBrush("round", { name: "kept" }); // so the record is saved
+    lib.save();
+    await settled();
+    textures.data.delete("grain"); // lost, e.g. storage cleared
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.brush("grain")?.texture).toBe("grain"); // still asks for it
+    expect(again.resolve("grain")?.texture).toBeUndefined(); // paints solid meanwhile
+  });
+
+  it("retries a texture that failed to save, and says so", async () => {
+    const textures = textureMemory();
+    let failing = true;
+    const flaky: TextureStorage = {
+      load: textures.load,
+      put: async (t) => (failing ? Promise.reject(new Error("full")) : textures.put(t)),
+      remove: textures.remove,
+    };
+    const lib = await BrushLibrary.open(core, memory(), flaky);
+    const told: (string | null)[] = [];
+    lib.onProblem((problem) => told.push(problem));
+    lib.save(); // the starter textures: all refused
+    await settled();
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("couldn't be saved");
+    expect(textures.data.size).toBe(0);
+    // Edited meanwhile: the retry writes the texture as it is now.
+    const blank = { width: 2, height: 2, texels: encodeTexels(new Uint8Array(4)) };
+    lib.updateTexture("checker", { pixels: blank });
+    failing = false;
+    lib.flush();
+    await settled();
+    expect(textures.data.size).toBe(SEED_TEXTURES.length);
+    expect(textures.data.get("checker")?.texels).toBe(blank.texels);
+    expect(told).toEqual([told[0], null]); // and it's put right
+  });
+
+  it("never retries an older version over a newer one", async () => {
+    const textures = textureMemory();
+    // Writes of checker fail until released; the rest go through.
+    let release: (() => void) | undefined;
+    const slow: TextureStorage = {
+      load: textures.load,
+      put: (t) =>
+        t.id === "checker" && t.width === 2 && !release
+          ? new Promise((_, reject) => {
+              release = () => reject(new Error("full"));
+            })
+          : textures.put(t),
+      remove: textures.remove,
+    };
+    const lib = await BrushLibrary.open(core, memory(), slow);
+    lib.save(); // the starters; checker's write hangs
+    await settled();
+    const wide = { width: 4, height: 1, texels: encodeTexels(Uint8Array.of(1, 0, 1, 0)) };
+    lib.updateTexture("checker", { pixels: wide });
+    lib.save(); // the newer checker goes through
+    await settled();
+    release?.(); // the older write fails now
+    await settled();
+    lib.flush(); // the retry: the newer version, not the old one
+    await settled();
+    expect(textures.data.get("checker")?.width).toBe(4);
+  });
+
+  it("names brushes whose texture is missing, without backing up the record", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    lib.updateBrush("round", { name: "kept" });
+    lib.save();
+    await settled();
+    textures.data.delete("grain");
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.loadProblems).toEqual(["brush “grain” paints solid: its texture is missing"]);
+    // Texture problems aren't the record's: no backup made.
+    expect(store.data["minxel-brush-library-backup"]).toBeUndefined();
+  });
+
+  it("gives the starter textured brushes only with their tip", async () => {
+    // A library from before textures, its "round" tip deleted.
+    const store = memory();
+    const old = new BrushLibrary(core, store, { stored: null, storage: null });
+    for (const id of old.usersOf("round").map((b) => b.id)) old.deleteBrush(id);
+    expect(old.deleteTip("round")).toEqual([]);
+    old.save();
+    const lib = await BrushLibrary.open(core, store, textureMemory());
+    expect(lib.texture("dots")).toBeDefined(); // the textures, still
+    expect(lib.brush("screentone")).toBeUndefined(); // not a brush with no tip
   });
 });

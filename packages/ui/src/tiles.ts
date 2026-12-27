@@ -9,7 +9,10 @@
  * Properties: `tiles` (`{ id, label, image }`), `active` (the selected id),
  * `columns` (default 3). Style: `--mx-tile-image` sets the pictures'
  * height (default 30px; wide pictures want one column and more height);
- * `--mx-tile-columns` overrides `columns` (so a layout can change it).
+ * `--mx-tile-columns` overrides `columns` (so a layout can change it);
+ * `--mx-tile-label-lines` (default 1) and `--mx-tile-label-size` (default
+ * 12px) give names more room (textures: names tell near-alike patterns
+ * apart). A name too long still ends in "…"; its tile's tooltip has it all.
  *
  * Event: `tile-select` `{ id }`.
  */
@@ -69,11 +72,30 @@ export class Tiles extends LitElement {
         background: var(--mx-sky);
         color: var(--mx-slate);
       }
-      .tile span {
+      /* The name: up to --mx-tile-label-lines lines, then "…". Every tile
+         keeps room for all its lines, so a row's pictures line up, and a
+         shorter name sits in the middle of that room (owner). The outer
+         box centers; the inner one clamps (line clamping needs its own
+         display, so it can't also center). */
+      .label {
+        --lines: var(--mx-tile-label-lines, 1);
         max-width: 100%;
+        font-size: var(--mx-tile-label-size, 12px);
+        line-height: 1.2;
+        min-height: calc(var(--lines) * 1.2em);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .label span {
+        max-width: 100%;
+        text-align: center;
+        overflow-wrap: anywhere; /* a long word breaks rather than vanishing */
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: var(--lines);
+        line-clamp: var(--lines);
         overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
       /* Pictures are pixel art: enlarged 2×, never blurred, any shape fits. */
       img {
@@ -95,10 +117,11 @@ export class Tiles extends LitElement {
           (t) => html`<button
             class="tile ${t.id === this.active ? "active" : ""}"
             aria-pressed=${String(t.id === this.active)}
+            title=${t.label}
             @click=${() => emit(this, "tile-select", { id: t.id })}
           >
             ${t.image ? html`<img src=${t.image} alt="" />` : html`<div class="blank"></div>`}
-            <span>${t.label}</span>
+            <span class="label"><span>${t.label}</span></span>
           </button>`,
         )}
       </div>
