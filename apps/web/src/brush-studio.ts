@@ -500,6 +500,7 @@ export function createStudio(host: StudioHost): Studio {
           return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
         });
         padList.active = brushId;
+        padList.parentElement?.classList.toggle("empty", users.length === 0);
         el("studio-pad-note").textContent =
           users.length === 0
             ? "no brush uses this tip yet: trying it on its own, at the pen's size."

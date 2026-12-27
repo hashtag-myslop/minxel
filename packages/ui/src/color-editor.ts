@@ -80,7 +80,15 @@ export class ColorEditor extends LitElement {
         font-size: 12px;
         padding: 3px 6px 0;
       }
-      /* Slim bars (thick enough to read the colors on); handles overhang them. */
+      /* The bars and their labels: an opaque sheet on the panel's glass
+         (they carry information), set in from the sides; bars run to its
+         edges. Slim bars, thick enough to read the colors on; handles
+         overhang them. */
+      .sliders {
+        background: var(--mx-paper);
+        margin: 0 var(--mx-sheet-side);
+        padding-bottom: 2px;
+      }
       .bar {
         position: relative;
         height: 12px;
@@ -143,6 +151,7 @@ export class ColorEditor extends LitElement {
         </button>
         <div style="background: ${now}">now</div>
       </div>
+      <div class="sliders">
       ${BARS.map(
         ({ key, label }) => html`
           <div class="label">${label}</div>
@@ -166,6 +175,7 @@ export class ColorEditor extends LitElement {
           </div>
         `,
       )}
+      </div>
       <div class="actions">
         <button title="put the color back as it was" @click=${() => emit(this, "revert", { color: this.original })}>
           revert

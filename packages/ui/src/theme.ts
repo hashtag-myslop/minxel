@@ -40,6 +40,10 @@ export const LIGHT_THEME: Readonly<Record<string, string>> = {
   // Items in a panel (rows, tiles, menu entries) stand apart by a small
   // space that shows the panel's glass, not by lines (owner, 2026-12-26).
   "--mx-gap": "4px",
+  // Opaque sheets on glass (a section of sliders, which carry information)
+  // sit this far in from the glass's sides; their slider bars run to the
+  // sheet's edges.
+  "--mx-sheet-side": "12px",
   "--mx-handle-shadow": "0 1px 1.4mm rgba(0, 0, 0, 0.5)",
   // Thin: everything a touch target needs and no more.
   "--mx-tap": "34px",

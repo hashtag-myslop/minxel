@@ -134,6 +134,13 @@ Second round (2026-12-26):
     showing at its sides and below. Narrow screens (an upright iPad, under
     960 px) get two columns on top and the pad full width in the bottom
     third, the side bar's sliders moved down over it.
+  - **Sheets** (pass 4): an opaque section on glass sits `--mx-sheet-side`
+    (12 px) in from the glass's sides: the studio's settings, the tip
+    editor, and the palette's color sliders. Slider tracks run to the
+    sheet's edges, like the color bars (handles travel inside them).
+  - **The try-it tray** (the tip's brushes, tips tab) is its own small
+    glass panel floating on the pad, with a raised title: a short grid in
+    landscape; a single scrolling column down the pad's left when narrow.
   - **Layer thumbnails** carry the transparency checker behind the
     thumbnail only: one is often a little smaller than its box (whole-step
     shrinking keeps pixel art sharp), and a checker in that margin read as
