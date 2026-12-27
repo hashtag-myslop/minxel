@@ -156,8 +156,13 @@ export class BrushLibrary {
    */
   #texturesSeeded = false;
   #listeners = new Set<() => void>();
-  /** Told when something goes wrong after loading (a texture not saved). */
-  #problemListeners = new Set<(problem: string) => void>();
+  /**
+   * Told when something goes wrong after loading (a texture not saved),
+   * and with null when it's put right (a later save went through).
+   */
+  #problemListeners = new Set<(problem: string | null) => void>();
+  /** Whether a texture write has failed and not yet been made good. */
+  #writeFailed = false;
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Whether there are changes not yet written. Only those are saved by
@@ -250,7 +255,6 @@ export class BrushLibrary {
         // Storage full: nothing more to be done about it here.
       }
     }
-    this.loadProblems = loaded.problems;
     if (this.#brushes.length === 0) {
       this.#tips = [...SEED_TIPS];
       this.#brushes = [...SEED_BRUSHES];
@@ -279,6 +283,7 @@ export class BrushLibrary {
         }
       }
     }
+    this.loadProblems = loaded.problems;
   }
 
   // ----- reading --------------------------------------------------------------
@@ -564,8 +569,11 @@ export class BrushLibrary {
     for (const listener of this.#listeners) listener();
   }
 
-  /** Call `listener` with a problem that comes up after loading (to show). */
-  onProblem(listener: (problem: string) => void) {
+  /**
+   * Call `listener` with a problem that comes up after loading (to show),
+   * and with null once it's put right (to stop showing it).
+   */
+  onProblem(listener: (problem: string | null) => void) {
     this.#problemListeners.add(listener);
   }
 
@@ -586,14 +594,33 @@ export class BrushLibrary {
     this.#dirty = false;
     const writes = [...this.#textureWrites];
     this.#textureWrites.clear();
+    const done: Promise<boolean>[] = [];
     for (const [id, texture] of writes) {
       const write = texture ? this.#textureStorage?.put(texture) : this.#textureStorage?.remove(id);
-      write?.catch(() => {
-        // Again next time, unless it's changed since (a newer write is queued).
-        if (!this.#textureWrites.has(id)) this.#textureWrites.set(id, texture);
-        this.#dirty = true;
-        const problem =
-          "textures couldn't be saved (storage full?): trying again on the next change";
+      if (!write) continue;
+      done.push(
+        write.then(
+          () => true,
+          () => {
+            // Again next time, as the texture is *then* (not this snapshot:
+            // a later save may already have sent a newer one, or its
+            // removal), unless a write of it is queued already.
+            if (!this.#textureWrites.has(id)) this.#textureWrites.set(id, this.texture(id) ?? null);
+            this.#dirty = true;
+            return false;
+          },
+        ),
+      );
+    }
+    // Say when writes fail, and when they go through again after that.
+    if (done.length > 0) {
+      void Promise.all(done).then((results) => {
+        const failed = results.includes(false);
+        if (!failed && !this.#writeFailed) return; // all well, as before
+        this.#writeFailed = failed;
+        const problem = failed
+          ? "textures couldn't be saved (storage full?): trying again on the next change"
+          : null;
         for (const listener of this.#problemListeners) listener(problem);
       });
     }

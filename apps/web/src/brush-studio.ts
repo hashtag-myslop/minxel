@@ -614,6 +614,11 @@ export function createStudio(host: StudioHost): Studio {
   library.onChange(() => {
     if (panel.open) render();
   });
+  // A texture that couldn't be saved: said here too, as the page's notice
+  // is hidden while the studio is open (and most texture saves start here).
+  library.onProblem((text) => {
+    if (text && panel.open) show(text);
+  });
 
   /** Bring every control up to date with the library. */
   function render() {

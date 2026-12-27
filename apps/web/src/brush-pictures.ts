@@ -56,19 +56,27 @@ const MAX_REMEMBERED = 300;
  * and a big texture's texels are hundreds of KB of base64: as keys, 300
  * remembered pictures could hold on to many MB. Each distinct texels string
  * gets a number instead (the lookup is quick: the library hands over the
- * same string each time, and a string remembers its hash). Cleared when it
- * grows past a few hundred (old texels from edits), at worst costing a
- * few pictures redrawn.
+ * same string each time, and a string remembers its hash). The map holds
+ * the texels it has seen, so it's cleared once they add up past
+ * TEXEL_MEMORY characters (old texels from edits), at worst costing a few
+ * pictures redrawn.
  */
 const texelIds = new Map<string, number>();
+/** How many characters of texels `texelIds` may hold: a few big textures' worth. */
+const TEXEL_MEMORY = 4_000_000;
+let texelMemory = 0;
 /** Never reused (not even after a clear), so an old key can't match new texels. */
 let nextTexelId = 0;
 function texelId(texels: string): number {
   let id = texelIds.get(texels);
   if (id === undefined) {
-    if (texelIds.size >= MAX_REMEMBERED) texelIds.clear();
+    if (texelMemory + texels.length > TEXEL_MEMORY) {
+      texelIds.clear();
+      texelMemory = 0;
+    }
     id = nextTexelId++;
     texelIds.set(texels, id);
+    texelMemory += texels.length;
   }
   return id;
 }

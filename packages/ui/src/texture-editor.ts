@@ -22,7 +22,8 @@
  * Properties: `width`, `height`, `texels` (one byte a texel, row by row
  * from the top-left: 0 none, 1 paint), `maxSide` (the largest width or
  * height allowed; the engine's limit, 512, by default). Style:
- * `--mx-texture-ink` colors the painted texels (default `--mx-ink`).
+ * `--mx-texture-ink` colors the painted texels (default `--mx-ink`; black
+ * if the host sets neither).
  *
  * Event: `texture-change` `{ width, height, texels }` when an edit is done
  * (a stroke lifted, an operation applied, an undo). `texels` is a copy.
@@ -182,10 +183,19 @@ export class TextureEditor extends LitElement {
 
   #down(e: PointerEvent) {
     if (e.pointerType === "touch") {
+      // The first finger down (no other touches): whatever was recorded of
+      // earlier fingers is stale (a lift the page never heard of), so a
+      // stuck "finger" can't keep the editor scrolling forever.
+      if (e.isPrimary) {
+        this.#fingers.clear();
+        this.#pan = null;
+      }
       this.#fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (this.#fingers.size >= 2) {
-        // Two fingers scroll (the canvas covers its box when zoomed in, so
-        // nothing else could): the first finger's stroke is taken back.
+      // Two fingers scroll (the canvas covers its box when zoomed in, so
+      // nothing else could), taking back a stroke the first finger began;
+      // but not while the Pencil draws: touches then are a resting hand.
+      const penDrawing = this.#stroke !== null && !this.#fingers.has(this.#stroke.pointerId);
+      if (this.#fingers.size >= 2 && !penDrawing) {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         const stroke = this.#stroke;
         if (stroke) {
@@ -322,7 +332,8 @@ export class TextureEditor extends LitElement {
     }
     context.putImageData(image, 0, 0);
     context.globalCompositeOperation = "source-in";
-    context.fillStyle = getComputedStyle(this).getPropertyValue("--mx-texture-ink").trim();
+    const ink = getComputedStyle(this).getPropertyValue("--mx-texture-ink").trim();
+    context.fillStyle = ink || "black";
     context.fillRect(0, 0, this.width, this.height);
     context.globalCompositeOperation = "source-over";
   }
@@ -428,6 +439,7 @@ export class TextureEditor extends LitElement {
             @pointermove=${this.#move}
             @pointerup=${this.#up}
             @pointercancel=${this.#up}
+            @lostpointercapture=${this.#up}
             @touchend=${noTapZoom}
           ></canvas>
           <div class="grid" ?hidden=${cell < GRID_FROM_PX}></div>

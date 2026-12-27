@@ -303,16 +303,50 @@ describe("BrushLibrary", () => {
       remove: textures.remove,
     };
     const lib = await BrushLibrary.open(core, memory(), flaky);
-    const told: string[] = [];
+    const told: (string | null)[] = [];
     lib.onProblem((problem) => told.push(problem));
     lib.save(); // the starter textures: all refused
     await settled();
+    expect(told).toHaveLength(1);
     expect(told[0]).toContain("couldn't be saved");
     expect(textures.data.size).toBe(0);
+    // Edited meanwhile: the retry writes the texture as it is now.
+    const blank = { width: 2, height: 2, texels: encodeTexels(new Uint8Array(4)) };
+    lib.updateTexture("checker", { pixels: blank });
     failing = false;
-    lib.flush(); // queued again, so written now
+    lib.flush();
     await settled();
     expect(textures.data.size).toBe(SEED_TEXTURES.length);
+    expect(textures.data.get("checker")?.texels).toBe(blank.texels);
+    expect(told).toEqual([told[0], null]); // and it's put right
+  });
+
+  it("never retries an older version over a newer one", async () => {
+    const textures = textureMemory();
+    // Writes of checker fail until released; the rest go through.
+    let release: (() => void) | undefined;
+    const slow: TextureStorage = {
+      load: textures.load,
+      put: (t) =>
+        t.id === "checker" && t.width === 2 && !release
+          ? new Promise((_, reject) => {
+              release = () => reject(new Error("full"));
+            })
+          : textures.put(t),
+      remove: textures.remove,
+    };
+    const lib = await BrushLibrary.open(core, memory(), slow);
+    lib.save(); // the starters; checker's write hangs
+    await settled();
+    const wide = { width: 4, height: 1, texels: encodeTexels(Uint8Array.of(1, 0, 1, 0)) };
+    lib.updateTexture("checker", { pixels: wide });
+    lib.save(); // the newer checker goes through
+    await settled();
+    release?.(); // the older write fails now
+    await settled();
+    lib.flush(); // the retry: the newer version, not the old one
+    await settled();
+    expect(textures.data.get("checker")?.width).toBe(4);
   });
 
   it("names brushes whose texture is missing, without backing up the record", async () => {

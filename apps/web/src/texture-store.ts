@@ -25,11 +25,15 @@ let opening: Promise<IDBDatabase> | undefined;
 /** The database, opened once (and created the first time). */
 function db(): Promise<IDBDatabase> {
   opening ??= new Promise((resolve, reject) => {
+    // Settled already (gave up on a blocked open): a late success or error
+    // of this request is no one's anymore.
+    let gaveUp = false;
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     // An upgrade held up by an old tab that hasn't stepped aside (a frozen
     // one): don't wait (the app waits for the brush library before it
     // shows anything); go on without textures this visit, which says so.
     request.onblocked = () => {
+      gaveUp = true;
       opening = undefined;
       reject(new Error("texture storage is busy in another tab"));
     };
@@ -38,6 +42,10 @@ function db(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => {
       const database = request.result;
+      if (gaveUp) {
+        database.close(); // opened after all, too late: not kept open
+        return;
+      }
       // A newer minxel opening it in another tab: step aside (this tab's
       // later writes fail, and the library says so; its drawings' store
       // asks for a reload).
@@ -45,6 +53,7 @@ function db(): Promise<IDBDatabase> {
       resolve(database);
     };
     request.onerror = () => {
+      if (gaveUp) return;
       opening = undefined; // let a later call try again
       reject(request.error);
     };

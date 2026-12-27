@@ -76,8 +76,13 @@ async function main() {
   // The brush library: brushes and tips in localStorage, textures in
   // IndexedDB (texture-store.ts), loaded before the interface needs them.
   const brushLibrary = await BrushLibrary.open(core, localStorage, indexedDbTextures);
+  // A texture save failing (or, null, working again after that).
+  let savingProblem = "";
   brushLibrary.onProblem((text) => {
-    $("notice").textContent = text;
+    const notice = $("notice");
+    if (text) notice.textContent = text;
+    else if (notice.textContent === savingProblem) notice.textContent = ""; // only ours
+    savingProblem = text ?? "";
   });
   const canvas = $<HTMLCanvasElement>("canvas");
   canvas.addEventListener("touchend", noTapZoom); // quick taps never zoom the page
