@@ -272,9 +272,14 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     it (owner: a future shortcut), and folds its controls away.
   - a **tip**: name, which brushes use it, and the tip editor; new tips
     from round / square / line / triangle, copy, delete (only when unused).
-  - the right column is a **scratch pad** drawing with the pen's brush,
-    size and rotation; the side bar's size and rotation sliders show over
-    the studio where they always are.
+  - the right column is a **scratch pad**. In the brushes tab it draws with
+    the pen's brush, size and rotation (the side bar's size and rotation
+    sliders show over the studio where they always are). In the tips tab
+    it lists the brushes using the tip, their samples changing live as the
+    tip is edited, and draws with the one picked (owner: see how an edit
+    affects that group); a tip nobody uses is tried as a plain brush.
+- **Brush preview:** a big stamp (always 48 px, so cage edits show) and a
+  stroke at the top of the brush editor, kept in view while scrolling.
 - **Brush samples** (studio and brushes panel): one stamp, then a stroke
   twice as long as before, so brushes list one per row. Hotbar shortcuts
   keep the short stroke.
@@ -286,7 +291,10 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
 - **Pixel perfect** moved from a global switch into each brush.
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
   add one, select a point for its corner radius, or its × to delete it; the
-  engine's own rendering shows behind the outline, pixel-sharp.
+  engine's own rendering shows behind the outline, pixel-sharp. **Snap to
+  grid** puts dragged points on a 1/16 grid. **Undo / redo** (buttons, or
+  ⌘Z / ⇧⌘Z in the tips tab) for as long as that tip is open: picking
+  another tip or tab, or closing the studio, forgets it (owner).
 - **No page zoom:** double-tap and pinch zoom of the page are off (quick
   Pencil taps zoomed in and it was hard to get out), and leaving a text
   field snaps the page back if iPad zoomed in on it.

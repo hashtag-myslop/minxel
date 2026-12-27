@@ -11,6 +11,11 @@
  * - **Add** a point: tap a "+" in the middle of an edge.
  * - **Select** a point (tap): its corner radius gets a slider below, and a
  *   × beside it deletes it (a tip keeps at least one point).
+ * - **Snap to grid** (a switch): dragged points land on a 1/16 grid, with
+ *   finer grid lines shown; handy for putting a shape back exactly.
+ * - **Undo / redo** (buttons, or `undo()` / `redo()`): the edits made here,
+ *   for as long as this tip is open. The host calls `resetHistory()` when
+ *   it shows a different tip (or the editor is left), which forgets them.
  *
  * Properties: `points` (`{ x, y, radius? }[]`, in order around the shape),
  * `preview` (an image URL of the engine's rendering, covering −1 to 1
@@ -21,7 +26,9 @@
  * delete, slider released).
  */
 import { css, html, LitElement, nothing, svg } from "lit";
+import "./icon-button";
 import "./range";
+import "./toggle";
 import { base, emit } from "./shared";
 
 export interface EditablePoint {
@@ -34,6 +41,8 @@ export interface EditablePoint {
 const VIEW = 0.8;
 /** Points snap to multiples of this (tip units): tidy numbers, still fine. */
 const SNAP = 0.005;
+/** With snap to grid on: the grid points snap to (tip units). */
+const GRID = 1 / 16;
 /** The engine's limit on points per tip. */
 const MAX_POINTS = 256;
 
@@ -42,21 +51,85 @@ export class TipEditor extends LitElement {
     points: { attribute: false },
     preview: { type: String },
     selected: { state: true },
+    snap: { state: true },
+    history: { state: true },
   };
 
   declare points: readonly EditablePoint[];
   declare preview: string;
   /** Index of the selected point, or −1. */
   declare selected: number;
+  /** Whether dragged points snap to the grid. */
+  declare snap: boolean;
+  /**
+   * The edit history: earlier outlines to go back to (`undo`, most recent
+   * last) and undone ones to go forward to (`redo`). Replaced, not
+   * mutated, so a change re-renders the buttons.
+   */
+  declare history: { undo: readonly EditablePoint[][]; redo: readonly EditablePoint[][] };
 
   /** The point being dragged and its pointer, if any. */
   #drag: { index: number; pointerId: number } | null = null;
+  /** The outline before the edit in progress (a drag, a slider), if any. */
+  #before: readonly EditablePoint[] | null = null;
 
   constructor() {
     super();
     this.points = [];
     this.preview = "";
     this.selected = -1;
+    this.snap = false;
+    this.history = { undo: [], redo: [] };
+  }
+
+  // ----- history --------------------------------------------------------------------
+
+  /** Forget the edit history (the host shows another tip, or leaves). */
+  resetHistory() {
+    this.#before = null;
+    this.history = { undo: [], redo: [] };
+  }
+
+  /** Go back one edit. */
+  undo() {
+    const previous = this.history.undo.at(-1);
+    if (!previous) return;
+    this.history = {
+      undo: this.history.undo.slice(0, -1),
+      redo: [...this.history.redo, [...this.points]],
+    };
+    this.#restore(previous);
+  }
+
+  /** Go forward one undone edit. */
+  redo() {
+    const next = this.history.redo.at(-1);
+    if (!next) return;
+    this.history = {
+      undo: [...this.history.undo, [...this.points]],
+      redo: this.history.redo.slice(0, -1),
+    };
+    this.#restore(next);
+  }
+
+  #restore(points: readonly EditablePoint[]) {
+    this.points = points;
+    this.selected = -1;
+    emit(this, "tip-change", { points });
+  }
+
+  /** An edit is starting: remember the outline as it was. */
+  #begin() {
+    this.#before ??= this.points;
+  }
+
+  /** The edit is done: record it (if it changed anything) and report it. */
+  #commit() {
+    const before = this.#before;
+    this.#before = null;
+    if (!before || before === this.points) return;
+    this.history = { undo: [...this.history.undo, [...before]], redo: [] };
+    emit(this, "tip-change", { points: this.points });
   }
 
   override willUpdate(changed: Map<string, unknown>) {
@@ -111,7 +184,7 @@ export class TipEditor extends LitElement {
         cursor: pointer;
       }
       .grid {
-        stroke: rgba(60, 60, 80, 0.12);
+        stroke: rgba(60, 60, 80, 0.22);
         stroke-width: 1;
         vector-effect: non-scaling-stroke;
       }
@@ -165,6 +238,23 @@ export class TipEditor extends LitElement {
       .insert {
         cursor: copy;
       }
+      .grid.fine {
+        stroke: rgba(60, 60, 80, 0.13);
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        border-bottom: 1px solid var(--mx-line);
+        --mx-tap: 30px;
+      }
+      .bar mx-toggle {
+        flex: 1;
+      }
+      .bar mx-icon-button[disabled] {
+        opacity: 0.35;
+        pointer-events: none;
+      }
       .tools {
         display: flex;
         align-items: flex-end;
@@ -205,9 +295,12 @@ export class TipEditor extends LitElement {
     const svgEl = this.renderRoot.querySelector("svg");
     const box = svgEl?.getBoundingClientRect();
     if (!box || box.width === 0) return { x: 0, y: 0 };
+    const step = this.snap ? GRID : SNAP;
     const at = (offset: number, size: number) => {
       const u = (offset / size) * 2 * VIEW - VIEW;
-      return Math.min(VIEW, Math.max(-VIEW, Math.round(u / SNAP) * SNAP));
+      // Rounded off after snapping: 3/16 should be 0.1875, not 0.18750000000000003.
+      const snapped = Number((Math.round(u / step) * step).toFixed(4));
+      return Math.min(VIEW, Math.max(-VIEW, snapped));
     };
     return { x: at(e.clientX - box.left, box.width), y: at(e.clientY - box.top, box.height) };
   }
@@ -216,6 +309,7 @@ export class TipEditor extends LitElement {
     if (!e.isPrimary || this.#drag) return;
     e.stopPropagation();
     this.selected = index;
+    this.#begin();
     this.#drag = { index, pointerId: e.pointerId };
     (this.renderRoot.querySelector("svg") as SVGSVGElement).setPointerCapture(e.pointerId);
   }
@@ -234,7 +328,7 @@ export class TipEditor extends LitElement {
   #drop(e: PointerEvent) {
     if (!this.#drag || e.pointerId !== this.#drag.pointerId) return;
     this.#drag = null;
-    emit(this, "tip-change", { points: this.points });
+    this.#commit();
   }
 
   /** Insert a point in the middle of the edge after point `index`. */
@@ -245,24 +339,30 @@ export class TipEditor extends LitElement {
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const points = [...this.points];
     points.splice(index + 1, 0, mid);
+    this.#begin();
     this.points = points;
     this.selected = index + 1;
-    emit(this, "tip-change", { points });
+    this.#commit();
   }
 
   #remove() {
     if (this.selected < 0 || this.points.length <= 1) return;
+    this.#begin();
     this.points = this.points.filter((_, i) => i !== this.selected);
     this.selected = -1;
-    emit(this, "tip-change", { points: this.points });
+    this.#commit();
   }
 
   #radius(e: CustomEvent<{ value: number }>, done: boolean) {
     e.stopPropagation();
     const p = this.points[this.selected];
     if (!p) return;
-    this.points = this.#with(this.selected, { ...p, radius: e.detail.value });
-    emit(this, done ? "tip-change" : "tip-input", { points: this.points });
+    this.#begin();
+    if (p.radius !== e.detail.value) {
+      this.points = this.#with(this.selected, { ...p, radius: e.detail.value });
+    }
+    if (done) this.#commit();
+    else emit(this, "tip-input", { points: this.points });
   }
 
   // ----- rendering -------------------------------------------------------------------
@@ -277,6 +377,10 @@ export class TipEditor extends LitElement {
     // Insert markers: the middle of every edge (2 points: just the one).
     const edges = n >= 3 ? n : n === 2 ? 1 : 0;
     const gridLines = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75];
+    // With snap on, the finer grid points snap to, faintly.
+    const fineLines = this.snap
+      ? Array.from({ length: 25 }, (_, i) => -0.75 + i * GRID).filter((g) => !gridLines.includes(g))
+      : [];
     const sel = pts[this.selected];
     return html`
       <div class="area" style="--view: ${VIEW}">
@@ -291,6 +395,10 @@ export class TipEditor extends LitElement {
           this.selected = -1; // a tap on empty space deselects
         }}
       >
+        ${fineLines.map(
+          (g) =>
+            svg`<line class="grid fine" x1=${g} y1=${-VIEW} x2=${g} y2=${VIEW}></line><line class="grid fine" x1=${-VIEW} y1=${g} x2=${VIEW} y2=${g}></line>`,
+        )}
         ${gridLines.map(
           (g) =>
             svg`<line class="grid" x1=${g} y1=${-VIEW} x2=${g} y2=${VIEW}></line><line class="grid" x1=${-VIEW} y1=${g} x2=${VIEW} y2=${g}></line>`,
@@ -346,6 +454,30 @@ export class TipEditor extends LitElement {
             : nothing
         }
       </svg>
+      </div>
+      <div class="bar">
+        <mx-icon-button
+          quiet
+          icon="undo"
+          label="undo"
+          ?disabled=${this.history.undo.length === 0}
+          @click=${() => this.undo()}
+        ></mx-icon-button>
+        <mx-icon-button
+          quiet
+          icon="redo"
+          label="redo"
+          ?disabled=${this.history.redo.length === 0}
+          @click=${() => this.redo()}
+        ></mx-icon-button>
+        <mx-toggle
+          label="snap to grid"
+          .on=${this.snap}
+          @switch=${(e: CustomEvent<{ on: boolean }>) => {
+            e.stopPropagation();
+            this.snap = e.detail.on;
+          }}
+        ></mx-toggle>
       </div>
       <div class="tools">
         ${

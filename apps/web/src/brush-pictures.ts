@@ -3,6 +3,8 @@
  * - `sample`: one stamp of a brush, then a stroke with it: the brush
  *   lists (studio, brushes panel);
  * - `stroke`: a short stroke alone, for hotbar shortcuts (a small square);
+ * - `preview`: a big stamp and stroke, for the brush editor, where cage
+ *   edits (squash, tip rotation) need to show;
  * - `tip`: a tip's shape alone (one dab), for tip tiles and behind the tip
  *   editor.
  *
@@ -70,6 +72,31 @@ export class BrushPictures {
         doc.endStroke();
         doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
         doc.addSamples(wave(22, 8.5, 70, 25));
+        doc.endStroke();
+      }),
+    );
+  }
+
+  /**
+   * A 256×64 picture for the brush editor: one stamp of `brush` at 48 px,
+   * whatever its size (so its shape and cage are plain to see), then a
+   * wave stroked with it at its size up to 20 px, both turned by `rotation`
+   * degrees.
+   */
+  preview(brush: Brush, rotation: number): string {
+    return this.#remember(`preview:${rotation}:${JSON.stringify(brush)}`, () =>
+      this.#paint(256, 64, (doc) => {
+        doc.beginStroke({ ...brush, size: 48 }, 1);
+        doc.addSamples([{ x: 32, y: 32, pressure: 1, rotation, time: 0 }]);
+        doc.endStroke();
+        doc.beginStroke({ ...brush, size: Math.min(brush.size, 20) }, 1);
+        doc.addSamples(
+          wave(80, 32, 160, 41).map((sample) => ({
+            ...sample,
+            y: 32 + (sample.y - 32) * 3,
+            rotation,
+          })),
+        );
         doc.endStroke();
       }),
     );

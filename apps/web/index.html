@@ -226,6 +226,15 @@
     body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
     body.studio-open #tip-outline { z-index: 6; }
+    .studio-preview {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 4px 6px;
+      background: var(--mx-paper);
+      border-bottom: 1px solid var(--mx-line);
+    }
+    .studio-preview img { display: block; width: 100%; image-rendering: pixelated; }
     #studio-pad {
       flex: 1;
       min-height: 200px;
@@ -404,6 +413,8 @@
         <!-- The selected brush. -->
         <div data-pane="brushes">
           <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
+          <!-- A big stamp and stroke, kept in view while the settings scroll. -->
+          <div class="studio-preview"><img id="studio-preview" alt="the brush: one stamp, and a stroke"></div>
           <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
           <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
           <h3>texture</h3>
@@ -449,6 +460,11 @@
       <section class="studio-pad-column">
         <div class="studio-title">try it
           <span class="studio-buttons"><button id="studio-clear">clear</button></span>
+        </div>
+        <!-- In the tips tab: the brushes using the tip, one to try it with. -->
+        <div data-pane="tips">
+          <p id="studio-pad-note" class="studio-note"></p>
+          <mx-tiles id="studio-pad-brushes" columns="2" class="samples"></mx-tiles>
         </div>
         <canvas id="studio-pad"></canvas>
       </section>
