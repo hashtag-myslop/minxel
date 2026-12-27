@@ -2,7 +2,7 @@
  * `<mx-icon-button icon="brush" label="brushes">`: a square button showing
  * one icon. Slate with a sky glyph; `active` swaps the two (the old
  * minxel's look). `quiet` drops the background (for buttons inside panels).
- * `toggle` marks an on/off button (eyedropper, pin…): screen readers then
+ * `toggle` marks an on/off button (eyedropper, edit color…): screen readers then
  * hear whether it's on. Plain actions leave it off.
  *
  * Lit basics, as used by every component in this package:

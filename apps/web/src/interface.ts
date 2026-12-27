@@ -11,7 +11,7 @@
  * size, the hotbar (shortcuts the user arranges: eyedropper, eraser,
  * brushes; see hotbar.ts), rotation, and
  * optionally undo/redo. Panels open beside the side bar and close when the
- * drawing is tapped, unless pinned.
+ * drawing is tapped.
  */
 import { type Brush, MAX_BRUSH_SIZE, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
@@ -40,6 +40,8 @@ import {
   moveShortcut,
 } from "./hotbar";
 import type { PreviewSource } from "./preview-source";
+import { fitThumbnail } from "./thumbnail-fit";
+import { TipPreview } from "./tip-preview";
 
 /** What the interface needs from its page. */
 export interface InterfaceHost {
@@ -63,10 +65,15 @@ export interface Interface {
   readonly color: number;
   /** The brush to draw with: the preset, at the chosen size. */
   brush(): Brush;
-  /** The brush rotation slider, in degrees. */
+  /**
+   * The brush's rotation on the document, in degrees: what the pen paints
+   * with. The slider sets the angle *on screen* (owner: brush rotation is
+   * independent of the canvas's), so this is the slider minus the view's
+   * current turn.
+   */
   readonly rotation: number;
   /**
-   * A pointer went down on the canvas. Closes unpinned panels; if the
+   * A pointer went down on the canvas. Closes the panels; if the
    * eyedropper is armed, picks the color there and returns true (the
    * pointer is used up: no stroke).
    */
@@ -160,7 +167,10 @@ export function createInterface(host: InterfaceHost): Interface {
 
   currentColor.onclick = () => group.toggle(panels.palette);
   el("open-brushes").onclick = () => group.toggle(panels.brushes);
-  el("open-layers").onclick = () => group.toggle(panels.layers);
+  el("open-layers").onclick = () => {
+    group.toggle(panels.layers);
+    render(); // its thumbnails are only kept up to date while it's open
+  };
   el("open-actions").onclick = () => group.toggle(panels.actions);
   el("open-library").onclick = () => host.showLibrary();
 
@@ -216,46 +226,23 @@ export function createInterface(host: InterfaceHost): Interface {
     slider.addEventListener("slide-end", hideTip);
   }
 
-  // The tip preview: while either slider moves, one dab of the brush as it
-  // stands (size, rotation, color), drawn by the real engine and shown beside
-  // the slider at the size it would land on the canvas at the current zoom
-  // and view rotation. Tips too small to make out are enlarged (pixelated)
-  // to a minimum, and huge ones shrunk to fit.
-  const tipPreview = el("tip-preview");
-  const tipCanvas = tipPreview.querySelector("canvas") as HTMLCanvasElement;
-  const TIP_MIN = 32; // CSS px: the smallest the preview shows a tip
-  const TIP_MAX = 200; // CSS px: the largest
+  // The tip preview (tip-preview.ts): while either slider moves, one dab
+  // of the brush beside it, at one draw per frame however many moves come.
+  const tipPreview = new TipPreview(el("tip-preview"), el("tip-outline"), host.core);
   let tipFrame = 0;
-  /** Draw the preview at the next frame (once, however many moves come first). */
   function showTip(slider: VSlider) {
     if (tipFrame) return;
     tipFrame = requestAnimationFrame(() => {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
       const ink = colorOf(color || pencilColor);
-      const brush = currentBrush();
-      const onScreen = tipSide(brush.size) * renderer.viewport.scale;
-      const shown = Math.min(TIP_MAX, Math.max(TIP_MIN, onScreen));
-      // Never draw more tip pixels than the preview can show: a big tip that
-      // will be shrunk to fit is drawn at that smaller size to begin with
-      // (a 1024 px tip would otherwise cost ~8 MB and several ms per frame).
-      const detail = Math.min(1, (shown * devicePixelRatio) / tipSide(brush.size));
-      const tip = drawTip(host.core, { ...brush, size: brush.size * detail }, rotation, ink);
-      tipCanvas.width = tip.width;
-      tipCanvas.height = tip.height;
-      tipCanvas.getContext("2d")?.putImageData(tip, 0, 0);
-      tipCanvas.style.width = tipCanvas.style.height = `${shown}px`;
-      tipCanvas.style.transform = `rotate(${renderer.viewport.rotation}rad)`;
-      // Beside the slider, centred on it.
-      tipPreview.hidden = false;
-      const box = slider.getBoundingClientRect();
-      tipPreview.style.top = `${box.top + box.height / 2 - tipPreview.offsetHeight / 2}px`;
+      tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
     });
   }
   function hideTip() {
     cancelAnimationFrame(tipFrame);
     tipFrame = 0;
-    tipPreview.hidden = true;
+    tipPreview.hide();
   }
 
   // ----- hotbar ------------------------------------------------------------------
@@ -473,28 +460,112 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- layers -------------------------------------------------------------------
 
-  type LayerEvent = CustomEvent<{ id: number; visible: boolean; step: number }>;
+  type LayerEvent = CustomEvent<{ id: number; visible: boolean; to: number; name: string }>;
   layers.addEventListener("layer-select", (e) =>
     act(() => doc.selectLayer((e as LayerEvent).detail.id)),
   );
-  layers.addEventListener("visibility", (e) => {
+  layers.addEventListener("layer-visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
   });
-  layers.addEventListener("move", (e) => {
-    const { id, step } = (e as LayerEvent).detail;
-    const ids = doc.layers().map((l) => l.id);
-    const to = ids.indexOf(id) + step;
-    if (to >= 0 && to < ids.length) act(() => doc.moveLayer(id, to));
+  layers.addEventListener("layer-move", (e) => {
+    // `to` counts rows from the top; the engine counts positions from the
+    // bottom of the stack.
+    const { id, to } = (e as LayerEvent).detail;
+    const count = doc.layers().length;
+    act(() => doc.moveLayer(id, count - 1 - to));
   });
-  layers.addEventListener("rename", (e) => {
-    const { id } = (e as LayerEvent).detail;
-    const current = doc.layers().find((l) => l.id === id);
-    const name = prompt("Layer name", current?.name);
-    if (name !== null) act(() => doc.renameLayer(id, name));
+  layers.addEventListener("layer-rename", (e) => {
+    const { id, name } = (e as LayerEvent).detail;
+    act(() => doc.renameLayer(id, name));
   });
-  layers.addEventListener("delete", (e) => act(() => doc.deleteLayer((e as LayerEvent).detail.id)));
   el("add-layer").onclick = () => act(() => doc.addLayer());
+  /**
+   * The open delete question's layer, and the layer list it was asked
+   * about. If either changes before it's answered (another layer selected,
+   * an undo, a rename), the question no longer says what it would do, so
+   * `render()` takes it away.
+   */
+  let deleteAsked: { id: number; layersVersion: number } | null = null;
+  // Deleting asks first, in the panel's title bar, where the button was.
+  el("delete-layer").onclick = async () => {
+    const id = doc.activeLayer;
+    const name = doc.layers().find((l) => l.id === id)?.name ?? "this layer";
+    deleteAsked = { id, layersVersion: doc.layersVersion };
+    const yes = await panels.layers.ask(`delete “${name}”?`, "delete");
+    deleteAsked = null;
+    if (yes) act(() => doc.deleteLayer(id));
+  };
+
+  // Layer thumbnails: one canvas per layer, kept here and shown by the list
+  // (the same canvas, redrawn in place). Each remembers what it was drawn
+  // from, the layer's pixel version and the palette version, so a stroke
+  // redraws only its own layer's thumbnail. Only while the panel is open:
+  // nobody sees them otherwise, and big layers cost a few ms each.
+  const thumbnails = new Map<number, { canvas: HTMLCanvasElement; drawn: string }>();
+  /** The box a thumbnail fits in, in CSS px (layers.ts `.thumb`). */
+  const THUMB_BOX = { width: 60, height: 45 };
+
+  function thumbnailFor(id: number): HTMLCanvasElement {
+    let entry = thumbnails.get(id);
+    if (!entry) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 0; // empty until first drawn
+      entry = { canvas, drawn: "" };
+      thumbnails.set(id, entry);
+    }
+    return entry.canvas;
+  }
+
+  /** Redraw the thumbnails whose layer (or the palette) changed since they were drawn. */
+  function refreshThumbnails(ids: readonly number[]) {
+    // Drawn at the screen's real pixels and shown at exactly that size (or
+    // a whole multiple, for small canvases): any other CSS scaling of a
+    // pixel-art thumbnail would drop or smear thin lines. See thumbnail-fit.ts.
+    const dpr = window.devicePixelRatio || 1;
+    const fit = fitThumbnail(
+      doc.width,
+      doc.height,
+      Math.floor(THUMB_BOX.width * dpr),
+      Math.floor(THUMB_BOX.height * dpr),
+    );
+    // Every layer's pixel version in one engine call.
+    const versions = doc.layerVersions();
+    for (const id of ids) {
+      const entry = thumbnails.get(id);
+      if (!entry) continue;
+      // Anything that changes the picture or its size on screen.
+      const key = `${versions.get(id)}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
+      if (entry.drawn === key) continue;
+      entry.drawn = key;
+      const t = doc.layerThumbnail(id, fit.maxSide);
+      entry.canvas.width = t.width;
+      entry.canvas.height = t.height;
+      entry.canvas.style.width = `${(t.width * fit.enlarge) / dpr}px`;
+      entry.canvas.style.height = `${(t.height * fit.enlarge) / dpr}px`;
+      const pixels = new Uint8ClampedArray(t.rgba.buffer);
+      entry.canvas.getContext("2d")?.putImageData(new ImageData(pixels, t.width), 0, 0);
+    }
+    // Forget layers that are gone (a deleted layer brought back by undo
+    // just gets a new thumbnail).
+    const live = new Set(ids);
+    for (const id of thumbnails.keys()) if (!live.has(id)) thumbnails.delete(id);
+  }
+
+  // The screen's pixel density can change (browser zoom, another display):
+  // thumbnails are drawn for it, so redraw. A media query that matches the
+  // current density stops matching when it changes.
+  function watchDensity() {
+    matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+      "change",
+      () => {
+        render();
+        watchDensity(); // a new query for the new density
+      },
+      { once: true },
+    );
+  }
+  watchDensity();
 
   // ----- actions and settings -----------------------------------------------------
 
@@ -509,7 +580,7 @@ export function createInterface(host: InterfaceHost): Interface {
   ];
   menu.addEventListener("choose", (e) => {
     const { id, choice } = (e as CustomEvent<{ id: string; choice?: string }>).detail;
-    group.closeUnpinned();
+    group.closeAll();
     if (id === "save") host.save(true);
     else if (id === "save-flat") host.save(false);
     else if (id === "export") host.exportPng(choice ? Number.parseInt(choice, 10) : 1);
@@ -522,7 +593,7 @@ export function createInterface(host: InterfaceHost): Interface {
   settingsMenu.items = [{ id: "edit-hotbar", label: "edit hotbar", icon: "edit" }];
   settingsMenu.addEventListener("choose", (e) => {
     if ((e as CustomEvent<{ id: string }>).detail.id === "edit-hotbar") {
-      group.closeUnpinned();
+      group.closeAll();
       editHotbar(true);
     }
   });
@@ -616,9 +687,20 @@ export function createInterface(host: InterfaceHost): Interface {
     // Re-read only when they changed: render() also runs on every slider move.
     if (doc.layersVersion !== shownLayersVersion) {
       shownLayersVersion = doc.layersVersion;
-      layers.layers = [...doc.layers()].reverse();
+      layers.layers = [...doc.layers()]
+        .reverse()
+        .map((l) => ({ ...l, thumbnail: thumbnailFor(l.id) }));
     }
+    if (panels.layers.open) refreshThumbnails(layers.layers.map((l) => l.id));
     layers.active = doc.activeLayer;
+    if (
+      deleteAsked &&
+      (deleteAsked.id !== doc.activeLayer || deleteAsked.layersVersion !== doc.layersVersion)
+    ) {
+      panels.layers.dismiss();
+    }
+    // The engine refuses to delete the last layer.
+    el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
 
     sizeSlider.label = `${size}px`;
     rotationSlider.label = `${rotation}°`;
@@ -632,6 +714,13 @@ export function createInterface(host: InterfaceHost): Interface {
     el<IconButton>("redo").toggleAttribute("disabled", depth.redo === 0);
   }
 
+  /**
+   * The slider's on-screen angle as an angle on the document: the view turns
+   * the document clockwise by `viewport.rotation` (as the engine turns tips,
+   * clockwise), so the document angle is the slider's minus the view's.
+   */
+  const docRotation = () => rotation - (renderer.viewport.rotation * 180) / Math.PI;
+
   /** The brush to draw with: the preset, at the chosen size. */
   const currentBrush = (): Brush => ({ ...preset.brush, size, pixelPerfect });
 
@@ -641,10 +730,10 @@ export function createInterface(host: InterfaceHost): Interface {
     },
     brush: currentBrush,
     get rotation() {
-      return rotation;
+      return docRotation();
     },
     canvasPointer(x, y) {
-      group.closeUnpinned();
+      group.closeAll();
       // A tap on the drawing ends hotbar editing, and is used up doing so
       // (no stray stroke while arranging).
       if (hotbar.editing) {
@@ -662,28 +751,6 @@ export function createInterface(host: InterfaceHost): Interface {
     },
     render,
   };
-}
-
-/** The side of `drawTip`'s square for a tip of `size`: its diagonal, plus a margin. */
-const tipSide = (size: number) => Math.ceil(size * Math.SQRT2) + 2;
-
-/**
- * One dab of `brush` at full pressure, turned by `rotation` degrees, in
- * color `ink` (0xRRGGBB): the tip preview's picture. Drawn by the real
- * engine on a scratch document just big enough to hold any turn of the tip,
- * so what it shows is exactly what a tap would paint.
- */
-function drawTip(core: MinxelCore, brush: Brush, rotation: number, ink: number): ImageData {
-  const side = tipSide(brush.size);
-  const doc = core.createDocument({ width: side, height: side, colors: [ink] });
-  try {
-    doc.beginStroke(brush, 1);
-    doc.addSamples([{ x: side / 2, y: side / 2, pressure: 1, rotation, time: 0 }]);
-    doc.endStroke();
-    return new ImageData(new Uint8ClampedArray(doc.compositeRgba()), side);
-  } finally {
-    doc.dispose();
-  }
 }
 
 /**

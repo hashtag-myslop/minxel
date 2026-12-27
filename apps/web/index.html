@@ -91,17 +91,24 @@
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
     [hidden] { display: none !important; }
 
-    /* The brush tip, shown beside the side bar while its sliders move:
-       one dab of the current brush, at the size it would land on screen. */
+    /* The brush tip, shown beside the side bar while its sliders move
+       (src/tip-preview.ts): a fixed box, plus a window-sized overlay for the
+       outline of a tip bigger than the box. */
     #tip-preview {
       position: fixed;
       right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
-      display: grid;
-      place-items: center;
+      overflow: hidden;
       pointer-events: none;
       z-index: 3;
     }
-    #tip-preview canvas { image-rendering: pixelated; display: block; }
+    #tip-preview canvas { display: block; }
+    #tip-outline {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
 
     /* ----- panels: beside the side bar, which stays reachable ----- */
     mx-panel {
@@ -188,6 +195,9 @@
 </head>
 <body>
   <canvas id="canvas"></canvas>
+  <!-- A big brush tip's outline, while its size slider moves: right above
+       the drawing and under every control (later elements cover it). -->
+  <canvas id="tip-outline" hidden></canvas>
 
   <!-- Top left: who and where. -->
   <div class="bar left glass">
@@ -220,19 +230,20 @@
   <div id="tip-preview" class="glass" hidden><canvas></canvas></div>
 
   <!-- Panels. -->
-  <mx-panel id="palette-panel" heading="palette" pinnable>
+  <mx-panel id="palette-panel" heading="palette">
     <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet toggle label="edit color"></mx-icon-button>
     <mx-icon-button slot="actions" id="remove-color" icon="trash" quiet label="remove color"></mx-icon-button>
     <mx-palette id="palette"></mx-palette>
   </mx-panel>
 
-  <mx-panel id="brushes-panel" heading="brushes" pinnable>
+  <mx-panel id="brushes-panel" heading="brushes">
     <mx-icon-button slot="actions" id="brush-to-hotbar" icon="add" quiet label="add to the hotbar"></mx-icon-button>
     <mx-brushes id="brushes"></mx-brushes>
   </mx-panel>
 
-  <mx-panel id="layers-panel" heading="layers" pinnable>
+  <mx-panel id="layers-panel" heading="layers">
     <mx-icon-button slot="actions" id="add-layer" icon="add" quiet label="add layer"></mx-icon-button>
+    <mx-icon-button slot="actions" id="delete-layer" icon="trash" quiet label="delete layer"></mx-icon-button>
     <mx-layers id="layers"></mx-layers>
   </mx-panel>
 
@@ -245,7 +256,7 @@
     <mx-menu id="hotbar-menu"></mx-menu>
   </mx-panel>
 
-  <mx-panel id="settings-panel" heading="settings" pinnable>
+  <mx-panel id="settings-panel" heading="settings">
     <mx-menu id="settings-menu"></mx-menu>
     <mx-toggle id="grid-toggle" label="pixel grid"></mx-toggle>
     <mx-toggle id="undo-toggle" label="undo / redo buttons"></mx-toggle>
