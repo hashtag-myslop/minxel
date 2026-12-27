@@ -7,6 +7,10 @@
  * Dragging sends `slide` with `{ value }` on every move, and `slide-end`
  * when the finger or pen lets go.
  *
+ * Its track is 132px long, shrinking (down to 48px) when the slider is in
+ * a container too short for it (the side bar pinned beside the brush
+ * studio's pad in a short window).
+ *
  * The label is also a text field: tapping it brings up the keyboard to type
  * an exact number (the field widens leftward while typing). Return or
  * leaving the field sends `enter` with `{ value }`, the number typed; the
@@ -43,6 +47,7 @@ export class VSlider extends LitElement {
         flex-direction: column;
         align-items: center;
         width: var(--mx-tap);
+        min-height: 0; /* may shrink below its content: see .slider */
       }
       .label {
         position: relative;
@@ -79,7 +84,8 @@ export class VSlider extends LitElement {
       .slider {
         position: relative;
         width: 100%;
-        height: 132px;
+        flex: 0 1 132px; /* 132px, less if squeezed (never more) */
+        min-height: 48px;
         touch-action: none;
         cursor: pointer;
       }

@@ -152,29 +152,29 @@ export class ColorEditor extends LitElement {
         <div style="background: ${now}">now</div>
       </div>
       <div class="sliders">
-      ${BARS.map(
-        ({ key, label }) => html`
-          <div class="label">${label}</div>
-          <div
-            class="bar"
-            style="background: ${this.#gradient(key)}"
-            @pointerdown=${(e: PointerEvent) => {
-              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-              this.#drag(e, key);
-            }}
-            @pointermove=${(e: PointerEvent) => {
-              if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId))
-                this.#drag(e, key);
-            }}
-            @lostpointercapture=${() => emit(this, "commit", { color: this.color })}
-          >
+        ${BARS.map(
+          ({ key, label }) => html`
+            <div class="label">${label}</div>
             <div
-              class="handle"
-              style="left: calc(11px + ${this.hsv[key]} * (100% - 22px)); background: ${now}"
-            ></div>
-          </div>
-        `,
-      )}
+              class="bar"
+              style="background: ${this.#gradient(key)}"
+              @pointerdown=${(e: PointerEvent) => {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                this.#drag(e, key);
+              }}
+              @pointermove=${(e: PointerEvent) => {
+                if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId))
+                  this.#drag(e, key);
+              }}
+              @lostpointercapture=${() => emit(this, "commit", { color: this.color })}
+            >
+              <div
+                class="handle"
+                style="left: calc(11px + ${this.hsv[key]} * (100% - 22px)); background: ${now}"
+              ></div>
+            </div>
+          `,
+        )}
       </div>
       <div class="actions">
         <button title="put the color back as it was" @click=${() => emit(this, "revert", { color: this.original })}>

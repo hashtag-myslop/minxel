@@ -76,7 +76,7 @@ export class Panel extends LitElement {
         display: flex;
         align-items: center;
         background: var(--mx-title);
-        /* Forward of the panel's contents (they scroll under it). */
+        /* Forward of the contents below it, so its shadow falls on them. */
         position: relative;
         z-index: 1;
         box-shadow: var(--mx-raise);

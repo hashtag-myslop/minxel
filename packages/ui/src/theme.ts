@@ -33,7 +33,7 @@ export const LIGHT_THEME: Readonly<Record<string, string>> = {
   // (`--mx-glass-edge`), which paints under the glass's contents: opaque
   // things on the glass (title bars, buttons) cover it and sit above it.
   "--mx-edge": "#fcfcfc",
-  "--mx-glass-edge": "inset 0 0 0 0.5px #fcfcfc",
+  "--mx-glass-edge": "inset 0 0 0 0.5px var(--mx-edge)",
   // Title bars sit forward of what's under them: a short drop shadow, not
   // a dividing line.
   "--mx-raise": "0 1px 3px rgba(0, 0, 0, 0.25)",

@@ -322,8 +322,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     size and rotation. It fills the column to the window's edge, under the
     side bar's size and rotation sliders (as the canvas is), and under the
     column's title and the tips tab's list; its size doesn't depend on
-    them, so switching tabs or tips doesn't clear it. In the tips tab it
-    lists the "brushes that use this tip" (scrolling past three rows),
+    them, so switching tabs or tips doesn't clear it. (This is the wide
+    layout; see the visual pass notes above for the tray and the narrow
+    layout.) In the tips tab it lists the "brushes that use this tip",
     their samples changing live as the tip is edited (owner: see how an
     edit affects that group). Picking one makes it the pen's brush, as in
     the brushes tab, so the side bar's sliders act on what the pad draws

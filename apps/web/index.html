@@ -255,16 +255,18 @@
     /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
     mx-tiles.samples { --mx-tile-image: 34px; }
     /* The pad fills its whole column, under everything else there, like the
-       canvas under the app's panels: the side bar's sliders show over it
-       (body.studio-open below), as do the title and, in the tips tab, the
-       tip's brushes. Its size never depends on them, so switching tabs or
-       tips doesn't resize (and so clear) it. The overlays keep clear of the
-       sliders on the right. */
+       canvas under the app's panels: the title and, in the tips tab, the
+       tip's brushes show over it, and (wide layout) so do the side bar's
+       sliders, at the window's right edge (body.studio-open below; the
+       narrow layout pins them beside the pad instead). Its size never
+       depends on what's over it, so switching tabs or tips doesn't resize
+       (and so clear) it. */
     .studio-pad-column { position: relative; }
     .studio-pad-column > :not(canvas) { position: relative; z-index: 1; }
     /* The tray of the tip's brushes (tips tab): a small glass panel of its
-       own floating on the pad, with a raised title; clear of the side
-       bar's sliders. */
+       own floating on the pad's top left, with a raised title; narrow
+       enough to stay clear of the side bar's sliders when they're over
+       the pad. */
     .studio-tray {
       align-self: flex-start;
       width: min(100% - var(--mx-tap) - 24px, 420px);
@@ -290,8 +292,9 @@
 
     /* Narrow (an iPad held upright): three columns leave the pad a sliver,
        so the lists and the editor share the top and the pad takes the
-       bottom third, full width, with the side bar's sliders moved down
-       over it. The tip's brushes list there runs four across, a row tall. */
+       bottom third, full width, with the side bar's sliders pinned beside
+       it. The tray of the tip's brushes there is one scrolling column down
+       the pad's left. (Phones will want a layout of their own.) */
     @media (max-width: 960px) {
       .studio {
         grid-template-columns: minmax(180px, 240px) 1fr;
@@ -311,6 +314,10 @@
         right: calc(2 * var(--mx-gap) + env(safe-area-inset-right));
         transform: none;
         justify-content: space-around;
+      }
+      /* The tip preview keeps its usual 6px from the pinned bar. */
+      body.studio-open #tip-preview {
+        right: calc(2 * var(--mx-gap) + env(safe-area-inset-right) + var(--mx-tap) + 6px);
       }
       /* The tray: one scrolling column of samples down the pad's left. */
       .studio-tray:not(.empty) {
@@ -533,34 +540,34 @@
 
           <h3>shape</h3>
           <div class="studio-group">
-          <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
-          <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
-          <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+            <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+            <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+            <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
           </div>
 
           <h3>stroke</h3>
           <div class="studio-group">
-          <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
-          <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
-          <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+            <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+            <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
+            <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
           </div>
 
           <h3>pressure</h3>
           <div class="studio-group">
-          <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
-          <div id="studio-psize-body">
-            <mx-curve id="studio-psize-curve"></mx-curve>
-            <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-            <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-            <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
-          </div>
-          <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
-          <div id="studio-pdensity-body">
-            <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
-            <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-            <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-            <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
-          </div>
+            <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+            <div id="studio-psize-body">
+              <mx-curve id="studio-psize-curve"></mx-curve>
+              <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+              <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+              <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+            </div>
+            <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+            <div id="studio-pdensity-body">
+              <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+              <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+              <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+              <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+            </div>
           </div>
         </div>
 

@@ -2,7 +2,8 @@
  * The brush studio: a full-screen editor for the brush library
  * (owner, 2026-12-26: "this is going to end up being pretty in-depth").
  *
- * Three columns (markup in index.html, `#studio`):
+ * Three columns (markup in index.html, `#studio`; on narrow screens the
+ * first two share the top and the pad takes the bottom third):
  * - **libraries**, as tabs: brushes, tips, textures (textures come later).
  * - **the editor** for what's selected in the open tab. Brushes and tips
  *   are edited separately (owner: keep the concerns apart; it matters more
@@ -19,7 +20,8 @@
  *
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
- *   where they always are). With the tips tab open it also lists the
+ *   where they always are; narrow, they're pinned beside it, which
+ *   `measurePadColumn` makes possible). With the tips tab open it also lists the
  *   brushes using the tip, their samples changing as the tip is edited
  *   (owner: see how a tip edit affects that group). Picking one there makes
  *   it the pen's brush, the same as picking it in the brushes tab, so the

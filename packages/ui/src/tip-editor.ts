@@ -256,7 +256,7 @@ export class TipEditor extends LitElement {
       .bar {
         display: flex;
         align-items: center;
-        gap: 1px;
+        gap: var(--mx-gap);
         --mx-tap: 30px;
       }
       .bar mx-toggle {
