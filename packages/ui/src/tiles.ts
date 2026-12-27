@@ -8,7 +8,8 @@
  *
  * Properties: `tiles` (`{ id, label, image }`), `active` (the selected id),
  * `columns` (default 3). Style: `--mx-tile-image` sets the pictures'
- * height (default 30px; wide pictures want one column and more height).
+ * height (default 30px; wide pictures want one column and more height);
+ * `--mx-tile-columns` overrides `columns` (so a layout can change it).
  *
  * Event: `tile-select` `{ id }`.
  */
@@ -89,7 +90,7 @@ export class Tiles extends LitElement {
 
   override render() {
     return html`
-      <div class="tiles" style="grid-template-columns: repeat(${this.columns}, 1fr)">
+      <div class="tiles" style="grid-template-columns: repeat(var(--mx-tile-columns, ${this.columns}), 1fr)">
         ${this.tiles.map(
           (t) => html`<button
             class="tile ${t.id === this.active ? "active" : ""}"

@@ -195,6 +195,15 @@
       box-shadow: var(--mx-raise);
     }
     .studio h3 { margin-top: 8px; }
+    /* A section's settings: opaque, rolling out from under its header (no
+       space above), the glass showing at the sides and below. Text and
+       sliders carry information, so the workspace mustn't show behind them;
+       the column's other glass may (owner). The tip editor likewise. */
+    .studio-group, .studio mx-tip-editor {
+      background: var(--mx-paper);
+      margin: 0 var(--mx-gap) var(--mx-gap);
+    }
+    .studio-group { padding-bottom: 2px; }
     .studio-buttons { display: inline-flex; gap: var(--mx-gap); flex-wrap: wrap; }
     .studio-buttons button {
       font: inherit;
@@ -260,6 +269,27 @@
     /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
     #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
     body.studio-open #sidebar { z-index: 6; }
+
+    /* Narrow (an iPad held upright): three columns leave the pad a sliver,
+       so the lists and the editor share the top and the pad takes the
+       bottom third, full width, with the side bar's sliders moved down
+       over it. The tip's brushes list there runs four across, a row tall. */
+    @media (max-width: 960px) {
+      .studio {
+        grid-template-columns: minmax(180px, 240px) 1fr;
+        grid-template-rows: 2fr 1fr;
+      }
+      .studio-pad-column { grid-column: 1 / -1; }
+      body.studio-open #sidebar {
+        top: auto;
+        bottom: calc(max(6px, env(safe-area-inset-bottom)) + 3 * var(--mx-gap));
+        transform: none;
+      }
+      #studio-pad-brushes {
+        --mx-tile-columns: 4;
+        max-height: calc(var(--mx-tile-image) + 24px + 20px);
+      }
+    }
     body.studio-open #hotbar, body.studio-open #undo-redo,
     body.studio-open .bar, body.studio-open #status { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
@@ -267,7 +297,7 @@
     .studio-preview {
       position: sticky;
       top: 0;
-      z-index: 1;
+      z-index: 2; /* over the raised headers scrolling under it */
       padding: 4px 6px;
       background: var(--mx-paper);
       box-shadow: var(--mx-raise);
@@ -462,19 +492,26 @@
           <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
           <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
           <h3>texture</h3>
-          <p class="studio-note">solid (textures come later)</p>
+          <div class="studio-group">
+            <p class="studio-note">solid (textures come later)</p>
+          </div>
 
           <h3>shape</h3>
+          <div class="studio-group">
           <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
           <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
           <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+          </div>
 
           <h3>stroke</h3>
+          <div class="studio-group">
           <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
           <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
           <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+          </div>
 
           <h3>pressure</h3>
+          <div class="studio-group">
           <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
           <div id="studio-psize-body">
             <mx-curve id="studio-psize-curve"></mx-curve>
@@ -488,6 +525,7 @@
             <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
             <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
             <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
           </div>
         </div>
 

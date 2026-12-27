@@ -129,7 +129,15 @@ Second round (2026-12-26):
     shadow.
   - **The studio** is three glass columns, spaced apart, with the workspace
     peeking through (owner); the app's top bars and status line hide
-    while it's open.
+    while it's open. Settings sections are opaque (their text and sliders
+    carry information): each rolls out from under its header, the glass
+    showing at its sides and below. Narrow screens (an upright iPad, under
+    960 px) get two columns on top and the pad full width in the bottom
+    third, the side bar's sliders moved down over it.
+  - **Layer thumbnails** carry the transparency checker behind the
+    thumbnail only: one is often a little smaller than its box (whole-step
+    shrinking keeps pixel art sharp), and a checker in that margin read as
+    empty paint.
   - The palette keeps its swatches butted together (a palette reads as one
     strip of color).
 
