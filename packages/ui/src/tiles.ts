@@ -7,7 +7,8 @@
  * places at once.
  *
  * Properties: `tiles` (`{ id, label, image }`), `active` (the selected id),
- * `columns` (default 3).
+ * `columns` (default 3). Style: `--mx-tile-image` sets the pictures'
+ * height (default 30px; wide pictures want one column and more height).
  *
  * Event: `tile-select` `{ id }`.
  */
@@ -74,13 +75,13 @@ export class Tiles extends LitElement {
       }
       /* Pictures are pixel art: enlarged 2×, never blurred, any shape fits. */
       img {
-        height: 30px;
+        height: var(--mx-tile-image, 30px);
         max-width: 100%;
         object-fit: contain;
         image-rendering: pixelated;
       }
       .blank {
-        height: 30px;
+        height: var(--mx-tile-image, 30px);
       }
     `,
   ];

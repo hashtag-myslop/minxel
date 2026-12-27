@@ -36,9 +36,15 @@ export interface BrushSettings {
   readonly innerRotation: number;
   readonly squashX: number;
   readonly squashY: number;
-  /** Pressure → size and → density multipliers; null = pressure ignored. */
-  readonly pressureSize: PressureCurve | null;
-  readonly pressureDensity: PressureCurve | null;
+  /**
+   * Pressure → size and → density multipliers, and whether each is on.
+   * Off ignores the curve but keeps it (owner: switching pressure off is
+   * a shortcut, and mustn't wipe the curve).
+   */
+  readonly pressureSize: PressureCurve;
+  readonly pressureSizeOn: boolean;
+  readonly pressureDensity: PressureCurve;
+  readonly pressureDensityOn: boolean;
   readonly pixelPerfect: boolean;
 }
 
@@ -143,9 +149,9 @@ export class BrushLibrary {
       squashX: s.squashX,
       squashY: s.squashY,
       pixelPerfect: s.pixelPerfect,
-      // Omitted rather than null: the engine reads a missing curve as "none".
-      ...(s.pressureSize ? { pressureSize: s.pressureSize } : {}),
-      ...(s.pressureDensity ? { pressureDensity: s.pressureDensity } : {}),
+      // Left out when off: the engine reads a missing curve as "none".
+      ...(s.pressureSizeOn ? { pressureSize: s.pressureSize } : {}),
+      ...(s.pressureDensityOn ? { pressureDensity: s.pressureDensity } : {}),
     };
   }
 
@@ -286,8 +292,9 @@ export class BrushLibrary {
     }
     const tips = (Array.isArray(record.tips) ? record.tips : []).filter(isTip);
     const brushes: BrushAsset[] = [];
-    for (const b of Array.isArray(record.brushes) ? record.brushes : []) {
-      if (!isBrush(b)) continue;
+    for (const stored of Array.isArray(record.brushes) ? record.brushes : []) {
+      const b = asBrush(stored);
+      if (!b) continue;
       const tip = tips.find((t) => t.id === b.tip);
       const problem = tip
         ? this.#core.brushProblem(this.#resolve(b, tip.points))
@@ -309,9 +316,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-function isCurve(v: unknown): v is PressureCurve | null {
-  return v === null || (isRecord(v) && isNumber(v.atZero) && isNumber(v.atFull));
+function isCurve(v: unknown): v is PressureCurve {
+  return isRecord(v) && isNumber(v.atZero) && isNumber(v.atFull);
 }
+
+/** A curve that changes nothing: where an older record had none. */
+const FLAT: PressureCurve = { atZero: 1, atFull: 1, gamma: 1 };
 
 function isTip(v: unknown): v is TipAsset {
   return (
@@ -323,17 +333,34 @@ function isTip(v: unknown): v is TipAsset {
   );
 }
 
-function isBrush(v: unknown): v is BrushAsset {
-  if (!isRecord(v) || !isRecord(v.settings)) return false;
+/**
+ * A stored brush in today's shape, or null if it isn't one. Brushes saved
+ * before the pressure switches existed had a curve or null instead: null
+ * becomes a flat curve, switched off.
+ */
+function asBrush(v: unknown): BrushAsset | null {
+  if (!isRecord(v) || !isRecord(v.settings)) return null;
   const s = v.settings;
-  return (
+  const ok =
     typeof v.id === "string" &&
     typeof v.name === "string" &&
     typeof v.tip === "string" &&
     (v.texture === null || typeof v.texture === "string") &&
     ["size", "spacing", "innerRotation", "squashX", "squashY"].every((k) => isNumber(s[k])) &&
-    isCurve(s.pressureSize) &&
-    isCurve(s.pressureDensity) &&
-    typeof s.pixelPerfect === "boolean"
-  );
+    (s.pressureSize === null || isCurve(s.pressureSize)) &&
+    (s.pressureDensity === null || isCurve(s.pressureDensity)) &&
+    typeof s.pixelPerfect === "boolean";
+  if (!ok) return null;
+  const curve = (c: unknown) => (isCurve(c) ? c : FLAT);
+  const on = (flag: unknown, c: unknown) => (typeof flag === "boolean" ? flag : c !== null);
+  return {
+    ...(v as unknown as BrushAsset),
+    settings: {
+      ...(s as unknown as BrushSettings),
+      pressureSize: curve(s.pressureSize),
+      pressureSizeOn: on(s.pressureSizeOn, s.pressureSize),
+      pressureDensity: curve(s.pressureDensity),
+      pressureDensityOn: on(s.pressureDensityOn, s.pressureDensity),
+    },
+  };
 }

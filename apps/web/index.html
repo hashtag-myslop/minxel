@@ -21,6 +21,10 @@
       -webkit-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
+      /* Scrolling only: no double-tap or pinch zoom of the page (iPad zooms
+         on quick double taps, e.g. with the Pencil, and it's hard to get
+         back out). The drawing has its own zoom; it says touch-action none. */
+      touch-action: pan-x pan-y;
     }
     * { border-radius: 0; box-sizing: border-box; } /* sharp corners, everywhere */
 
@@ -149,7 +153,7 @@
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: minmax(150px, 200px) minmax(280px, 400px) 1fr;
+      grid-template-columns: minmax(180px, 240px) minmax(280px, 400px) 1fr;
       gap: 1px;
       background: var(--mx-line);
     }
@@ -199,6 +203,29 @@
     .studio-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; font-size: 12px; }
     .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
     .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
+    /* Tabs: the open one joins the pane below it. */
+    .studio-tabs { display: flex; gap: 1px; background: var(--mx-line); }
+    .studio-tabs button {
+      flex: 1;
+      font: inherit;
+      font-size: 13px;
+      border: none;
+      padding: 8px 4px;
+      background: var(--mx-title);
+      color: var(--mx-text);
+      cursor: pointer;
+    }
+    .studio-tabs button[aria-selected="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    .studio [data-pane][hidden] { display: none; }
+    /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
+    mx-tiles.samples { --mx-tile-image: 34px; }
+    /* Room on the right of the pad for the side bar's sliders, which show
+       over the studio (body.studio-open below). */
+    .studio-pad-column { padding-right: calc(var(--mx-tap) + 12px); }
+    body.studio-open #sidebar { z-index: 6; }
+    body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
+    body.studio-open #tip-preview { z-index: 7; }
+    body.studio-open #tip-outline { z-index: 6; }
     #studio-pad {
       flex: 1;
       min-height: 200px;
@@ -312,7 +339,7 @@
   <mx-panel id="brushes-panel" heading="brushes">
     <mx-icon-button slot="actions" id="edit-brush" icon="edit" quiet label="edit brushes"></mx-icon-button>
     <mx-icon-button slot="actions" id="brush-to-hotbar" icon="add" quiet label="add to the hotbar"></mx-icon-button>
-    <mx-tiles id="brushes"></mx-tiles>
+    <mx-tiles id="brushes" columns="1" class="samples"></mx-tiles>
   </mx-panel>
 
   <mx-panel id="layers-panel" heading="layers">
@@ -339,59 +366,84 @@
   <input type="file" id="file-input" hidden>
 
   <!-- The brush studio (src/brush-studio.ts): the full-screen brush editor.
-       Brushes on the left, the selected brush's settings in the middle, a
-       scratch pad to try it on the right. -->
+       Left: the libraries, as tabs (brushes, tips, textures). Middle: the
+       editor for what's selected in the open tab. Right: a scratch pad, with
+       the side bar's size and rotation sliders shown over the studio. -->
   <mx-panel id="studio" heading="brush studio">
     <mx-icon-button slot="actions" id="studio-done" icon="done" label="done"></mx-icon-button>
     <div class="studio">
       <section class="studio-list">
-        <div class="studio-title">brushes
-          <span class="studio-buttons">
+        <div class="studio-tabs" role="tablist">
+          <button role="tab" data-tab="brushes">brushes</button>
+          <button role="tab" data-tab="tips">tips</button>
+          <button role="tab" data-tab="textures">textures</button>
+        </div>
+        <div data-pane="brushes">
+          <div class="studio-row studio-buttons">
             <button id="studio-new" title="a copy of the selected brush">new</button>
             <button id="studio-delete">delete</button>
-          </span>
+          </div>
+          <mx-tiles id="studio-brushes" columns="1" class="samples"></mx-tiles>
         </div>
-        <mx-tiles id="studio-brushes" columns="2"></mx-tiles>
+        <div data-pane="tips">
+          <div class="studio-row">new: <span id="studio-tip-starters" class="studio-buttons"></span></div>
+          <div class="studio-row studio-buttons">
+            <button id="studio-tip-copy" title="a copy of the selected tip">copy</button>
+            <button id="studio-tip-delete">delete</button>
+          </div>
+          <mx-tiles id="studio-tips" columns="3"></mx-tiles>
+        </div>
+        <div data-pane="textures">
+          <p class="studio-note">textures come in a later version: black-and-white bitmaps a brush can paint through. every brush is solid for now.</p>
+        </div>
       </section>
 
       <section class="studio-settings">
-        <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
         <div id="studio-problem" class="studio-problem" role="status"></div>
 
-        <h3>tip</h3>
-        <mx-tiles id="studio-tips" columns="5"></mx-tiles>
-        <div class="studio-row">
-          <input id="studio-tip-name" class="studio-field" aria-label="tip name" spellcheck="false" enterkeyhint="done">
-          <span class="studio-buttons">
-            <button id="studio-tip-copy" title="a copy of this tip, for this brush alone">copy</button>
-            <button id="studio-tip-delete">delete</button>
-          </span>
+        <!-- The selected brush. -->
+        <div data-pane="brushes">
+          <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
+          <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
+          <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
+          <h3>texture</h3>
+          <p class="studio-note">solid (textures come later)</p>
+
+          <h3>shape</h3>
+          <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+          <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+          <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+
+          <h3>stroke</h3>
+          <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+          <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
+          <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+
+          <h3>pressure</h3>
+          <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+          <div id="studio-psize-body">
+            <mx-curve id="studio-psize-curve"></mx-curve>
+            <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+            <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+            <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
+          <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+          <div id="studio-pdensity-body">
+            <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+            <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+            <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+            <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
         </div>
-        <div class="studio-row studio-starters">new tip: <span id="studio-tip-starters" class="studio-buttons"></span></div>
-        <p id="studio-tip-users" class="studio-note"></p>
-        <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
 
-        <h3>shape</h3>
-        <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
-        <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
-        <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+        <!-- The selected tip. -->
+        <div data-pane="tips">
+          <input id="studio-tip-name" class="studio-name" aria-label="tip name" spellcheck="false" enterkeyhint="done">
+          <p id="studio-tip-users" class="studio-note"></p>
+          <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
+        </div>
 
-        <h3>stroke</h3>
-        <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
-        <mx-range id="studio-spacing" label="spacing" min="0.05" max="10" step="0.01" digits="2" log></mx-range>
-        <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
-
-        <h3>pressure</h3>
-        <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
-        <mx-curve id="studio-psize-curve"></mx-curve>
-        <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-        <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-        <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
-        <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
-        <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
-        <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-        <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-        <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+        <div data-pane="textures"></div>
       </section>
 
       <section class="studio-pad-column">

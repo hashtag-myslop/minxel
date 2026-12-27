@@ -207,6 +207,7 @@ export function createInterface(host: InterfaceHost): Interface {
     library,
     pictures,
     chooseBrush,
+    penBrush: () => currentBrush(),
     ink: () => colorOf(color || pencilColor),
     rotation: () => rotation,
   });
@@ -693,11 +694,11 @@ export function createInterface(host: InterfaceHost): Interface {
     // The brushes panel, re-listed only when the library changed.
     if (library.version !== shownLibraryVersion) {
       shownLibraryVersion = library.version;
-      brushes.tiles = library.brushes.map((b) => ({
-        id: b.id,
-        label: b.name,
-        image: pictureOf(b.id),
-      }));
+      // Each brush as a stamp and a stroke (the hotbar keeps the short stroke).
+      brushes.tiles = library.brushes.map((b) => {
+        const brush = library.resolve(b.id);
+        return { id: b.id, label: b.name, image: brush ? pictures.sample(brush) : undefined };
+      });
     }
     brushes.active = brushId;
     // The hotbar and its "add" list, handed over only when they changed

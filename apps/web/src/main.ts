@@ -349,6 +349,20 @@ async function main() {
 
   // ----- keyboard -----------------------------------------------------------
 
+  // iPad zooms the page in when a text field with small type gets focus
+  // (a layer name, a slider value), and doesn't zoom back. Re-applying the
+  // viewport settings when the field is left makes it return to normal size.
+  document.addEventListener("focusout", (e) => {
+    if (!isTextField(e.composedPath()[0])) return;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (!meta) return;
+    const content = meta.content;
+    meta.content = `${content}, initial-scale=1`; // a change, so it's re-read
+    requestAnimationFrame(() => {
+      meta.content = content;
+    });
+  });
+
   let spaceHeld = false; // space + drag pans with the mouse
   document.addEventListener("keydown", (e) => {
     // Not while the library covers the drawing (or it's being left): an

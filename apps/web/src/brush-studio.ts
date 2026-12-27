@@ -3,25 +3,29 @@
  * (owner, 2026-12-26: "this is going to end up being pretty in-depth").
  *
  * Three columns (markup in index.html, `#studio`):
- * - **brushes**: the library; new (a copy of the selected one), delete.
- *   Selecting a brush here also makes it the pen's brush.
- * - **settings** of the selected brush, top to bottom:
- *   - its name;
- *   - **tip**: which tip from the tip library (tiles), the tip's name, new
- *     tips from starter shapes, a copy to edit on its own, delete; and the
- *     tip editor. A tip can be shared: the panel says which other brushes
- *     an edit will change.
- *   - **shape** (the cage): the tip's rotation inside it, squash.
- *   - **stroke**: size, spacing, pixel perfect.
- *   - **pressure**: pressure → size and → density curves, each on or off.
- * - **try it**: a scratch pad to draw on with the brush as it stands.
+ * - **libraries**, as tabs: brushes, tips, textures (textures come later).
+ * - **the editor** for what's selected in the open tab. Brushes and tips
+ *   are edited separately (owner: keep the concerns apart; it matters more
+ *   on small screens):
+ *   - a **brush**: its name; which tip (choosing from the tip library; "edit
+ *     this tip" opens it in the tips tab); its texture (solid for now);
+ *     shape (the cage: the tip's rotation inside it, width, height); stroke
+ *     (size, spacing, pixel perfect); pressure (→ size and → density, each
+ *     switchable without losing its curve, its controls folding away when
+ *     off).
+ *   - a **tip**: its name, which brushes use it (an edit changes them all),
+ *     and the tip editor. New tips start from a few shapes; "copy" makes one
+ *     to change on its own; a tip in use can't be deleted.
+ * - **try it**: a scratch pad drawing with the pen's brush, size and
+ *   rotation. The side bar's size and rotation sliders show over the studio,
+ *   where they always are, to set those.
  *
  * Every change goes straight into the library (which checks it with the
  * engine and saves after a pause), so the brushes panel, the hotbar and
  * the pen follow along live. A change the engine refuses shows its reason
- * and is undone in the controls.
+ * and is undone in the controls. Selecting a brush also makes it the pen's.
  */
-import type { MinxelCore, MinxelDocument, PressureCurve, StrokeSample } from "@minxel/core";
+import type { Brush, MinxelCore, MinxelDocument, PressureCurve, StrokeSample } from "@minxel/core";
 import type { Curve, EditablePoint, Panel, Range, Tiles, TipEditor, Toggle } from "@minxel/ui";
 import type { BrushLibrary, BrushSettings } from "./brush-library";
 import type { BrushPictures } from "./brush-pictures";
@@ -33,6 +37,8 @@ export interface StudioHost {
   pictures: BrushPictures;
   /** Make brush `id` the pen's brush (at its own size). */
   chooseBrush(id: string): void;
+  /** The pen's brush, at the pen's size (what the scratch pad draws with). */
+  penBrush(): Brush;
   /** The pen's color (0xRRGGBB), for the scratch pad. */
   ink(): number;
   /** The rotation slider's angle, degrees (the pad isn't turned). */
@@ -45,10 +51,10 @@ export interface Studio {
   readonly isOpen: boolean;
 }
 
+type Tab = "brushes" | "tips" | "textures";
+
 /** Scratch pad pixels are shown this big (CSS px per document pixel). */
 const PAD_ZOOM = 2;
-/** A neutral pressure curve to start from when one is switched on. */
-const FLAT: PressureCurve = { atZero: 1, atFull: 1, gamma: 1 };
 
 const el = <T extends HTMLElement>(id: string) => {
   const found = document.getElementById(id);
@@ -59,43 +65,31 @@ const el = <T extends HTMLElement>(id: string) => {
 export function createStudio(host: StudioHost): Studio {
   const { library, pictures } = host;
   const panel = el<Panel>("studio");
+  let tab: Tab = "brushes";
   let brushId = library.brushes[0]?.id ?? "";
+  /** The tip open in the tips tab. */
+  let tipId = library.tips[0]?.id ?? "";
 
-  // ----- the brush list -----------------------------------------------------------
+  // ----- tabs ----------------------------------------------------------------------
 
-  const brushTiles = el<Tiles>("studio-brushes");
-  brushTiles.addEventListener("tile-select", (e) => {
-    select((e as CustomEvent<{ id: string }>).detail.id);
-  });
-  el("studio-new").onclick = () => {
-    const copy = library.duplicateBrush(brushId);
-    if (copy) select(copy);
-  };
-  el("studio-delete").onclick = async () => {
-    const b = library.brush(brushId);
-    if (!b || library.brushes.length <= 1) return;
-    if (!(await panel.ask(`delete brush “${b.name}”?`, "delete"))) return;
-    const at = library.brushes.indexOf(b);
-    library.deleteBrush(b.id);
-    const next = library.brushes[Math.min(at, library.brushes.length - 1)];
-    if (next) select(next.id);
-  };
-
-  function select(id: string) {
-    brushId = id;
-    host.chooseBrush(id);
+  const tabButtons = [...panel.querySelectorAll<HTMLButtonElement>(".studio-tabs [data-tab]")];
+  for (const button of tabButtons) {
+    button.onclick = () => showTab(button.dataset.tab as Tab);
+  }
+  function showTab(next: Tab) {
+    tab = next;
+    for (const b of tabButtons) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+    for (const pane of panel.querySelectorAll<HTMLElement>("[data-pane]")) {
+      pane.hidden = pane.dataset.pane !== tab;
+    }
     render();
   }
 
-  // ----- name, and refusals ---------------------------------------------------------
+  // ----- refusals ----------------------------------------------------------------------
 
-  const nameField = el<HTMLInputElement>("studio-name");
-  nameField.addEventListener("change", () => {
-    show(library.updateBrush(brushId, { name: nameField.value }));
-  });
   const problem = el("studio-problem");
   let problemTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Show the engine's reason for refusing a change (null: nothing to show). */
+  /** Show the engine's (or library's) reason for refusing a change; null: none. */
   function show(reason: string | null) {
     if (!reason) return;
     problem.textContent = `can't: ${reason}`;
@@ -106,76 +100,46 @@ export function createStudio(host: StudioHost): Studio {
     render(); // put the controls back to what the library holds
   }
 
-  // ----- the tip --------------------------------------------------------------------
+  // ----- brushes tab: the list ------------------------------------------------------
 
-  const tipTiles = el<Tiles>("studio-tips");
-  tipTiles.addEventListener("tile-select", (e) => {
+  el<Tiles>("studio-brushes").addEventListener("tile-select", (e) => {
+    selectBrush((e as CustomEvent<{ id: string }>).detail.id);
+  });
+  el("studio-new").onclick = () => {
+    const copy = library.duplicateBrush(brushId);
+    if (copy) selectBrush(copy);
+  };
+  el("studio-delete").onclick = async () => {
+    const b = library.brush(brushId);
+    if (!b || library.brushes.length <= 1) return;
+    if (!(await panel.ask(`delete brush “${b.name}”?`, "delete"))) return;
+    const at = library.brushes.indexOf(b);
+    library.deleteBrush(b.id);
+    const next = library.brushes[Math.min(at, library.brushes.length - 1)];
+    if (next) selectBrush(next.id);
+  };
+  function selectBrush(id: string) {
+    brushId = id;
+    host.chooseBrush(id);
+    render();
+  }
+
+  // ----- brushes tab: the editor -----------------------------------------------------
+
+  const nameField = el<HTMLInputElement>("studio-name");
+  nameField.addEventListener("change", () => {
+    show(library.updateBrush(brushId, { name: nameField.value }));
+  });
+  el<Tiles>("studio-brush-tip").addEventListener("tile-select", (e) => {
     show(library.updateBrush(brushId, { tip: (e as CustomEvent<{ id: string }>).detail.id }));
   });
-  const tipName = el<HTMLInputElement>("studio-tip-name");
-  tipName.addEventListener("change", () => {
-    const tip = currentTip();
-    if (tip) show(library.updateTip(tip.id, { name: tipName.value }));
-  });
-  // New tips from starter shapes, given to this brush.
-  const starters = el("studio-tip-starters");
-  for (const starter of TIP_STARTERS) {
-    const button = document.createElement("button");
-    button.textContent = starter.name;
-    button.title = `a new ${starter.name} tip for this brush`;
-    button.onclick = () => {
-      const id = library.addTip(starter.name, starter.points);
-      show(library.updateBrush(brushId, { tip: id }));
-    };
-    starters.append(button);
-  }
-  // A copy of the tip, for this brush alone: edit it without changing others.
-  el("studio-tip-copy").onclick = () => {
-    const tip = currentTip();
-    if (!tip) return;
-    const id = library.addTip(`${tip.name} copy`, tip.points);
-    show(library.updateBrush(brushId, { tip: id }));
-  };
-  // Delete the tip: only if no other brush uses it; this brush moves to
-  // another tip first.
-  el("studio-tip-delete").onclick = async () => {
-    const tip = currentTip();
-    if (!tip) return;
-    const others = library.usersOf(tip.id).filter((b) => b.id !== brushId);
-    if (others.length > 0) {
-      show(`tip “${tip.name}” is also used by ${others.map((b) => b.name).join(", ")}`);
-      return;
-    }
-    const fallback = library.tips.find((t) => t.id !== tip.id);
-    if (!fallback) return;
-    const sure = await panel.ask(
-      `delete tip “${tip.name}”? this brush switches to “${fallback.name}”.`,
-      "delete",
-    );
-    if (!sure) return;
-    const reason = library.updateBrush(brushId, { tip: fallback.id });
-    if (reason) return show(reason);
-    library.deleteTip(tip.id);
-  };
-
-  const tipEditor = el<TipEditor>("studio-tip-editor");
-  const editTip = (e: Event) => {
-    const tip = currentTip();
-    const points = (e as CustomEvent<{ points: readonly EditablePoint[] }>).detail.points;
-    if (tip) show(library.updateTip(tip.id, { points }));
-  };
-  tipEditor.addEventListener("tip-input", editTip);
-  tipEditor.addEventListener("tip-change", editTip);
-
-  const currentTip = () => {
+  el("studio-edit-tip").onclick = () => {
     const b = library.brush(brushId);
-    return b ? library.tip(b.tip) : undefined;
+    if (b) tipId = b.tip;
+    showTab("tips");
   };
 
-  // ----- settings sliders and switches ------------------------------------------------
-  // Each control edits one setting, live while it moves.
-
-  /** Apply a settings change to the brush, then react (the pen's size follows). */
+  /** Apply a settings change to the brush (the pen's size follows its size). */
   function setSettings(change: Partial<BrushSettings>) {
     const reason = library.updateBrush(brushId, { settings: change });
     if (reason) return show(reason);
@@ -200,13 +164,14 @@ export function createStudio(host: StudioHost): Studio {
     setSettings({ pixelPerfect: (e as CustomEvent<{ on: boolean }>).detail.on });
   });
 
-  // Pressure curves: a switch each, and three sliders (light, full, curve).
-  for (const which of ["size", "density"] as const) {
-    const key = which === "size" ? "pressureSize" : "pressureDensity";
-    const curveOf = () => library.brush(brushId)?.settings[key] ?? null;
-    el<Toggle>(`studio-p${which}-on`).addEventListener("switch", (e) => {
-      const on = (e as CustomEvent<{ on: boolean }>).detail.on;
-      setSettings({ [key]: on ? (curveOf() ?? FLAT) : null });
+  // Pressure: a switch each (off keeps the curve), and three sliders.
+  const PRESSURE = [
+    { which: "size", curve: "pressureSize", on: "pressureSizeOn" },
+    { which: "density", curve: "pressureDensity", on: "pressureDensityOn" },
+  ] as const;
+  for (const p of PRESSURE) {
+    el<Toggle>(`studio-p${p.which}-on`).addEventListener("switch", (e) => {
+      setSettings({ [p.on]: (e as CustomEvent<{ on: boolean }>).detail.on });
     });
     const parts: [string, keyof PressureCurve][] = [
       ["zero", "atZero"],
@@ -214,19 +179,70 @@ export function createStudio(host: StudioHost): Studio {
       ["gamma", "gamma"],
     ];
     for (const [part, field] of parts) {
-      const range = el<Range>(`studio-p${which}-${part}`);
+      const range = el<Range>(`studio-p${p.which}-${part}`);
       const apply = (e: Event) => {
+        const curve = library.brush(brushId)?.settings[p.curve];
+        if (!curve) return;
         const value = (e as CustomEvent<{ value: number }>).detail.value;
-        setSettings({ [key]: { ...(curveOf() ?? FLAT), [field]: value } });
+        setSettings({ [p.curve]: { ...curve, [field]: value } });
       };
       range.addEventListener("range-input", apply);
       range.addEventListener("range-change", apply);
     }
   }
 
+  // ----- tips tab --------------------------------------------------------------------
+
+  el<Tiles>("studio-tips").addEventListener("tile-select", (e) => {
+    tipId = (e as CustomEvent<{ id: string }>).detail.id;
+    render();
+  });
+  const starters = el("studio-tip-starters");
+  for (const starter of TIP_STARTERS) {
+    const button = document.createElement("button");
+    button.textContent = starter.name;
+    button.title = `a new tip, starting as a ${starter.name}`;
+    button.onclick = () => {
+      tipId = library.addTip(starter.name, starter.points);
+      render();
+    };
+    starters.append(button);
+  }
+  el("studio-tip-copy").onclick = () => {
+    const tip = library.tip(tipId);
+    if (!tip) return;
+    tipId = library.addTip(`${tip.name} copy`, tip.points);
+    render();
+  };
+  el("studio-tip-delete").onclick = async () => {
+    const tip = library.tip(tipId);
+    if (!tip) return;
+    const users = library.usersOf(tip.id);
+    if (users.length > 0) {
+      show(`tip “${tip.name}” is used by ${users.map((b) => b.name).join(", ")}`);
+      return;
+    }
+    if (!(await panel.ask(`delete tip “${tip.name}”?`, "delete"))) return;
+    const at = library.tips.indexOf(tip);
+    library.deleteTip(tip.id);
+    tipId = library.tips[Math.min(at, library.tips.length - 1)]?.id ?? "";
+    render();
+  };
+  const tipName = el<HTMLInputElement>("studio-tip-name");
+  tipName.addEventListener("change", () => {
+    show(library.updateTip(tipId, { name: tipName.value }));
+  });
+  const tipEditor = el<TipEditor>("studio-tip-editor");
+  const editTip = (e: Event) => {
+    const points = (e as CustomEvent<{ points: readonly EditablePoint[] }>).detail.points;
+    show(library.updateTip(tipId, { points }));
+  };
+  tipEditor.addEventListener("tip-input", editTip);
+  tipEditor.addEventListener("tip-change", editTip);
+
   // ----- the scratch pad --------------------------------------------------------------
-  // A small document of its own, at PAD_ZOOM, drawn with the brush as it
-  // stands. Not saved anywhere.
+  // A small document of its own, at PAD_ZOOM, drawn with the pen's brush.
+  // Not saved anywhere.
 
   const pad = el<HTMLCanvasElement>("studio-pad");
   let padDoc: MinxelDocument | null = null;
@@ -263,12 +279,11 @@ export function createStudio(host: StudioHost): Studio {
   };
 
   pad.addEventListener("pointerdown", (e) => {
-    const brush = library.resolve(brushId);
-    if (!padDoc || !brush || padStroke || !e.isPrimary) return;
+    if (!padDoc || padStroke || !e.isPrimary) return;
     pad.setPointerCapture(e.pointerId);
     // The pen's color may have changed since the pad was made.
     padDoc.setColor(1, host.ink());
-    padDoc.beginStroke(brush, 1);
+    padDoc.beginStroke(host.penBrush(), 1);
     padStroke = { pointerId: e.pointerId, start: e.timeStamp };
     padDoc.addSamples([sample(e, e.timeStamp)]);
     paintPad();
@@ -298,6 +313,7 @@ export function createStudio(host: StudioHost): Studio {
 
   el("studio-done").onclick = () => {
     panel.open = false;
+    document.body.classList.remove("studio-open");
     library.save(); // don't wait for the pause
   };
   library.onChange(() => {
@@ -309,53 +325,62 @@ export function createStudio(host: StudioHost): Studio {
     const b = library.brush(brushId) ?? library.brushes[0];
     if (!b) return;
     brushId = b.id;
-    brushTiles.tiles = library.brushes.map((x) => ({
-      id: x.id,
-      label: x.name,
-      image: pictures.stroke(library.resolve(x.id) ?? { tip: [], size: 1 }),
-    }));
-    brushTiles.active = b.id;
-    el("studio-delete").toggleAttribute("disabled", library.brushes.length <= 1);
-    if (document.activeElement !== nameField) nameField.value = b.name;
+    if (!library.tip(tipId)) tipId = b.tip;
+    const tipTiles = (size: number) =>
+      library.tips.map((t) => ({
+        id: t.id,
+        label: t.name,
+        image: pictures.tip(t.points, size, 1.2),
+      }));
 
-    const tip = library.tip(b.tip);
-    tipTiles.tiles = library.tips.map((t) => ({
-      id: t.id,
-      label: t.name,
-      image: pictures.tip(t.points, 48, 1.2),
-    }));
-    tipTiles.active = b.tip;
-    if (tip) {
-      if (document.activeElement !== tipName) tipName.value = tip.name;
-      tipEditor.points = tip.points;
-      tipEditor.preview = pictures.tip(tip.points, 160);
-      const others = library.usersOf(tip.id).filter((x) => x.id !== b.id);
-      el("studio-tip-users").textContent =
-        others.length > 0
-          ? `also used by ${others.map((x) => x.name).join(", ")}: editing it changes them too (or make a copy).`
-          : "only this brush uses this tip.";
+    if (tab === "brushes") {
+      const list = el<Tiles>("studio-brushes");
+      list.tiles = library.brushes.map((x) => {
+        const brush = library.resolve(x.id);
+        return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
+      });
+      list.active = b.id;
+      el("studio-delete").toggleAttribute("disabled", library.brushes.length <= 1);
+      if (document.activeElement !== nameField) nameField.value = b.name;
+      const choice = el<Tiles>("studio-brush-tip");
+      choice.tiles = tipTiles(48);
+      choice.active = b.tip;
+
+      const s = b.settings;
+      el<Range>("studio-inner").value = s.innerRotation;
+      el<Range>("studio-squash-x").value = s.squashX;
+      el<Range>("studio-squash-y").value = s.squashY;
+      el<Range>("studio-size").value = s.size;
+      el<Range>("studio-spacing").value = s.spacing;
+      el<Toggle>("studio-pixel-perfect").on = s.pixelPerfect;
+      for (const p of PRESSURE) {
+        const curve = s[p.curve];
+        const on = s[p.on];
+        el<Toggle>(`studio-p${p.which}-on`).on = on;
+        // Off folds the curve's controls away (they keep their values).
+        el(`studio-p${p.which}-body`).hidden = !on;
+        el<Curve>(`studio-p${p.which}-curve`).curve = curve;
+        el<Range>(`studio-p${p.which}-zero`).value = curve.atZero;
+        el<Range>(`studio-p${p.which}-full`).value = curve.atFull;
+        el<Range>(`studio-p${p.which}-gamma`).value = curve.gamma ?? 1;
+      }
     }
 
-    const s = b.settings;
-    el<Range>("studio-inner").value = s.innerRotation;
-    el<Range>("studio-squash-x").value = s.squashX;
-    el<Range>("studio-squash-y").value = s.squashY;
-    el<Range>("studio-size").value = s.size;
-    el<Range>("studio-spacing").value = s.spacing;
-    el<Toggle>("studio-pixel-perfect").on = s.pixelPerfect;
-    for (const which of ["size", "density"] as const) {
-      const curve = which === "size" ? s.pressureSize : s.pressureDensity;
-      el<Toggle>(`studio-p${which}-on`).on = curve !== null;
-      el<Curve>(`studio-p${which}-curve`).curve = curve;
-      const values = curve ?? FLAT;
-      for (const [part, value] of [
-        ["zero", values.atZero],
-        ["full", values.atFull],
-        ["gamma", values.gamma ?? 1],
-      ] as const) {
-        const range = el<Range>(`studio-p${which}-${part}`);
-        range.value = value;
-        range.disabled = curve === null;
+    if (tab === "tips") {
+      const tip = library.tip(tipId);
+      const list = el<Tiles>("studio-tips");
+      list.tiles = tipTiles(48);
+      list.active = tipId;
+      if (tip) {
+        if (document.activeElement !== tipName) tipName.value = tip.name;
+        tipEditor.points = tip.points;
+        tipEditor.preview = pictures.tip(tip.points, 160);
+        const users = library.usersOf(tip.id);
+        el("studio-tip-users").textContent =
+          users.length === 0
+            ? "no brush uses this tip yet."
+            : `used by ${users.map((x) => x.name).join(", ")}${users.length > 1 ? ": editing it changes them all (or copy it)." : "."}`;
+        el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
       }
     }
   }
@@ -364,7 +389,8 @@ export function createStudio(host: StudioHost): Studio {
     open(id: string) {
       brushId = library.brush(id) ? id : (library.brushes[0]?.id ?? "");
       panel.open = true;
-      render();
+      document.body.classList.add("studio-open");
+      showTab("brushes");
       // The pad's box only has a size once the studio shows.
       requestAnimationFrame(resetPad);
     },

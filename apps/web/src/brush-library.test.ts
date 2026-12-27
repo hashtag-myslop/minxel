@@ -52,6 +52,44 @@ describe("BrushLibrary", () => {
     expect(again.loadProblems[0]).toContain("pixel");
   });
 
+  it("switches pressure off without losing the curve", () => {
+    const lib = new BrushLibrary(core, null);
+    const curve = lib.brush("round")?.settings.pressureSize;
+    expect(lib.resolve("round")?.pressureSize).toEqual(curve);
+    lib.updateBrush("round", { settings: { pressureSizeOn: false } });
+    expect(lib.resolve("round")?.pressureSize).toBeUndefined();
+    expect(lib.brush("round")?.settings.pressureSize).toEqual(curve);
+  });
+
+  it("reads brushes saved before the pressure switches", () => {
+    const old = {
+      version: 1,
+      tips: [{ id: "round", name: "round", points: [{ x: 0, y: 0, radius: 0.5 }] }],
+      brushes: [
+        {
+          id: "b",
+          name: "b",
+          tip: "round",
+          texture: null,
+          settings: {
+            size: 5,
+            spacing: 0.1,
+            innerRotation: 0,
+            squashX: 1,
+            squashY: 1,
+            pressureSize: { atZero: 0.2, atFull: 1 },
+            pressureDensity: null,
+            pixelPerfect: true,
+          },
+        },
+      ],
+    };
+    const lib = new BrushLibrary(core, memory({ "minxel-brush-library": JSON.stringify(old) }));
+    const s = lib.brush("b")?.settings;
+    expect([s?.pressureSizeOn, s?.pressureDensityOn]).toEqual([true, false]);
+    expect(s?.pressureDensity).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
+  });
+
   it("starts over from damaged or foreign storage", () => {
     const lib = new BrushLibrary(core, memory({ "minxel-brush-library": "{not json" }));
     expect(lib.brushes.length).toBe(SEED_BRUSHES.length);

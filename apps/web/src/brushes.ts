@@ -60,13 +60,16 @@ export const DEFAULT_SETTINGS: BrushSettings = {
   innerRotation: 0,
   squashX: 1,
   squashY: 1,
-  pressureSize: null,
-  pressureDensity: null,
+  // Curves start flat (no effect) and off; brushes below switch them on.
+  pressureSize: { atZero: 1, atFull: 1, gamma: 1 },
+  pressureSizeOn: false,
+  pressureDensity: { atZero: 1, atFull: 1, gamma: 1 },
+  pressureDensityOn: false,
   pixelPerfect: true,
 };
 
 /** Light pressure → 20% of full size. */
-const pressureToSize = { atZero: 0.2, atFull: 1, gamma: 1 };
+const pressureToSize = { pressureSize: { atZero: 0.2, atFull: 1, gamma: 1 }, pressureSizeOn: true };
 
 const brush = (id: string, tip: string, settings: Partial<BrushSettings>): BrushAsset => ({
   id,
@@ -78,18 +81,19 @@ const brush = (id: string, tip: string, settings: Partial<BrushSettings>): Brush
 
 export const SEED_BRUSHES: readonly BrushAsset[] = [
   brush("pixel", "round", { size: 1 }),
-  brush("round", "round", { size: 12, pressureSize: pressureToSize }),
-  brush("square", "square", { size: 12, pressureSize: pressureToSize }),
+  brush("round", "round", { size: 12, ...pressureToSize }),
+  brush("square", "square", { size: 12, ...pressureToSize }),
   // A round tip squashed flat: turn the rotation slider to angle the nib.
-  brush("nib", "round", { size: 20, squashY: 0.2, pressureSize: pressureToSize }),
+  brush("nib", "round", { size: 20, squashY: 0.2, ...pressureToSize }),
   brush("star", "star", { size: 28, spacing: 0.6 }),
-  brush("soft tri", "soft-tri", { size: 20, pressureSize: pressureToSize }),
+  brush("soft tri", "soft-tri", { size: 20, ...pressureToSize }),
   brush("hairline", "line", { size: 16 }),
   // Dots spaced apart; pressing harder packs them into a solid line.
   brush("stipple", "round", {
     size: 6,
     spacing: 2.5,
     pressureDensity: { atZero: 1, atFull: 6, gamma: 1 },
+    pressureDensityOn: true,
   }),
 ];
 

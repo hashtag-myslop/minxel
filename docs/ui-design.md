@@ -261,11 +261,23 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   brush using it, and the studio says which; "copy" gives a brush its own.
   Kept in this browser (`brush-library.ts`); the starting set is the old
   presets, keeping their ids so hotbar shortcuts carry over.
-- **Layout:** brushes (new = copy of the selected one, delete asks) ·
-  the selected brush's settings (name; tip: library tiles, name, copy,
-  delete, new from round / square / line / triangle, and the tip editor;
-  shape: tip rotation, width, height; stroke: size, spacing, pixel perfect;
-  pressure: size and density curves, each switchable) · a scratch pad.
+- **Layout (revised after the first iPad test):** the left pane holds the
+  libraries as **tabs**: brushes, tips, textures (later). The open tab's
+  selection gets its editor in the middle, keeping brush and tip concerns
+  apart (it matters more on phones):
+  - a **brush**: name; which tip (tiles; "edit this tip" opens it in the
+    tips tab); texture (solid for now); shape (tip rotation, width,
+    height); stroke (size, spacing from 0.01, pixel perfect); pressure →
+    size and → density, each switchable: off ignores the curve but keeps
+    it (owner: a future shortcut), and folds its controls away.
+  - a **tip**: name, which brushes use it, and the tip editor; new tips
+    from round / square / line / triangle, copy, delete (only when unused).
+  - the right column is a **scratch pad** drawing with the pen's brush,
+    size and rotation; the side bar's size and rotation sliders show over
+    the studio where they always are.
+- **Brush samples** (studio and brushes panel): one stamp, then a stroke
+  twice as long as before, so brushes list one per row. Hotbar shortcuts
+  keep the short stroke.
 - **Live:** every change goes straight into the library, checked by the
   engine first (`core.brushProblem`); a refused change shows the engine's
   reason and the controls snap back. The brushes panel, hotbar shortcuts
@@ -273,8 +285,11 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   brush in the studio makes it the pen's brush; its size sets the pen's.
 - **Pixel perfect** moved from a global switch into each brush.
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
-  add one, select a point for its corner radius or to delete it; the
-  engine's own rendering shows behind the outline.
+  add one, select a point for its corner radius, or its × to delete it; the
+  engine's own rendering shows behind the outline, pixel-sharp.
+- **No page zoom:** double-tap and pinch zoom of the page are off (quick
+  Pencil taps zoomed in and it was hard to get out), and leaving a text
+  field snaps the page back if iPad zoomed in on it.
 - **Later:** textures (their own library), favorites, undo inside the
   studio, sharing brushes.
 

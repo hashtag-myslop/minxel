@@ -9,8 +9,8 @@
  *
  * - **Move** a point: drag it.
  * - **Add** a point: tap a "+" in the middle of an edge.
- * - **Select** a point (tap): its corner radius gets a slider below, and it
- *   can be deleted (a tip keeps at least one point).
+ * - **Select** a point (tap): its corner radius gets a slider below, and a
+ *   × beside it deletes it (a tip keeps at least one point).
  *
  * Properties: `points` (`{ x, y, radius? }[]`, in order around the shape),
  * `preview` (an image URL of the engine's rendering, covering −1 to 1
@@ -70,16 +70,45 @@ export class TipEditor extends LitElement {
       :host {
         display: block;
       }
-      svg {
-        display: block;
-        width: 100%;
+      /* The editing area: the engine's picture of the tip underneath, the
+         outline and handles (SVG) on top. The picture is a plain <img>:
+         an SVG <image> gets smoothed when enlarged in WebKit, and the tip
+         must stay as sharp as everything else. */
+      .area {
+        position: relative;
         aspect-ratio: 1;
-        touch-action: none; /* drags move points, never scroll */
+        overflow: hidden;
         background: repeating-conic-gradient(#e6e6e6 0 25%, #f7f7f7 0 50%) 0 0 / 16px 16px;
       }
-      image {
+      .preview {
+        position: absolute;
+        /* The picture spans −1 to 1 units; the area shows −VIEW to VIEW. */
+        left: calc(50% - 50% / var(--view));
+        top: calc(50% - 50% / var(--view));
+        width: calc(100% / var(--view));
+        height: calc(100% / var(--view));
         image-rendering: pixelated;
         opacity: 0.85;
+        pointer-events: none;
+      }
+      svg {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none; /* drags move points, never scroll */
+      }
+      .remove rect {
+        fill: var(--mx-ink);
+      }
+      .remove path {
+        stroke: var(--mx-paper);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+      }
+      .remove {
+        cursor: pointer;
       }
       .grid {
         stroke: rgba(60, 60, 80, 0.12);
@@ -250,6 +279,8 @@ export class TipEditor extends LitElement {
     const gridLines = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75];
     const sel = pts[this.selected];
     return html`
+      <div class="area" style="--view: ${VIEW}">
+      ${this.preview ? html`<img class="preview" src=${this.preview} alt="" />` : nothing}
       <svg
         viewBox="${-VIEW} ${-VIEW} ${2 * VIEW} ${2 * VIEW}"
         @pointermove=${this.#move}
@@ -260,11 +291,6 @@ export class TipEditor extends LitElement {
           this.selected = -1; // a tap on empty space deselects
         }}
       >
-        ${
-          this.preview
-            ? svg`<image href=${this.preview} x="-1" y="-1" width="2" height="2"></image>`
-            : nothing
-        }
         ${gridLines.map(
           (g) =>
             svg`<line class="grid" x1=${g} y1=${-VIEW} x2=${g} y2=${VIEW}></line><line class="grid" x1=${-VIEW} y1=${g} x2=${VIEW} y2=${g}></line>`,
@@ -298,7 +324,29 @@ export class TipEditor extends LitElement {
             <circle class="hit" cx=${p.x} cy=${p.y} r="0.08"
               @pointerdown=${(e: PointerEvent) => this.#grab(e, i)}></circle>`,
         )}
+        ${
+          // The selected point's ×: up and right of it, flipped inward near
+          // the edges so it stays inside the area. A tip keeps one point.
+          sel && n > 1
+            ? (
+                () => {
+                  const dx = sel.x > VIEW - 0.2 ? -0.11 : 0.11;
+                  const dy = sel.y < -VIEW + 0.2 ? 0.11 : -0.11;
+                  const [cx, cy, r] = [sel.x + dx, sel.y + dy, 0.045];
+                  return svg`<g class="remove" role="button" aria-label="delete point"
+                  @pointerdown=${(e: PointerEvent) => {
+                    e.stopPropagation();
+                    this.#remove();
+                  }}>
+                  <rect x=${cx - r} y=${cy - r} width=${2 * r} height=${2 * r}></rect>
+                  <path d="M ${cx - r / 2} ${cy - r / 2} L ${cx + r / 2} ${cy + r / 2} M ${cx + r / 2} ${cy - r / 2} L ${cx - r / 2} ${cy + r / 2}"></path>
+                </g>`;
+                }
+              )()
+            : nothing
+        }
       </svg>
+      </div>
       <div class="tools">
         ${
           sel
