@@ -492,13 +492,11 @@ impl WasmDocument {
         }
     }
 
-    /// `[undoCount, redoCount]` for the active chain.
+    /// `[undoCount, redoCount]` the active chain can take right now (none
+    /// on a hidden layer: `active_history_lens`).
     #[wasm_bindgen(js_name = activeChainLengths)]
     pub fn active_chain_lengths(&self) -> Vec<u32> {
-        let (undo, redo) = self
-            .inner
-            .history_lens(self.inner.active_chain())
-            .unwrap_or((0, 0));
+        let (undo, redo) = self.inner.active_history_lens();
         vec![undo as u32, redo as u32]
     }
 

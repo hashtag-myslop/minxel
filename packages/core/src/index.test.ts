@@ -61,6 +61,21 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("leaves a hidden layer alone: no drawing, undo or redo", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.setPixel(0, 0, 1);
+    doc.endEdit();
+    doc.setLayerVisible(1, false);
+    expect(doc.historyDepth).toEqual({ undo: 0, redo: 0 });
+    expect(() => doc.undo()).toThrow("this layer is hidden");
+    expect(() => doc.beginEdit()).toThrow("this layer is hidden");
+    doc.setLayerVisible(1, true);
+    expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
+    expect(doc.undo()).toBe(true);
+    doc.dispose();
+  });
+
   it("rejects numbers that would otherwise wrap around", () => {
     const doc = newDoc();
     doc.beginEdit();

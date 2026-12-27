@@ -114,6 +114,13 @@ fn round_trip_preserves_everything() {
 fn loaded_history_replays_identically() {
     let mut a = messy_document();
     let mut b = round_trip(&a);
+    // Hidden layers can't be undone or redone: show every layer on both
+    // (visibility round-trips: round_trip_preserves_everything) to replay all.
+    let ids: Vec<_> = a.layers().iter().map(|l| l.id()).collect();
+    for id in ids {
+        a.set_layer_visible(id, true).unwrap();
+        b.set_layer_visible(id, true).unwrap();
+    }
     let mut chains = vec![Chain::Palette, Chain::Layers];
     chains.extend(a.layers().iter().map(|l| Chain::Layer(l.id())));
     for chain in chains {

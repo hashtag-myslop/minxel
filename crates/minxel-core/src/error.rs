@@ -52,9 +52,10 @@ pub enum Error {
     InvalidSample,
     /// Stroke input arrived with no stroke in progress.
     NoStrokeInProgress,
-    /// The active layer is hidden, so it can't be drawn on: painting you
-    /// can't see is painting you can't judge (owner, 2026-12-27). (Hiding
-    /// the layer mid-stroke is refused with `EditInProgress`.)
+    /// The active layer is hidden, so it can't change: not by drawing, not
+    /// by undo or redo. A user shouldn't be able to act by accident on what
+    /// they can't see (owner, 2026-12-27); showing it allows it all again.
+    /// (Hiding the layer mid-stroke is refused with `EditInProgress`.)
     LayerHidden,
     /// `end_edit`, `set_pixel` or `draw_line` was called while a brush
     /// stroke is in progress. End it with `end_stroke`, which paints the
@@ -105,7 +106,7 @@ impl fmt::Display for Error {
                 write!(f, "no stroke in progress (call begin_stroke first)")
             }
             // Users see this one (the app shows engine errors as they are).
-            Error::LayerHidden => write!(f, "this layer is hidden: show it to draw on it"),
+            Error::LayerHidden => write!(f, "this layer is hidden: show it to change it"),
             Error::StrokeInProgress => {
                 write!(
                     f,

@@ -255,8 +255,9 @@ impl Document {
         self.active().is_editing()
     }
 
-    /// (undo entries, redo entries) for any chain. `None` if the chain is a
-    /// layer that doesn't exist.
+    /// (undo entries, redo entries) for any chain, as stored. `None` if the
+    /// chain is a layer that doesn't exist. (What can be undone right now
+    /// is `active_history_lens`.)
     pub fn history_lens(&self, chain: Chain) -> Option<(usize, usize)> {
         match chain {
             Chain::Layer(id) => Some(self.layer(id)?.history().lens()),
@@ -265,14 +266,29 @@ impl Document {
         }
     }
 
+    /// How many steps undo and redo can take right now, on the active
+    /// chain: none if it's a hidden layer's (hidden layers can't change,
+    /// `Error::LayerHidden`) or a layer that doesn't exist.
+    pub fn active_history_lens(&self) -> (usize, usize) {
+        if self.chain_hidden(self.active_chain) {
+            return (0, 0);
+        }
+        self.history_lens(self.active_chain).unwrap_or((0, 0))
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.history_lens(self.active_chain)
-            .is_some_and(|(undo, _)| undo > 0)
+        self.active_history_lens().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history_lens(self.active_chain)
-            .is_some_and(|(_, redo)| redo > 0)
+        self.active_history_lens().1 > 0
+    }
+
+    /// Whether `chain` is a hidden layer's own history. Structural layer
+    /// operations (the layers chain) and the palette aren't: they act on
+    /// rows and swatches the user can see.
+    fn chain_hidden(&self, chain: Chain) -> bool {
+        matches!(chain, Chain::Layer(id) if self.layer(id).is_some_and(|l| !l.visible()))
     }
 
     // ----- undo / redo -----------------------------------------------------
@@ -290,6 +306,9 @@ impl Document {
 
     fn step(&mut self, undo: bool) -> Result<bool, Error> {
         self.ensure_idle()?;
+        if self.chain_hidden(self.active_chain) {
+            return Err(Error::LayerHidden);
+        }
         let changed = match self.active_chain {
             Chain::Layer(id) => {
                 // Look the index up first: `self.layers[...]` borrows `self`
@@ -1391,6 +1410,30 @@ mod tests {
         d.set_layer_visible(id, true).unwrap();
         dot(&mut d, 3, 4, 1);
         assert_eq!(pixel(&d, id, 3, 4), 1);
+    }
+
+    #[test]
+    fn hidden_layers_cannot_be_undone_or_redone() {
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        dot(&mut d, 2, 2, 1);
+        d.undo().unwrap(); // one to undo, one to redo
+        assert_eq!(d.active_history_lens(), (1, 1));
+        d.set_layer_visible(id, false).unwrap();
+        // Nothing can be undone or redone, and trying changes nothing.
+        assert_eq!(d.active_history_lens(), (0, 0));
+        assert!(!d.can_undo() && !d.can_redo());
+        assert_eq!(d.undo(), Err(Error::LayerHidden));
+        assert_eq!(d.redo(), Err(Error::LayerHidden));
+        assert_eq!(pixel(&d, id, 1, 1), 1);
+        assert_eq!(pixel(&d, id, 2, 2), 0);
+        assert_eq!(d.history_lens(Chain::Layer(id)), Some((1, 1))); // kept
+        // Shown again, both work.
+        d.set_layer_visible(id, true).unwrap();
+        assert!(d.redo().unwrap());
+        assert!(d.undo().unwrap() && d.undo().unwrap());
+        assert_eq!(pixel(&d, id, 1, 1), 0);
     }
 
     #[test]

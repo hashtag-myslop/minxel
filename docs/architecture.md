@@ -74,13 +74,16 @@ A document has several independent history **chains**:
   whichever chain was active before it, so it can't redirect the next undo.
 - **Not recorded in any chain:** view state such as layer visibility, the
   selected layer and the selected color.
-- **Hidden layers can't be drawn on (owner, 2026-12-27).** Painting you
-  can't see is painting you can't judge. The engine refuses any edit of a
-  hidden active layer (`begin_edit`, so brush strokes too) with
-  `Error::LayerHidden`, whose message the app shows as is.
-  - Not yet confirmed by the owner (Claude's calls, open): hiding the
-    layer mid-stroke is refused (`EditInProgress`); undo and redo still
-    work on a hidden layer.
+- **Hidden layers can't change (owner, 2026-12-27).** "We don't want a
+  user to be able to accidentally act on something they can't see." The
+  engine refuses, with `Error::LayerHidden` (whose message the app shows
+  as is), any edit of a hidden active layer (`begin_edit`, so brush
+  strokes too) and undo or redo on its history; its history reports
+  nothing to undo or redo, so the buttons grey out. Showing the layer
+  allows it all again, history intact. Following from that, hiding the
+  layer mid-stroke is refused (`EditInProgress`). Structural operations
+  (delete, rename, move, and undoing them) and palette changes still
+  work: they act on rows and swatches the user can see.
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.

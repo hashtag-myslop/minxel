@@ -265,7 +265,7 @@ export class MinxelDocument {
   /**
    * Start a brush stroke on the active layer, painting palette index
    * `color` (0 erases). Throws if that layer is hidden (with a message fit
-   * to show the user).
+   * to show the user): hidden layers can't change.
    */
   beginStroke(brush: Brush, color: number): void {
     this.#wasm.beginStroke(JSON.stringify(brush), color);
@@ -323,7 +323,10 @@ export class MinxelDocument {
     }
   }
 
-  /** How many steps the active chain can undo and redo. */
+  /**
+   * How many steps the active chain can undo and redo right now: none on a
+   * hidden layer (hidden layers can't change).
+   */
   get historyDepth(): HistoryDepth {
     const [undo = 0, redo = 0] = this.#wasm.activeChainLengths();
     return { undo, redo };
@@ -332,7 +335,9 @@ export class MinxelDocument {
   /**
    * Undo on the active chain. Returns whether anything was undone. Undoing a
    * layer add follows the same selection rule as deleting: if the removed
-   * layer was active, the layer below it becomes active.
+   * layer was active, the layer below it becomes active. Throws if the
+   * chain is a hidden layer's (with a message fit to show the user); so
+   * does `redo`.
    */
   undo(): boolean {
     return this.#wasm.undo();
