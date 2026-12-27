@@ -451,10 +451,10 @@ freely (only the golden hashes need updating).
 - **Layer locking (owner, 2026-12-27).** Two locks per layer: a **full
   lock** (no pixel changes at all) and an **alpha lock** (paint only where
   the layer already has paint: strokes recolor existing pixels, never add
-  or erase coverage). They follow the same rule as hidden layers: the user
-  shouldn't change what they didn't mean to, so a locked layer refuses
-  pixel edits with a message saying why. Whether undo/redo is gated too,
-  and whether locks are saved in the file, are to decide when it's built.
+  or erase coverage). They follow the hidden-layer rule (owner): a locked
+  layer refuses every action on it, undo and redo included, "much like if
+  it was invisible", with a message saying why; unlocking re-enables them.
+  Whether locks are saved in the file is to decide when it's built.
 - **Brush textures stored apart (2026-12-27).** The brush library's record
   (brushes, tips, settings) stays in localStorage, but textures go to an
   IndexedDB database of their own, one record each

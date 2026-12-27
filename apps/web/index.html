@@ -246,7 +246,8 @@
       padding: 6px 8px;
       min-width: 0;
     }
-    .studio-name { font-size: 16px; margin: 6px; }
+    /* Names fill the column's width: long, descriptive ones show whole. */
+    .studio-name { font-size: 16px; margin: 6px; width: calc(100% - 12px); }
     .studio-field { flex: 1; font-size: 13px; }
     /* A list's + and trash: a slim bar like a panel's title bar. */
     .studio-toolbar {
@@ -276,6 +277,9 @@
     .studio [data-pane][hidden] { display: none; }
     /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
     mx-tiles.samples { --mx-tile-image: 34px; }
+    /* Texture names: two lines of smaller type (owner: near-alike tones
+       want notes in their names). */
+    #studio-textures, #studio-brush-texture { --mx-tile-label-lines: 2; --mx-tile-label-size: 11px; }
     /* The pad fills its whole column, under everything else there, like the
        canvas under the app's panels: the title and, in the tips tab, the
        tip's brushes show over it, and (wide layout) so do the side bar's
@@ -549,7 +553,7 @@
             </div>
           </mx-ask>
           <p id="studio-texture-locked" class="studio-note">textures currently used by brushes cannot be deleted</p>
-          <mx-tiles id="studio-textures" columns="3"></mx-tiles>
+          <mx-tiles id="studio-textures" columns="2"></mx-tiles>
         </div>
       </section>
 
