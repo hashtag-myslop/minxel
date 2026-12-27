@@ -68,8 +68,8 @@ describe("MinxelDocument", () => {
     doc.endEdit();
     doc.setLayerVisible(1, false);
     expect(doc.historyDepth).toEqual({ undo: 0, redo: 0 });
-    expect(() => doc.undo()).toThrow("this layer is hidden");
-    expect(() => doc.beginEdit()).toThrow("this layer is hidden");
+    expect(() => doc.undo()).toThrow("can't undo, selected layer is hidden");
+    expect(() => doc.beginEdit()).toThrow("can't draw, selected layer is hidden");
     doc.setLayerVisible(1, true);
     expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
     expect(doc.undo()).toBe(true);

@@ -47,7 +47,7 @@ mod test_alloc;
 // Re-exports: the types most callers need, importable straight from the crate
 // root (`minxel_core::Document` rather than `minxel_core::document::Document`).
 pub use document::{Chain, Document};
-pub use error::Error;
+pub use error::{Error, LayerAction};
 pub use layer::LayerId;
 pub use palette::Rgb;
 

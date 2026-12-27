@@ -55,8 +55,9 @@ pub enum Error {
     /// The active layer is hidden, so it can't change: not by drawing, not
     /// by undo or redo. A user shouldn't be able to act by accident on what
     /// they can't see (owner, 2026-12-27); showing it allows it all again.
-    /// (Hiding the layer mid-stroke is refused with `EditInProgress`.)
-    LayerHidden,
+    /// Says which action was refused, for the message. (Hiding the layer
+    /// mid-stroke is refused with `EditInProgress`.)
+    LayerHidden(LayerAction),
     /// `end_edit`, `set_pixel` or `draw_line` was called while a brush
     /// stroke is in progress. End it with `end_stroke`, which paints the
     /// rest of the stroke first; a stroke's pixels come only from its samples.
@@ -106,7 +107,11 @@ impl fmt::Display for Error {
                 write!(f, "no stroke in progress (call begin_stroke first)")
             }
             // Users see this one (the app shows engine errors as they are).
-            Error::LayerHidden => write!(f, "this layer is hidden: show it to change it"),
+            // Users see this one (the app shows engine errors as they are),
+            // in the owner's form: "can't [action], selected layer is hidden".
+            Error::LayerHidden(action) => {
+                write!(f, "can't {}, selected layer is hidden", action.verb())
+            }
             Error::StrokeInProgress => {
                 write!(
                     f,
@@ -124,3 +129,27 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// What was refused on a hidden layer (`Error::LayerHidden`), named as the
+/// user would: the tool or command they tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerAction {
+    /// A brush stroke in a color, or any other pixel edit.
+    Draw,
+    /// A brush stroke with palette index 0 (transparent).
+    Erase,
+    Undo,
+    Redo,
+}
+
+impl LayerAction {
+    /// The word for the message: "can't draw", "can't undo"…
+    pub fn verb(self) -> &'static str {
+        match self {
+            LayerAction::Draw => "draw",
+            LayerAction::Erase => "erase",
+            LayerAction::Undo => "undo",
+            LayerAction::Redo => "redo",
+        }
+    }
+}

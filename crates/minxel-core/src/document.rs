@@ -30,7 +30,7 @@
 
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
-use crate::error::Error;
+use crate::error::{Error, LayerAction};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -307,7 +307,12 @@ impl Document {
     fn step(&mut self, undo: bool) -> Result<bool, Error> {
         self.ensure_idle()?;
         if self.chain_hidden(self.active_chain) {
-            return Err(Error::LayerHidden);
+            let action = if undo {
+                LayerAction::Undo
+            } else {
+                LayerAction::Redo
+            };
+            return Err(Error::LayerHidden(action));
         }
         let changed = match self.active_chain {
             Chain::Layer(id) => {
@@ -379,9 +384,7 @@ impl Document {
     /// that layer is hidden (`Error::LayerHidden`). Every pixel edit, brush
     /// strokes included, starts here, so the rule holds for all of them.
     pub fn begin_edit(&mut self) -> Result<(), Error> {
-        if !self.active().visible() {
-            return Err(Error::LayerHidden);
-        }
+        self.ensure_shown(LayerAction::Draw)?;
         self.active_mut().begin_edit()?;
         self.chain_before_edit = Some(self.active_chain);
         self.active_chain = Chain::Layer(self.active_layer);
@@ -466,6 +469,14 @@ impl Document {
     pub fn begin_stroke(&mut self, brush: &Brush, color: u8) -> Result<(), Error> {
         brush.validate()?;
         self.check_pixel_color(color)?;
+        // Checked here too (`begin_edit` checks it as well), to name the
+        // refused action as the user would: erasing or drawing.
+        let action = if color == TRANSPARENT {
+            LayerAction::Erase
+        } else {
+            LayerAction::Draw
+        };
+        self.ensure_shown(action)?;
         // Build the stroke before opening the edit, so nothing about the
         // document has changed if building it were ever to fail.
         let mut stroke = Box::new(Stroke::new(brush.clone()));
@@ -976,6 +987,16 @@ impl Document {
     }
 
     /// Most operations must wait until the current stroke ends.
+    /// Refuse `action` if the active layer is hidden (hidden layers can't
+    /// change: `Error::LayerHidden`).
+    fn ensure_shown(&self, action: LayerAction) -> Result<(), Error> {
+        if self.active().visible() {
+            Ok(())
+        } else {
+            Err(Error::LayerHidden(action))
+        }
+    }
+
     fn ensure_idle(&self) -> Result<(), Error> {
         if self.is_editing() {
             Err(Error::EditInProgress)
@@ -1399,10 +1420,16 @@ mod tests {
         let before = d.revision();
         // Neither a pixel edit nor a brush stroke can start, and nothing
         // about the document changes (it can still be edited after).
-        assert_eq!(d.begin_edit(), Err(Error::LayerHidden));
+        assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
         assert_eq!(
             d.begin_stroke(&round_brush(6.0), 1),
-            Err(Error::LayerHidden)
+            Err(Error::LayerHidden(LayerAction::Draw))
+        );
+        let refused = d.begin_stroke(&round_brush(6.0), TRANSPARENT);
+        assert_eq!(refused, Err(Error::LayerHidden(LayerAction::Erase)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "can't erase, selected layer is hidden"
         );
         assert!(!d.is_editing());
         assert_eq!(d.revision(), before);
@@ -1424,8 +1451,8 @@ mod tests {
         // Nothing can be undone or redone, and trying changes nothing.
         assert_eq!(d.active_history_lens(), (0, 0));
         assert!(!d.can_undo() && !d.can_redo());
-        assert_eq!(d.undo(), Err(Error::LayerHidden));
-        assert_eq!(d.redo(), Err(Error::LayerHidden));
+        assert_eq!(d.undo(), Err(Error::LayerHidden(LayerAction::Undo)));
+        assert_eq!(d.redo(), Err(Error::LayerHidden(LayerAction::Redo)));
         assert_eq!(pixel(&d, id, 1, 1), 1);
         assert_eq!(pixel(&d, id, 2, 2), 0);
         assert_eq!(d.history_lens(Chain::Layer(id)), Some((1, 1))); // kept
