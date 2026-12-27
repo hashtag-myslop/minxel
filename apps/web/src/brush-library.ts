@@ -17,7 +17,13 @@
  * Storage: one JSON record in localStorage (a few KB). Textures, being
  * bitmaps, will need IndexedDB; that move happens with them.
  */
-import type { Brush, MinxelCore, PressureCurve, TipPoint } from "@minxel/core";
+import {
+  type Brush,
+  MAX_BRUSH_SIZE,
+  type MinxelCore,
+  type PressureCurve,
+  type TipPoint,
+} from "@minxel/core";
 import { FLAT_CURVE, SEED_BRUSHES, SEED_TIPS } from "./brushes";
 
 export interface TipAsset {
@@ -93,6 +99,12 @@ export class BrushLibrary {
   #brushes: BrushAsset[];
   #listeners = new Set<() => void>();
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Whether there are changes not yet written. Only those are saved by
+   * `flush`: a tab that changed nothing mustn't write its (maybe stale)
+   * copy over what another tab saved since.
+   */
+  #dirty = false;
   /** What went wrong loading the stored library, for the page to show (if anything). */
   readonly loadProblems: readonly string[];
   #version = 0;
@@ -176,17 +188,18 @@ export class BrushLibrary {
   }
 
   /**
-   * The biggest size brush `id` can paint at: the engine refuses a tip box
-   * past MAX_TIP_BOX pixels, and pressure → size and squash enlarge it. The
-   * library checks each brush at its own size; a pen size from the side bar
-   * must stay within this too.
+   * The biggest size brush `id` can paint at: the engine refuses sizes past
+   * MAX_BRUSH_SIZE and a tip box past MAX_TIP_BOX pixels, which pressure →
+   * size and squash enlarge. The library checks each brush at its own
+   * size; a pen size from the side bar must stay within this too.
    */
   sizeLimit(id: string): number {
     const s = this.brush(id)?.settings;
-    if (!s) return MAX_TIP_BOX;
+    if (!s) return MAX_BRUSH_SIZE;
     const pressure = s.pressureSizeOn ? Math.max(s.pressureSize.atZero, s.pressureSize.atFull) : 1;
     const growth = pressure * Math.max(s.squashX, s.squashY);
-    return growth > 0 ? Math.floor(MAX_TIP_BOX / growth) : MAX_TIP_BOX;
+    const box = growth > 0 ? Math.floor(MAX_TIP_BOX / growth) : MAX_TIP_BOX;
+    return Math.min(MAX_BRUSH_SIZE, box);
   }
 
   /** Call `listener` after every change. Returns a function that stops it. */
@@ -303,6 +316,7 @@ export class BrushLibrary {
 
   #changed() {
     this.#version++;
+    this.#dirty = true;
     // Saving waits for a pause: a slider drag changes the library many
     // times a second, and only where it ends matters.
     clearTimeout(this.#saveTimer);
@@ -310,9 +324,15 @@ export class BrushLibrary {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Write any unsaved changes now (leaving the page, closing the studio). */
+  flush() {
+    if (this.#dirty) this.save();
+  }
+
   /** Write the library to storage now (also called after each pause). */
   save() {
     clearTimeout(this.#saveTimer);
+    this.#dirty = false;
     if (!this.#storage) return;
     const record = { version: RECORD_VERSION, tips: this.#tips, brushes: this.#brushes };
     try {

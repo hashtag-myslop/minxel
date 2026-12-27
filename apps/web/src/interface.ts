@@ -151,7 +151,8 @@ export function createInterface(host: InterfaceHost): Interface {
   const library = new BrushLibrary(host.core, localStorage);
   // The library saves after a pause in editing; leaving the page (or iOS
   // putting the tab away) mustn't lose the last edit.
-  const saveLibrary = () => library.save();
+  // Only unsaved edits are written: another tab may have saved since.
+  const saveLibrary = () => library.flush();
   window.addEventListener("pagehide", saveLibrary);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") saveLibrary();
@@ -766,7 +767,8 @@ export function createInterface(host: InterfaceHost): Interface {
     // The engine refuses to delete the last layer.
     el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
 
-    sizeSlider.label = `${size}px`;
+    // The size the pen paints at: the slider's, within the brush's limit.
+    sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
     rotationSlider.label = `${rotation}°`;
 
     gridToggle.on = settings.grid;

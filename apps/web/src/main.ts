@@ -137,8 +137,8 @@ async function main() {
         download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
       }),
   });
-  // Brushes the stored library held that couldn't be used (it was kept as
-  // it was, under a backup key): say so beside any drawing problem.
+  // What the stored brush library held that couldn't be used: say so
+  // beside any drawing problem (the list says if a backup was kept).
   if (ui.libraryProblems.length > 0) {
     $("notice").textContent = [problem, ...ui.libraryProblems].filter(Boolean).join("; ");
   }

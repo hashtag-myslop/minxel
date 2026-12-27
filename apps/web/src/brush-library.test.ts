@@ -107,6 +107,19 @@ describe("BrushLibrary", () => {
     expect(s?.pressureDensity).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
   });
 
+  it("writes on flush only when something changed (another tab may have saved)", () => {
+    const store = memory();
+    const lib = new BrushLibrary(core, store);
+    lib.flush();
+    expect(store.data["minxel-brush-library"]).toBeUndefined();
+    lib.updateBrush("round", { settings: { size: 30 } });
+    lib.flush();
+    expect(store.data["minxel-brush-library"]).toContain("30");
+    store.setItem("minxel-brush-library", "saved by another tab");
+    lib.flush(); // nothing new here: leaves it alone
+    expect(store.data["minxel-brush-library"]).toBe("saved by another tab");
+  });
+
   it("starts over from damaged or foreign storage", () => {
     const lib = new BrushLibrary(core, memory({ "minxel-brush-library": "{not json" }));
     expect(lib.brushes.length).toBe(SEED_BRUSHES.length);
@@ -126,7 +139,7 @@ describe("BrushLibrary", () => {
 
   it("knows the biggest size each brush can paint at", () => {
     const lib = new BrushLibrary(core, null);
-    expect(lib.sizeLimit("pixel")).toBe(2048);
+    expect(lib.sizeLimit("pixel")).toBe(1024); // the engine's size limit
     lib.updateBrush("pixel", { settings: { squashX: 4 } });
     expect(lib.sizeLimit("pixel")).toBe(512);
     const resolved = lib.resolve("pixel");

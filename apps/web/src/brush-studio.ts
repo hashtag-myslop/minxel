@@ -24,7 +24,7 @@
  *   (owner: see how a tip edit affects that group). Picking one there makes
  *   it the pen's brush, the same as picking it in the brushes tab, so the
  *   side bar's sliders act on the brush the pad draws with (owner). A tip no
- *   brush uses is tried on its own at the size slider's size.
+ *   brush uses is tried on its own at the pen's size.
  *
  * Each list has a "+" and a trash can on a bar at its top; deleting asks
  * on that bar (`<mx-ask>`), as deleting a layer does (owner).
@@ -426,7 +426,7 @@ export function createStudio(host: StudioHost): Studio {
     padStroke = null;
     panel.open = false;
     document.body.classList.remove("studio-open");
-    library.save(); // don't wait for the pause
+    library.flush(); // don't wait for the pause
   };
   library.onChange(() => {
     if (panel.open) render();
@@ -502,7 +502,7 @@ export function createStudio(host: StudioHost): Studio {
         padList.active = brushId;
         el("studio-pad-note").textContent =
           users.length === 0
-            ? "no brush uses this tip yet: trying it on its own, at the size slider's size."
+            ? "no brush uses this tip yet: trying it on its own, at the pen's size."
             : "brushes that use this tip:";
       }
     }
