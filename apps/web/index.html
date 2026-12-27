@@ -199,7 +199,7 @@
        space above), the glass showing at the sides and below. Text and
        sliders carry information, so the workspace mustn't show behind them;
        the column's other glass may (owner). The tip editor likewise. */
-    .studio-group, .studio mx-tip-editor {
+    .studio-group, .studio mx-tip-editor, .studio mx-texture-editor {
       background: var(--mx-paper);
       margin: 0 var(--mx-sheet-side) var(--mx-gap);
     }
@@ -216,6 +216,20 @@
     }
     .studio-buttons button:active { background: var(--mx-sky); color: var(--mx-slate); }
     .studio-buttons button[disabled] { opacity: 0.35; pointer-events: none; }
+    /* A choice of a few (the texture mode): one row of buttons, the chosen
+       one lit like an open tab. */
+    .studio-segments { display: flex; gap: var(--mx-gap); padding: 6px 8px 2px; }
+    .studio-segments button {
+      flex: 1;
+      font: inherit;
+      font-size: 12px;
+      border: none;
+      padding: 6px 4px;
+      background: var(--mx-title);
+      color: var(--mx-text);
+      cursor: pointer;
+    }
+    .studio-segments button[aria-checked="true"] { background: var(--mx-slate); color: var(--mx-sky); }
     .studio-name, .studio-field {
       font: inherit;
       border: none;
@@ -276,6 +290,7 @@
       display: flex;
       flex-direction: column;
     }
+    .studio-tray[hidden] { display: none; }
     .studio-tray > .studio-note {
       padding: 6px 8px;
       background: var(--mx-title);
@@ -519,7 +534,14 @@
           <mx-tiles id="studio-tips" columns="3"></mx-tiles>
         </div>
         <div data-pane="textures">
-          <p class="studio-note">textures come in a later version: black-and-white bitmaps a brush can paint through. every brush is solid for now.</p>
+          <mx-ask id="studio-texture-ask">
+            <div class="studio-toolbar">
+              <mx-icon-button id="studio-texture-copy" icon="add" quiet label="new texture: a copy of the selected one"></mx-icon-button>
+              <mx-icon-button id="studio-texture-delete" icon="trash" quiet label="delete texture"></mx-icon-button>
+            </div>
+          </mx-ask>
+          <p id="studio-texture-locked" class="studio-note">textures currently used by brushes cannot be deleted</p>
+          <mx-tiles id="studio-textures" columns="3"></mx-tiles>
         </div>
       </section>
 
@@ -533,9 +555,18 @@
           <div class="studio-preview"><img id="studio-preview" alt="the brush: one stamp, and a stroke"></div>
           <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
           <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
-          <h3>texture</h3>
-          <div class="studio-group">
-            <p class="studio-note">solid (textures come later)</p>
+          <h3>texture <span class="studio-buttons"><button id="studio-edit-texture">edit this texture</button></span></h3>
+          <!-- "solid" first, then the texture library. -->
+          <mx-tiles id="studio-brush-texture" columns="5"></mx-tiles>
+          <!-- How the texture is laid on; folded away for a solid brush. -->
+          <div id="studio-texture-body" class="studio-group">
+            <div id="studio-texture-mode" class="studio-segments" role="radiogroup" aria-label="texture mode">
+              <button role="radio" data-mode="distort">distort</button>
+              <button role="radio" data-mode="trim">trim</button>
+              <button role="radio" data-mode="tile">tile</button>
+            </div>
+            <p id="studio-texture-mode-note" class="studio-note"></p>
+            <mx-range id="studio-texture-scale" label="texel size" min="1" max="64" step="1" unit="px" log></mx-range>
           </div>
 
           <h3>shape</h3>
@@ -577,15 +608,20 @@
           <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
         </div>
 
-        <div data-pane="textures"></div>
+        <!-- The selected texture. -->
+        <div data-pane="textures">
+          <input id="studio-texture-name" class="studio-name" aria-label="texture name" spellcheck="false" enterkeyhint="done">
+          <mx-texture-editor id="studio-texture-editor"></mx-texture-editor>
+        </div>
       </section>
 
       <section class="studio-pad-column">
         <div class="studio-title">try it
           <span class="studio-buttons"><button id="studio-clear">clear</button></span>
         </div>
-        <!-- In the tips tab: the brushes using the tip, one to try it with. -->
-        <div data-pane="tips" class="studio-tray">
+        <!-- In the tips and textures tabs: the brushes using the tip or
+             texture, one to try it with (brush-studio.ts shows it). -->
+        <div id="studio-tray" class="studio-tray">
           <p id="studio-pad-note" class="studio-note"></p>
           <mx-tiles id="studio-pad-brushes" columns="2" class="samples"></mx-tiles>
         </div>

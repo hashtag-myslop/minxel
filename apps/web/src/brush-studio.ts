@@ -4,19 +4,23 @@
  *
  * Three columns (markup in index.html, `#studio`; on narrow screens the
  * first two share the top and the pad takes the bottom third):
- * - **libraries**, as tabs: brushes, tips, textures (textures come later).
+ * - **libraries**, as tabs: brushes, tips, textures.
  * - **the editor** for what's selected in the open tab. Brushes and tips
  *   are edited separately (owner: keep the concerns apart; it matters more
  *   on small screens):
  *   - a **brush**: its name; which tip (choosing from the tip library; "edit
- *     this tip" opens it in the tips tab); its texture (solid for now);
- *     shape (the cage: the tip's rotation inside it, width, height); stroke
+ *     this tip" opens it in the tips tab); its texture (solid, or one from
+ *     the texture library, and how it's laid on: distort, trim or tile, and
+ *     the texel size for the last two; docs/brush-engine.md §6); shape (the
+ *     cage: the tip's rotation inside it, width, height); stroke
  *     (size, spacing, pixel perfect); pressure (→ size and → density, each
  *     switchable without losing its curve, its controls folding away when
  *     off).
  *   - a **tip**: its name and the tip editor (the pad lists the brushes
  *     using it: an edit changes them all). "+" copies the selected tip, to
  *     change on its own; a tip in use can't be deleted.
+ *   - a **texture**: its name and the texture editor; "+", the trash can
+ *     and the pad's list of users work as for tips.
  *
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
@@ -32,16 +36,37 @@
  * on that bar (`<mx-ask>`), as deleting a layer does (owner).
  *
  * The tip editor's undo history lasts while a tip is open; picking another
- * tip, another tab, or closing the studio forgets it (owner).
+ * tip, another tab, or closing the studio forgets it (owner). The texture
+ * editor's likewise.
  *
  * Every change goes straight into the library (which checks it with the
  * engine and saves after a pause), so the brushes panel, the hotbar and
  * the pen follow along live. A change the engine refuses shows its reason
  * and is undone in the controls. Selecting a brush also makes it the pen's.
  */
-import type { Brush, MinxelCore, MinxelDocument, PressureCurve, StrokeSample } from "@minxel/core";
-import type { Ask, Curve, EditablePoint, Panel, Range, Tiles, TipEditor, Toggle } from "@minxel/ui";
-import type { BrushLibrary, BrushSettings } from "./brush-library";
+import {
+  type Brush,
+  decodeTexels,
+  encodeTexels,
+  MAX_TEXTURE_SIDE,
+  type MinxelCore,
+  type MinxelDocument,
+  type PressureCurve,
+  type StrokeSample,
+  type TextureMode,
+} from "@minxel/core";
+import type {
+  Ask,
+  Curve,
+  EditablePoint,
+  Panel,
+  Range,
+  TextureEditor,
+  Tiles,
+  TipEditor,
+  Toggle,
+} from "@minxel/ui";
+import { type BrushLibrary, type BrushSettings, laidOn } from "./brush-library";
 import type { BrushPictures } from "./brush-pictures";
 
 export interface StudioHost {
@@ -68,6 +93,19 @@ export interface Studio {
 
 type Tab = "brushes" | "tips" | "textures";
 
+/** What each way of laying a texture on does, said under the choice. */
+const MODE_NOTES: Record<TextureMode, string> = {
+  distort: "stretched over the tip's box: turns and squashes with each stamp.",
+  trim: "texels at a fixed size, centred on each stamp: turns with the brush.",
+  tile: "fixed to the canvas: every stroke uncovers the same pattern.",
+};
+
+/** The "solid" tile's picture: a texture that paints everywhere. */
+const SOLID = { width: 1, height: 1, texels: encodeTexels(Uint8Array.of(1)) };
+
+/** A new texture with nothing to copy (the library has none): blank, this big. */
+const BLANK_SIDE = 128;
+
 /** Scratch pad pixels are shown this big (CSS px per document pixel). */
 export const PAD_ZOOM = 2;
 
@@ -81,10 +119,13 @@ export function createStudio(host: StudioHost): Studio {
   const { library, pictures } = host;
   const panel = el<Panel>("studio");
   const tipEditor = el<TipEditor>("studio-tip-editor");
+  const textureEditor = el<TextureEditor>("studio-texture-editor");
   let tab: Tab = "brushes";
   let brushId = library.brushes[0]?.id ?? "";
   /** The tip open in the tips tab. */
   let tipId = library.tips[0]?.id ?? "";
+  /** The texture open in the textures tab. */
+  let textureId = library.textures[0]?.id ?? "";
 
   // ----- tabs ----------------------------------------------------------------------
 
@@ -94,14 +135,20 @@ export function createStudio(host: StudioHost): Studio {
   }
   /** Take away an unanswered delete question (it's then a "no"). */
   function dismissAsks() {
-    for (const id of ["studio-brush-ask", "studio-tip-ask"]) el<Ask>(id).dismiss();
+    for (const id of ["studio-brush-ask", "studio-tip-ask", "studio-texture-ask"]) {
+      el<Ask>(id).dismiss();
+    }
   }
   function showTab(next: Tab) {
-    if (next !== tab) tipEditor.resetHistory();
+    if (next !== tab) {
+      tipEditor.resetHistory();
+      textureEditor.resetHistory();
+    }
     dismissAsks();
     commitTyping();
     tab = next;
     if (tab === "tips") followTip();
+    if (tab === "textures") followTexture();
     for (const b of tabButtons) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
     for (const pane of panel.querySelectorAll<HTMLElement>("[data-pane]")) {
       pane.hidden = pane.dataset.pane !== tab;
@@ -168,6 +215,21 @@ export function createStudio(host: StudioHost): Studio {
     showTab("tips");
   };
 
+  el<Tiles>("studio-brush-texture").addEventListener("tile-select", (e) => {
+    // The "solid" tile's id is "" (no texture id is empty).
+    const id = (e as CustomEvent<{ id: string }>).detail.id;
+    show(library.updateBrush(brushId, { texture: id || null }));
+  });
+  el("studio-edit-texture").onclick = () => {
+    const texture = library.brush(brushId)?.texture;
+    if (!texture) return;
+    setTexture(texture);
+    showTab("textures");
+  };
+  for (const button of el("studio-texture-mode").querySelectorAll<HTMLElement>("[data-mode]")) {
+    button.onclick = () => setSettings({ textureMode: button.dataset.mode as TextureMode });
+  }
+
   /** Apply a settings change to the brush (the pen's size follows its size). */
   function setSettings(change: Partial<BrushSettings>) {
     const reason = library.updateBrush(brushId, { settings: change });
@@ -181,6 +243,7 @@ export function createStudio(host: StudioHost): Studio {
     ["studio-squash-y", "squashY"],
     ["studio-size", "size"],
     ["studio-spacing", "spacing"],
+    ["studio-texture-scale", "textureScale"],
   ];
   for (const [id, key] of ranges) {
     const range = el<Range>(id);
@@ -286,17 +349,18 @@ export function createStudio(host: StudioHost): Studio {
    * new selection replaces it.
    */
   function commitTyping() {
-    for (const field of [nameField, tipName]) {
+    for (const field of [nameField, tipName, textureName]) {
       if (document.activeElement === field) field.blur(); // fires "change" now
     }
   }
-  // Undo / redo keys for the tip editor, while the tips tab is open (not
+  // Undo / redo keys for the tip or texture editor, while its tab is open (not
   // while typing a name: that field has its own undo).
   // (On the document: after a tap in the editor, focus is often on the page.)
   document.addEventListener("keydown", (e) => {
+    const editor = tab === "tips" ? tipEditor : tab === "textures" ? textureEditor : null;
     if (
       !panel.open ||
-      tab !== "tips" ||
+      !editor ||
       !(e.metaKey || e.ctrlKey) ||
       e.composedPath()[0] instanceof HTMLInputElement
     ) {
@@ -305,8 +369,8 @@ export function createStudio(host: StudioHost): Studio {
     const key = e.key.toLowerCase();
     if (key === "z" || key === "y") {
       e.preventDefault();
-      if (key === "y" || e.shiftKey) tipEditor.redo();
-      else tipEditor.undo();
+      if (key === "y" || e.shiftKey) editor.redo();
+      else editor.undo();
     }
   });
   const editTip = (e: Event) => {
@@ -316,10 +380,80 @@ export function createStudio(host: StudioHost): Studio {
   tipEditor.addEventListener("tip-input", editTip);
   tipEditor.addEventListener("tip-change", editTip);
 
+  // ----- textures tab -----------------------------------------------------------------
+  // Works as the tips tab does.
+
+  /** Make `id` the open texture (forgetting the editor's history of another). */
+  function setTexture(id: string) {
+    if (id === textureId) return;
+    textureEditor.resetHistory();
+    textureId = id;
+  }
+  function openTexture(id: string) {
+    dismissAsks();
+    commitTyping();
+    setTexture(id);
+    followTexture();
+    render();
+  }
+  /** Keep the selected brush one using the open texture, if any does (as followTip). */
+  function followTexture() {
+    const users = library.textureUsers(textureId);
+    const first = users[0];
+    if (first && !users.some((b) => b.id === brushId)) {
+      brushId = first.id;
+      host.chooseBrush(first.id);
+    }
+  }
+  el<Tiles>("studio-textures").addEventListener("tile-select", (e) => {
+    openTexture((e as CustomEvent<{ id: string }>).detail.id);
+  });
+  // "+": a copy of the selected texture (or, with none left, a blank one).
+  el("studio-texture-copy").onclick = () => {
+    const texture = library.texture(textureId);
+    const copy = texture
+      ? library.addTexture(`${texture.name} copy`, texture)
+      : library.addTexture("texture", {
+          width: BLANK_SIDE,
+          height: BLANK_SIDE,
+          texels: encodeTexels(new Uint8Array(BLANK_SIDE * BLANK_SIDE)),
+        });
+    if (copy) openTexture(copy);
+  };
+  el("studio-texture-delete").onclick = async () => {
+    const texture = library.texture(textureId);
+    if (!texture || library.textureUsers(texture.id).length > 0) return;
+    const question = `delete texture “${texture.name}”?`;
+    if (!(await el<Ask>("studio-texture-ask").ask(question, "delete"))) return;
+    const at = library.textures.indexOf(texture);
+    library.deleteTexture(texture.id);
+    openTexture(library.textures[Math.min(at, library.textures.length - 1)]?.id ?? "");
+  };
+  const textureName = el<HTMLInputElement>("studio-texture-name");
+  textureName.addEventListener("change", () => {
+    show(library.updateTexture(textureId, { name: textureName.value }));
+    textureName.value = library.texture(textureId)?.name ?? "";
+  });
+  textureEditor.maxSide = MAX_TEXTURE_SIDE;
+  textureEditor.addEventListener("texture-change", (e) => {
+    const { width, height, texels } = (
+      e as CustomEvent<{ width: number; height: number; texels: Uint8Array }>
+    ).detail;
+    show(
+      library.updateTexture(textureId, { pixels: { width, height, texels: encodeTexels(texels) } }),
+    );
+  });
+  /**
+   * The texels last given to the editor (base64, with the size): the
+   * editor is only handed the texture again when it changed elsewhere (an
+   * edit of its own is already showing, and decoding a big one costs).
+   */
+  let editorShows = "";
+
   // ----- the scratch pad --------------------------------------------------------------
   // A small document of its own, at PAD_ZOOM. Not saved anywhere.
 
-  // The tip's brushes (tips tab): picking one selects it, as in the brushes tab.
+  // The tip's or texture's brushes: picking one selects it, as in the brushes tab.
   el<Tiles>("studio-pad-brushes").addEventListener("tile-select", (e) => {
     selectBrush((e as CustomEvent<{ id: string }>).detail.id);
   });
@@ -327,12 +461,20 @@ export function createStudio(host: StudioHost): Studio {
   /**
    * What the pad draws with: the pen's brush, which in the tips tab is one
    * using the tip (followTip) — unless no brush uses it yet: then the tip
-   * on its own, at the pen's size.
+   * on its own, at the pen's size. Likewise in the textures tab, where a
+   * texture no brush uses is tried on the pen's brush, laid on as it says.
    */
   function padBrush(): Brush {
     const pen = host.penBrush();
-    if (tab !== "tips" || library.brush(brushId)?.tip === tipId) return pen;
-    return { tip: library.tip(tipId)?.points ?? [], size: pen.size };
+    const b = library.brush(brushId);
+    if (tab === "tips" && b?.tip !== tipId) {
+      return { tip: library.tip(tipId)?.points ?? [], size: pen.size };
+    }
+    const texture = library.texture(textureId);
+    if (tab === "textures" && b && texture && b.texture !== textureId) {
+      return { ...pen, texture: laidOn(texture, b.settings) };
+    }
+    return pen;
   }
 
   const pad = el<HTMLCanvasElement>("studio-pad");
@@ -437,6 +579,7 @@ export function createStudio(host: StudioHost): Studio {
   el("studio-done").onclick = () => {
     commitTyping();
     tipEditor.resetHistory();
+    textureEditor.resetHistory();
     dismissAsks();
     // The pad's document goes with the studio (opening makes a new one).
     padDoc?.dispose();
@@ -456,6 +599,7 @@ export function createStudio(host: StudioHost): Studio {
     if (!b) return;
     brushId = b.id;
     if (!library.tip(tipId)) setTip(b.tip); // e.g. the open tip was deleted
+    if (!library.texture(textureId)) setTexture(b.texture ?? library.textures[0]?.id ?? "");
     const tipTiles = (size: number) =>
       library.tips.map((t) => ({
         id: t.id,
@@ -485,6 +629,24 @@ export function createStudio(host: StudioHost): Studio {
       el<Range>("studio-size").value = s.size;
       el<Range>("studio-spacing").value = s.spacing;
       el<Toggle>("studio-pixel-perfect").on = s.pixelPerfect;
+
+      const textureChoice = el<Tiles>("studio-brush-texture");
+      textureChoice.tiles = [
+        { id: "", label: "solid", image: pictures.texture(SOLID) },
+        ...library.textures.map((t) => ({ id: t.id, label: t.name, image: pictures.texture(t) })),
+      ];
+      // A brush whose texture is missing paints solid; it shows as solid.
+      const texture = library.texture(b.texture);
+      textureChoice.active = texture?.id ?? "";
+      el("studio-edit-texture").toggleAttribute("disabled", !texture);
+      el("studio-texture-body").hidden = !texture;
+      for (const button of el("studio-texture-mode").querySelectorAll<HTMLElement>("[data-mode]")) {
+        button.setAttribute("aria-checked", String(button.dataset.mode === s.textureMode));
+      }
+      el("studio-texture-mode-note").textContent = MODE_NOTES[s.textureMode];
+      const scale = el<Range>("studio-texture-scale");
+      scale.value = s.textureScale;
+      scale.hidden = s.textureMode === "distort"; // distort fits the box instead
       for (const p of PRESSURE) {
         const curve = s[p.curve];
         const on = s[p.on];
@@ -511,20 +673,61 @@ export function createStudio(host: StudioHost): Studio {
         el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
         el("studio-tip-locked").hidden = users.length === 0;
 
-        // The pad's brushes: the tip's users, the selected one (the pen's) lit.
-        const padList = el<Tiles>("studio-pad-brushes");
-        padList.tiles = users.map((x) => {
-          const brush = library.resolve(x.id);
-          return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
-        });
-        padList.active = brushId;
-        padList.parentElement?.classList.toggle("empty", users.length === 0);
-        el("studio-pad-note").textContent =
-          users.length === 0
-            ? "no brush uses this tip yet: trying it on its own, at the pen's size."
-            : "brushes that use this tip:";
+        showUsers(
+          users,
+          "no brush uses this tip yet: trying it on its own, at the pen's size.",
+          "brushes that use this tip:",
+        );
       }
     }
+
+    if (tab === "textures") {
+      const texture = library.texture(textureId);
+      const list = el<Tiles>("studio-textures");
+      list.tiles = library.textures.map((t) => ({
+        id: t.id,
+        label: t.name,
+        image: pictures.texture(t),
+      }));
+      list.active = textureId;
+      el("studio-texture-name").hidden = !texture;
+      textureEditor.hidden = !texture;
+      const users = texture ? library.textureUsers(texture.id) : [];
+      el("studio-texture-delete").toggleAttribute("disabled", !texture || users.length > 0);
+      el("studio-texture-locked").hidden = users.length === 0;
+      if (texture) {
+        if (document.activeElement !== textureName) textureName.value = texture.name;
+        const shows = `${texture.width}×${texture.height}:${texture.texels}`;
+        if (shows !== editorShows) {
+          editorShows = shows;
+          textureEditor.width = texture.width;
+          textureEditor.height = texture.height;
+          textureEditor.texels = decodeTexels(texture.texels);
+        }
+        showUsers(
+          users,
+          "no brush uses this texture yet: trying it on the pen's brush.",
+          "brushes that use this texture:",
+        );
+      }
+    }
+    el("studio-tray").hidden =
+      tab === "brushes" || (tab === "textures" && !library.texture(textureId));
+  }
+
+  /**
+   * The pad's tray: the brushes using the open tip or texture, the
+   * selected one (the pen's) lit, under `some` (or `none`, if none do).
+   */
+  function showUsers(users: readonly { id: string; name: string }[], none: string, some: string) {
+    const padList = el<Tiles>("studio-pad-brushes");
+    padList.tiles = users.map((x) => {
+      const brush = library.resolve(x.id);
+      return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
+    });
+    padList.active = brushId;
+    el("studio-tray").classList.toggle("empty", users.length === 0);
+    el("studio-pad-note").textContent = users.length === 0 ? none : some;
   }
 
   return {
@@ -533,6 +736,7 @@ export function createStudio(host: StudioHost): Studio {
       panel.open = true;
       document.body.classList.add("studio-open");
       tipEditor.resetHistory();
+      textureEditor.resetHistory();
       showTab("brushes");
       // The pad's box only has a size once the studio shows.
       requestAnimationFrame(() => {

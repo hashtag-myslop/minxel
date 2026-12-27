@@ -6,14 +6,24 @@
  * - `preview`: a big stamp and stroke, for the brush editor, where cage
  *   edits (squash, tip rotation) need to show;
  * - `tip`: a tip's shape alone (one dab), for tip tiles and behind the tip
- *   editor.
+ *   editor;
+ * - `texture`: a texture's texels, repeated, for texture tiles (drawn
+ *   directly: a texture is already pixels, no engine needed).
  *
  * Each picture is remembered by what it shows (the brush or tip's exact
  * description), so asking again is free until something changes; editing
  * a brush or tip makes new pictures for it and nothing else. Image URLs
  * rather than canvases, so one picture can show in several places.
  */
-import type { Brush, MinxelCore, MinxelDocument, StrokeSample, TipPoint } from "@minxel/core";
+import {
+  type Brush,
+  type BrushTexture,
+  decodeTexels,
+  type MinxelCore,
+  type MinxelDocument,
+  type StrokeSample,
+  type TipPoint,
+} from "@minxel/core";
 
 /**
  * Pen samples along a wave from (`x`, `y`), `length` px long, in `count`
@@ -120,6 +130,35 @@ export class BrushPictures {
         doc.endStroke();
       }),
     );
+  }
+
+  /**
+   * A `side`×`side` picture of texture `t`, repeated from the top-left,
+   * small textures enlarged (2× a texel, when that fits) so their pattern
+   * shows. 30 px by default: what a tile shows (--mx-tile-image), so the
+   * picture isn't rescaled, which would make uneven texels.
+   */
+  texture(t: Pick<BrushTexture, "width" | "height" | "texels">, side = 30): string {
+    return this.#remember(`texture:${side}:${t.width}:${t.height}:${t.texels}`, () => {
+      const texels = decodeTexels(t.texels);
+      const zoom = Math.max(1, Math.min(2, Math.floor(side / Math.max(t.width, t.height))));
+      const canvas = document.createElement("canvas");
+      canvas.width = side;
+      canvas.height = side;
+      const context = canvas.getContext("2d");
+      if (!context) return "";
+      const image = context.createImageData(side, side);
+      for (let y = 0; y < side; y++) {
+        for (let x = 0; x < side; x++) {
+          const tx = Math.floor(x / zoom) % t.width;
+          const ty = Math.floor(y / zoom) % t.height;
+          if (texels[ty * t.width + tx] === 0) continue;
+          image.data.set([INK >> 16, (INK >> 8) & 0xff, INK & 0xff, 255], (y * side + x) * 4);
+        }
+      }
+      context.putImageData(image, 0, 0);
+      return canvas.toDataURL();
+    });
   }
 
   #remember(key: string, make: () => string): string {

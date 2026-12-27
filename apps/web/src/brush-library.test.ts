@@ -231,6 +231,9 @@ describe("BrushLibrary", () => {
     const again = await BrushLibrary.open(core, store, textures);
     expect(again.texture("dots")).toBeUndefined();
     expect(again.brush("screentone")).toBeUndefined();
+    // In the library's order, not the store's (which sorts by id).
+    const order = SEED_TEXTURES.map((t) => t.id).filter((id) => id !== "dots");
+    expect(again.textures.map((t) => t.id)).toEqual(order);
   });
 
   it("lays textures on as each brush says, and checks texture edits", () => {

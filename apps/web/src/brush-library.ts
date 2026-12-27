@@ -223,6 +223,13 @@ export class BrushLibrary {
     this.#tips = loaded.tips;
     this.#brushes = loaded.brushes;
     this.#texturesSeeded = loaded.texturesSeeded;
+    // IndexedDB hands textures back in id order; the record keeps the
+    // library's own order (ones it doesn't know go last, as they came).
+    const rank = (id: string) => {
+      const at = loaded.textureOrder.indexOf(id);
+      return at === -1 ? loaded.textureOrder.length : at;
+    };
+    this.#textures.sort((a, b) => rank(a.id) - rank(b.id));
     if (loaded.problems.length > 0 && loaded.text) {
       try {
         storage?.setItem(BACKUP_KEY, loaded.text);
@@ -554,6 +561,8 @@ export class BrushLibrary {
       tips: this.#tips,
       brushes: this.#brushes,
       texturesSeeded: this.#texturesSeeded,
+      // The textures themselves are in IndexedDB; only their order is here.
+      textureOrder: this.#textures.map((t) => t.id),
     };
     try {
       this.#storage.setItem(STORAGE_KEY, JSON.stringify(record));
@@ -570,6 +579,7 @@ export class BrushLibrary {
     problems: string[];
     text: string | null;
     texturesSeeded: boolean;
+    textureOrder: string[];
   } {
     const problems: string[] = [];
     let text: string | null = null;
@@ -579,7 +589,14 @@ export class BrushLibrary {
     } catch {
       // Storage unavailable (private browsing): start fresh.
     }
-    const empty = { tips: [], brushes: [], problems, text, texturesSeeded: false };
+    const empty = {
+      tips: [],
+      brushes: [],
+      problems,
+      text,
+      texturesSeeded: false,
+      textureOrder: [],
+    };
     if (!text) return empty;
     try {
       record = JSON.parse(text);
@@ -609,7 +626,15 @@ export class BrushLibrary {
       if (problem) problems.push(`left out brush “${b.name}”: ${problem}`);
       else brushes.push(b);
     }
-    return { tips, brushes, problems, text, texturesSeeded: record.texturesSeeded === true };
+    const order = Array.isArray(record.textureOrder) ? record.textureOrder : [];
+    return {
+      tips,
+      brushes,
+      problems,
+      text,
+      texturesSeeded: record.texturesSeeded === true,
+      textureOrder: order.filter((id): id is string => typeof id === "string"),
+    };
   }
 }
 
@@ -617,7 +642,7 @@ export class BrushLibrary {
 const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Texture `t` laid on as settings `s` say: the engine's brush texture. */
-function laidOn(t: TextureAsset, s: BrushSettings): BrushTexture {
+export function laidOn(t: TextureAsset, s: BrushSettings): BrushTexture {
   return {
     width: t.width,
     height: t.height,

@@ -448,6 +448,16 @@ freely (only the golden hashes need updating).
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
     corners, as in Aseprite. `docs/brush-engine.md` §10b.
+- **Brush textures stored apart (2026-12-27).** The brush library's record
+  (brushes, tips, settings) stays in localStorage, but textures go to an
+  IndexedDB database of their own, one record each
+  (`apps/web/src/texture-store.ts`): a 512×512 texture is 256 KB of texels
+  (a third more as base64), past what localStorage comfortably holds, and
+  one record each means an edit rewrites one texture, not all of them. The
+  record keeps the textures' order and whether the starter textures were
+  given. `BrushLibrary.open` loads both before the interface starts; the
+  library itself takes its storage as interfaces (§5), so an embedding host
+  can keep brushes anywhere.
 - **Fill tool (owner, 2026-12-26).** A bucket fill. An empty canvas shows
   the workspace's checkerboard through (transparency); filling makes a
   background.
