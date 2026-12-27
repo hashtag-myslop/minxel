@@ -16,7 +16,6 @@
 import { type Brush, MAX_BRUSH_SIZE, type MinxelCore, type MinxelDocument } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
 import {
-  type Brushes,
   cssColor,
   type Hotbar,
   type HotbarSlot,
@@ -27,17 +26,20 @@ import {
   type Palette,
   type Panel,
   PanelGroup,
+  type Tiles,
   type Toggle,
   type VSlider,
 } from "@minxel/ui";
-import { PRESETS, type Preset } from "./brushes";
+import { BrushLibrary } from "./brush-library";
+import { BrushPictures } from "./brush-pictures";
+import { createStudio, PAD_ZOOM } from "./brush-studio";
 import {
-  brushId,
-  brushName,
+  brushShortcut,
   cleanHotbar,
   DEFAULT_HOTBAR,
   HOTBAR_MAX,
   moveShortcut,
+  shortcutBrush,
 } from "./hotbar";
 import type { PreviewSource } from "./preview-source";
 import { fitThumbnail } from "./thumbnail-fit";
@@ -63,8 +65,10 @@ export interface InterfaceHost {
 export interface Interface {
   /** The pencil's palette index (0 erases). */
   readonly color: number;
-  /** The brush to draw with: the preset, at the chosen size. */
+  /** The brush to draw with: the library brush, at the pen's size. */
   brush(): Brush;
+  /** What went wrong loading the stored brush library, for the page to show. */
+  readonly libraryProblems: readonly string[];
   /**
    * The brush's rotation on the document, in degrees: what the pen paints
    * with. The slider sets the angle *on screen* (owner: brush rotation is
@@ -80,6 +84,11 @@ export interface Interface {
   canvasPointer(docX: number, docY: number): boolean;
   /** Bring every component up to date with the document. */
   render(): void;
+  /**
+   * Whether something covers the drawing (the brush studio): its keyboard
+   * shortcuts should wait, as they would change a drawing out of sight.
+   */
+  readonly busy: boolean;
 }
 
 /**
@@ -138,10 +147,22 @@ export function createInterface(host: InterfaceHost): Interface {
   let color = host.startColor;
   /** The color the eraser toggle returns to (0 only if the palette is empty). */
   let pencilColor = color !== 0 ? color : (doc.palette()[0]?.index ?? 0);
-  let preset: Preset = PRESETS.find((p) => p.name === "round") ?? (PRESETS[0] as Preset);
-  let size = preset.brush.size;
+  // The brush library (brush-library.ts) and pictures of its brushes.
+  const library = new BrushLibrary(host.core, localStorage);
+  // The library saves after a pause in editing; leaving the page (or iOS
+  // putting the tab away) mustn't lose the last edit.
+  // Only unsaved edits are written: another tab may have saved since.
+  const saveLibrary = () => library.flush();
+  window.addEventListener("pagehide", saveLibrary);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveLibrary();
+  });
+  const pictures = new BrushPictures(host.core);
+  /** The pen's brush: an id in the library. */
+  let brushId = library.brush("round") ? "round" : (library.brushes[0]?.id ?? "");
+  /** The pen's size (the side bar's slider); starts at the brush's own. */
+  let size = library.brush(brushId)?.settings.size ?? 12;
   let rotation = 0;
-  let pixelPerfect = true;
   let eyedropper = false;
   const settings = loadSettings();
   const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -158,7 +179,7 @@ export function createInterface(host: InterfaceHost): Interface {
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");
-  const brushes = el<Brushes>("brushes");
+  const brushes = el<Tiles>("brushes");
   const layers = el<Layers>("layers");
   const sizeSlider = el<VSlider>("size");
   const rotationSlider = el<VSlider>("rotation");
@@ -176,24 +197,42 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- brushes ------------------------------------------------------------------
 
-  /** Each preset's preview: a short wave drawn with it by the real engine. */
-  const previews = new Map(PRESETS.map((p) => [p.name, drawPreview(host.core, p.brush)]));
-  brushes.brushes = PRESETS.map((p) => ({ name: p.name, preview: previews.get(p.name) ?? null }));
-
-  function choosePreset(p: Preset) {
-    preset = p;
-    size = p.brush.size;
+  /** Make library brush `id` the pen's brush, at the brush's own size. */
+  function chooseBrush(id: string) {
+    const b = library.brush(id);
+    if (!b) return;
+    brushId = id;
+    size = b.settings.size;
     sizeSlider.value = sliderFrom(size, maxSize);
     eyedropper = false;
     render();
   }
-  brushes.addEventListener("brush-select", (e) => {
-    const p = PRESETS.find((x) => x.name === (e as CustomEvent<{ name: string }>).detail.name);
-    if (p) choosePreset(p);
+  brushes.addEventListener("tile-select", (e) =>
+    chooseBrush((e as CustomEvent<{ id: string }>).detail.id),
+  );
+
+  // The brush studio (brush-studio.ts): the full-screen brush editor.
+  const studio = createStudio({
+    core: host.core,
+    library,
+    pictures,
+    chooseBrush,
+    penBrush: () => currentBrush(),
+    ink: () => colorOf(color || pencilColor),
+    rotation: () => rotation,
   });
-  brushes.addEventListener("pixel-perfect", (e) => {
-    pixelPerfect = (e as CustomEvent<{ on: boolean }>).detail.on;
-    render();
+  el("edit-brush").onclick = () => {
+    group.closeAll();
+    studio.open(brushId);
+  };
+
+  // Whenever the library changes (in the studio): the pen's brush may be
+  // gone, and the hotbar may hold shortcuts to deleted brushes.
+  library.onChange(() => {
+    if (!library.brush(brushId)) chooseBrush(library.brushes[0]?.id ?? "");
+    const cleaned = cleanHotbar(settings.hotbar, new Set(allShortcuts()));
+    if (cleaned.length !== settings.hotbar.length) setHotbar(cleaned);
+    else render();
   });
 
   // ----- side bar -----------------------------------------------------------------
@@ -236,7 +275,13 @@ export function createInterface(host: InterfaceHost): Interface {
       tipFrame = 0;
       // The pen's color, or for the eraser the color it returns to.
       const ink = colorOf(color || pencilColor);
-      tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
+      // In the studio the sliders act on the scratch pad, which is shown at
+      // its own zoom and never turned: preview what the pad would paint.
+      if (studio.isOpen) {
+        tipPreview.show(studio.padBrush(), rotation, ink, { scale: PAD_ZOOM, rotation: 0 }, slider);
+      } else {
+        tipPreview.show(currentBrush(), docRotation(), ink, renderer.viewport, slider);
+      }
     });
   }
   function hideTip() {
@@ -281,18 +326,26 @@ export function createInterface(host: InterfaceHost): Interface {
       },
     },
   };
-  /** Brush previews as image URLs: an <img> can show one in many places. */
-  const brushImages = new Map(PRESETS.map((p) => [p.name, previews.get(p.name)?.toDataURL()]));
   /** Every id a shortcut may have, in the order "add" offers them. */
-  const allShortcuts = [...Object.keys(TOOLS), ...PRESETS.map((p) => brushId(p.name))];
-  settings.hotbar = cleanHotbar(settings.hotbar, new Set(allShortcuts));
+  const allShortcuts = () => [
+    ...Object.keys(TOOLS),
+    ...library.brushes.map((b) => brushShortcut(b.id)),
+  ];
+  settings.hotbar = cleanHotbar(settings.hotbar, new Set(allShortcuts()));
+
+  /** A brush's picture: a stroke made with it (redrawn when it's edited). */
+  const pictureOf = (id: string) => {
+    const brush = library.resolve(id);
+    return brush ? pictures.stroke(brush) : undefined;
+  };
 
   /** What a shortcut looks like on the bar, and whether it's in use now. */
   function slotFor(id: string): HotbarSlot {
-    const name = brushName(id);
-    if (name !== null) {
-      const active = preset.name === name && color !== 0 && !eyedropper;
-      return { id, label: `${name} brush`, image: brushImages.get(name), active };
+    const target = shortcutBrush(id);
+    if (target !== null) {
+      const active = brushId === target && color !== 0 && !eyedropper;
+      const name = library.brush(target)?.name ?? target;
+      return { id, label: `${name} brush`, image: pictureOf(target), active };
     }
     const tool = TOOLS[id];
     return { id, label: tool?.label ?? id, icon: tool?.icon ?? "brush", active: tool?.active() };
@@ -300,12 +353,11 @@ export function createInterface(host: InterfaceHost): Interface {
 
   /** A shortcut was tapped. */
   function useShortcut(id: string) {
-    const name = brushName(id);
-    const brush = name === null ? undefined : PRESETS.find((p) => p.name === name);
-    if (brush) {
+    const target = shortcutBrush(id);
+    if (target !== null) {
       // A brush shortcut also leaves the eraser: it's for drawing.
       if (color === 0) color = pencilColor;
-      choosePreset(brush);
+      chooseBrush(target);
     } else {
       TOOLS[id]?.use();
     }
@@ -360,7 +412,7 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // From the brushes panel: put the selected brush on the bar.
   const brushToHotbar = el<IconButton>("brush-to-hotbar");
-  brushToHotbar.onclick = () => addShortcut(brushId(preset.name));
+  brushToHotbar.onclick = () => addShortcut(brushShortcut(brushId));
 
   el("undo").onclick = () => act(() => doc.undo());
   el("redo").onclick = () => act(() => doc.redo());
@@ -636,6 +688,8 @@ export function createInterface(host: InterfaceHost): Interface {
   }
 
   let shownLayersVersion = -1;
+  let shownLibraryVersion = -1;
+  let shownMenuVersion = -1;
   let shownSlotsKey = "";
   let shownHotbarList: readonly string[] | null = null;
 
@@ -653,35 +707,46 @@ export function createInterface(host: InterfaceHost): Interface {
     currentColor.classList.toggle("transparent", color === 0);
     el<IconButton>("edit-color").active = palette.editing;
 
-    brushes.active = preset.name;
-    brushes.pixelPerfect = pixelPerfect;
+    // The brushes panel, re-listed only when the library changed.
+    if (library.version !== shownLibraryVersion) {
+      shownLibraryVersion = library.version;
+      // Each brush as a stamp and a stroke (the hotbar keeps the short stroke).
+      brushes.tiles = library.brushes.map((b) => {
+        const brush = library.resolve(b.id);
+        return { id: b.id, label: b.name, image: brush ? pictures.sample(brush) : undefined };
+      });
+    }
+    brushes.active = brushId;
     // The hotbar and its "add" list, handed over only when they changed
     // (render() also runs on every slider move; new arrays would make the
     // components redraw each time).
     const slots = settings.hotbar.map(slotFor);
-    const slotsKey = JSON.stringify(slots.map((s) => [s.id, s.active]));
+    // (Pictures change only with the library, so its version stands for them.)
+    const slotsKey = JSON.stringify([library.version, slots.map((s) => [s.id, s.active])]);
     if (slotsKey !== shownSlotsKey) {
       shownSlotsKey = slotsKey;
       hotbar.slots = slots;
     }
     hotbar.full = settings.hotbar.length >= HOTBAR_MAX;
-    if (settings.hotbar !== shownHotbarList) {
+    if (settings.hotbar !== shownHotbarList || library.version !== shownMenuVersion) {
       shownHotbarList = settings.hotbar;
+      shownMenuVersion = library.version;
       // The "add" panel offers what isn't on the bar.
-      hotbarMenu.items = allShortcuts
+      hotbarMenu.items = allShortcuts()
         .filter((id) => !settings.hotbar.includes(id))
         .map((id) => {
           const slot = slotFor(id);
           return { id, label: slot.label, icon: slot.icon, image: slot.image };
         });
     }
-    const brushOnBar = settings.hotbar.includes(brushId(preset.name));
+    const brushOnBar = settings.hotbar.includes(brushShortcut(brushId));
+    const brushName = library.brush(brushId)?.name ?? "";
     brushToHotbar.toggleAttribute("disabled", brushOnBar || hotbar.full);
     brushToHotbar.label = brushOnBar
       ? "on the hotbar"
       : hotbar.full
         ? "the hotbar is full"
-        : `add ${preset.name} to the hotbar`;
+        : `add ${brushName} to the hotbar`;
 
     // Layers, top of the stack first (the engine lists them bottom first).
     // Re-read only when they changed: render() also runs on every slider move.
@@ -702,7 +767,8 @@ export function createInterface(host: InterfaceHost): Interface {
     // The engine refuses to delete the last layer.
     el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
 
-    sizeSlider.label = `${size}px`;
+    // The size the pen paints at: the slider's, within the brush's limit.
+    sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
     rotationSlider.label = `${rotation}°`;
 
     gridToggle.on = settings.grid;
@@ -721,14 +787,23 @@ export function createInterface(host: InterfaceHost): Interface {
    */
   const docRotation = () => rotation - (renderer.viewport.rotation * 180) / Math.PI;
 
-  /** The brush to draw with: the preset, at the chosen size. */
-  const currentBrush = (): Brush => ({ ...preset.brush, size, pixelPerfect });
+  /**
+   * The brush to draw with: the library brush, at the pen's size, kept
+   * within what that brush can paint at (a big squash or pressure → size
+   * lowers its limit below the slider's top; past it the engine would
+   * refuse the stroke).
+   */
+  const currentBrush = (): Brush => ({
+    ...(library.resolve(brushId) ?? { tip: [{ x: 0, y: 0, radius: 0.5 }] }),
+    size: Math.min(size, library.sizeLimit(brushId)),
+  });
 
   return {
     get color() {
       return color;
     },
     brush: currentBrush,
+    libraryProblems: library.loadProblems,
     get rotation() {
       return docRotation();
     },
@@ -750,34 +825,8 @@ export function createInterface(host: InterfaceHost): Interface {
       return true;
     },
     render,
+    get busy() {
+      return studio.isOpen;
+    },
   };
-}
-
-/**
- * A brush preview: a short wave stroked with `brush` (at a size that fits)
- * on a small document, by the real engine, copied into a canvas.
- */
-function drawPreview(core: MinxelCore, brush: Brush): HTMLCanvasElement {
-  const [w, h] = [36, 15];
-  const doc = core.createDocument({ width: w, height: h, colors: [0x3c2837] });
-  try {
-    doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
-    const samples = Array.from({ length: 13 }, (_, i) => ({
-      x: 3 + i * 2.5,
-      y: h / 2 + Math.sin(i / 2) * 4,
-      pressure: 0.4 + 0.6 * Math.sin((i / 12) * Math.PI),
-      rotation: 30,
-      time: i * 16,
-    }));
-    doc.addSamples(samples);
-    doc.endStroke();
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const pixels = new Uint8ClampedArray(doc.compositeRgba());
-    canvas.getContext("2d")?.putImageData(new ImageData(pixels, w), 0, 0);
-    return canvas;
-  } finally {
-    doc.dispose();
-  }
 }

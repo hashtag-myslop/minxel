@@ -137,6 +137,11 @@ async function main() {
         download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
       }),
   });
+  // What the stored brush library held that couldn't be used: say so
+  // beside any drawing problem (the list says if a backup was kept).
+  if (ui.libraryProblems.length > 0) {
+    $("notice").textContent = [problem, ...ui.libraryProblems].filter(Boolean).join("; ");
+  }
   // ----- the library -----------------------------------------------------------
   // Every drawing lives in the library (library-store.ts). Moving to another
   // drawing (new, import, open from the list, deleting the open one) saves
@@ -349,11 +354,25 @@ async function main() {
 
   // ----- keyboard -----------------------------------------------------------
 
+  // iPad zooms the page in when a text field with small type gets focus
+  // (a layer name, a slider value), and doesn't zoom back. Re-applying the
+  // viewport settings when the field is left makes it return to normal size.
+  document.addEventListener("focusout", (e) => {
+    if (!isTextField(e.composedPath()[0])) return;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (!meta) return;
+    const content = meta.content;
+    meta.content = `${content}, initial-scale=1`; // a change, so it's re-read
+    requestAnimationFrame(() => {
+      meta.content = content;
+    });
+  });
+
   let spaceHeld = false; // space + drag pans with the mouse
   document.addEventListener("keydown", (e) => {
     // Not while the library covers the drawing (or it's being left): an
     // undo there would change a drawing the user can't see.
-    if (switching || !library.classList.contains("hidden")) return;
+    if (switching || !library.classList.contains("hidden") || ui.busy) return;
     // Not while typing (a layer name, a slider value): those keys are text.
     // The field may be inside a component's shadow DOM, where `e.target` is
     // only the component, so look at the event's real origin.

@@ -21,6 +21,10 @@
       -webkit-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
+      /* Scrolling only: no double-tap or pinch zoom of the page (iPad zooms
+         on quick double taps, e.g. with the Pencil, and it's hard to get
+         back out). The drawing has its own zoom; it says touch-action none. */
+      touch-action: pan-x pan-y;
     }
     * { border-radius: 0; box-sizing: border-box; } /* sharp corners, everywhere */
 
@@ -136,6 +140,130 @@
     #status .error { color: #b3261e; }
     #status span:empty { display: none; }
 
+    /* ----- the brush studio: a full-window panel, three columns ----- */
+    #studio {
+      position: fixed;
+      inset: 0;
+      width: auto;
+      max-height: none;
+      z-index: 5;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .studio {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(180px, 240px) minmax(280px, 400px) 1fr;
+      gap: 1px;
+      background: var(--mx-line);
+    }
+    .studio > section {
+      min-height: 0;
+      overflow-y: auto;
+      background: var(--mx-glass);
+      display: flex;
+      flex-direction: column;
+    }
+    /* Columns scroll; their contents keep their own height (a column of
+       flex items would otherwise squash them to fit). */
+    .studio > section > * { flex-shrink: 0; }
+    .studio-title, .studio h3 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 0;
+      padding: 6px 8px;
+      font-size: 13px;
+      color: var(--mx-text-strong);
+      background: var(--mx-title);
+    }
+    .studio h3 { margin-top: 8px; }
+    .studio-buttons { display: inline-flex; gap: 1px; flex-wrap: wrap; }
+    .studio-buttons button {
+      font: inherit;
+      font-size: 12px;
+      border: none;
+      padding: 5px 8px;
+      background: var(--mx-slate);
+      color: var(--mx-sky);
+      cursor: pointer;
+    }
+    .studio-buttons button:active { background: var(--mx-sky); color: var(--mx-slate); }
+    .studio-buttons button[disabled] { opacity: 0.35; pointer-events: none; }
+    .studio-name, .studio-field {
+      font: inherit;
+      border: none;
+      background: var(--mx-paper);
+      color: var(--mx-text-strong);
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .studio-name { font-size: 16px; margin: 6px; }
+    .studio-field { flex: 1; font-size: 13px; }
+    /* A list's + and trash: a slim bar like a panel's title bar. */
+    .studio-toolbar {
+      display: flex;
+      justify-content: flex-end;
+      background: var(--mx-title);
+      border-bottom: 1px solid var(--mx-line);
+      --mx-tap: 30px;
+    }
+    .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
+    .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
+    /* Tabs: the open one joins the pane below it. */
+    .studio-tabs { display: flex; gap: 1px; background: var(--mx-line); }
+    .studio-tabs button {
+      flex: 1;
+      font: inherit;
+      font-size: 13px;
+      border: none;
+      padding: 8px 4px;
+      background: var(--mx-title);
+      color: var(--mx-text);
+      cursor: pointer;
+    }
+    .studio-tabs button[aria-selected="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    .studio [data-pane][hidden] { display: none; }
+    /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
+    mx-tiles.samples { --mx-tile-image: 34px; }
+    /* The pad fills its whole column, under everything else there, like the
+       canvas under the app's panels: the side bar's sliders show over it
+       (body.studio-open below), as do the title and, in the tips tab, the
+       tip's brushes. Its size never depends on them, so switching tabs or
+       tips doesn't resize (and so clear) it. The overlays keep clear of the
+       sliders on the right. */
+    .studio-pad-column { position: relative; }
+    .studio-pad-column > :not(canvas) { position: relative; z-index: 1; }
+    .studio-pad-column > .studio-title { padding-right: calc(var(--mx-tap) + 20px); }
+    .studio-pad-column > [data-pane] { margin-right: calc(var(--mx-tap) + 12px); background: var(--mx-glass); }
+    /* Breathing room under the last settings when scrolled to the bottom. */
+    .studio-list::after, .studio-settings::after { content: ""; flex: 0 0 48px; }
+    /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
+    #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
+    body.studio-open #sidebar { z-index: 6; }
+    body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
+    body.studio-open #tip-preview { z-index: 7; }
+    body.studio-open #tip-outline { z-index: 6; }
+    .studio-preview {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 4px 6px;
+      background: var(--mx-paper);
+      border-bottom: 1px solid var(--mx-line);
+    }
+    .studio-preview img { display: block; width: 100%; image-rendering: pixelated; }
+    #studio-pad {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: #fff;
+      image-rendering: pixelated;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
     /* ----- the library: a full-window overlay listing every drawing ----- */
     #library {
       position: fixed;
@@ -237,8 +365,9 @@
   </mx-panel>
 
   <mx-panel id="brushes-panel" heading="brushes">
+    <mx-icon-button slot="actions" id="edit-brush" icon="edit" quiet label="edit brushes"></mx-icon-button>
     <mx-icon-button slot="actions" id="brush-to-hotbar" icon="add" quiet label="add to the hotbar"></mx-icon-button>
-    <mx-brushes id="brushes"></mx-brushes>
+    <mx-tiles id="brushes" columns="1" class="samples"></mx-tiles>
   </mx-panel>
 
   <mx-panel id="layers-panel" heading="layers">
@@ -263,6 +392,107 @@
   </mx-panel>
 
   <input type="file" id="file-input" hidden>
+
+  <!-- The brush studio (src/brush-studio.ts): the full-screen brush editor.
+       Left: the libraries, as tabs (brushes, tips, textures). Middle: the
+       editor for what's selected in the open tab. Right: a scratch pad, with
+       the side bar's size and rotation sliders shown over the studio. -->
+  <mx-panel id="studio" heading="brush studio">
+    <mx-icon-button slot="actions" id="studio-done" icon="done" label="done"></mx-icon-button>
+    <div class="studio">
+      <section class="studio-list">
+        <div class="studio-tabs" role="tablist">
+          <button role="tab" data-tab="brushes">brushes</button>
+          <button role="tab" data-tab="tips">tips</button>
+          <button role="tab" data-tab="textures">textures</button>
+        </div>
+        <div data-pane="brushes">
+          <!-- + and trash, like a panel's title bar; a delete asks on this row. -->
+          <mx-ask id="studio-brush-ask">
+            <div class="studio-toolbar">
+              <mx-icon-button id="studio-new" icon="add" quiet label="new brush: a copy of the selected one"></mx-icon-button>
+              <mx-icon-button id="studio-delete" icon="trash" quiet label="delete brush"></mx-icon-button>
+            </div>
+          </mx-ask>
+          <mx-tiles id="studio-brushes" columns="1" class="samples"></mx-tiles>
+        </div>
+        <div data-pane="tips">
+          <mx-ask id="studio-tip-ask">
+            <div class="studio-toolbar">
+              <mx-icon-button id="studio-tip-copy" icon="add" quiet label="new tip: a copy of the selected one"></mx-icon-button>
+              <mx-icon-button id="studio-tip-delete" icon="trash" quiet label="delete tip"></mx-icon-button>
+            </div>
+          </mx-ask>
+          <p id="studio-tip-locked" class="studio-note">tips currently used by brushes cannot be deleted</p>
+          <mx-tiles id="studio-tips" columns="3"></mx-tiles>
+        </div>
+        <div data-pane="textures">
+          <p class="studio-note">textures come in a later version: black-and-white bitmaps a brush can paint through. every brush is solid for now.</p>
+        </div>
+      </section>
+
+      <section class="studio-settings">
+        <div id="studio-problem" class="studio-problem" role="status"></div>
+
+        <!-- The selected brush. -->
+        <div data-pane="brushes">
+          <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
+          <!-- A big stamp and stroke, kept in view while the settings scroll. -->
+          <div class="studio-preview"><img id="studio-preview" alt="the brush: one stamp, and a stroke"></div>
+          <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
+          <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
+          <h3>texture</h3>
+          <p class="studio-note">solid (textures come later)</p>
+
+          <h3>shape</h3>
+          <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+          <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+          <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+
+          <h3>stroke</h3>
+          <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+          <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
+          <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+
+          <h3>pressure</h3>
+          <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+          <div id="studio-psize-body">
+            <mx-curve id="studio-psize-curve"></mx-curve>
+            <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+            <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+            <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
+          <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+          <div id="studio-pdensity-body">
+            <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+            <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+            <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+            <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
+        </div>
+
+        <!-- The selected tip. -->
+        <div data-pane="tips">
+          <input id="studio-tip-name" class="studio-name" aria-label="tip name" spellcheck="false" enterkeyhint="done">
+          <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
+        </div>
+
+        <div data-pane="textures"></div>
+      </section>
+
+      <section class="studio-pad-column">
+        <div class="studio-title">try it
+          <span class="studio-buttons"><button id="studio-clear">clear</button></span>
+        </div>
+        <!-- In the tips tab: the brushes using the tip, one to try it with. -->
+        <div data-pane="tips">
+          <p id="studio-pad-note" class="studio-note"></p>
+          <mx-tiles id="studio-pad-brushes" columns="2" class="samples"></mx-tiles>
+        </div>
+        <canvas id="studio-pad"></canvas>
+      </section>
+    </div>
+  </mx-panel>
 
   <!-- The library: every drawing. -->
   <div id="library" class="hidden">
