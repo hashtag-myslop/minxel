@@ -63,7 +63,7 @@ export class Panel extends LitElement {
         display: none;
         flex-direction: column;
         background: var(--mx-glass);
-        box-shadow: var(--mx-shadow);
+        box-shadow: var(--mx-shadow), var(--mx-glass-edge);
         overflow: auto; /* the host sets max-height: it knows its own layout */
       }
       :host([open]) {
@@ -76,7 +76,10 @@ export class Panel extends LitElement {
         display: flex;
         align-items: center;
         background: var(--mx-title);
-        border-bottom: 1px solid var(--mx-line);
+        /* Forward of the contents below it, so its shadow falls on them. */
+        position: relative;
+        z-index: 1;
+        box-shadow: var(--mx-raise);
         --mx-tap: 30px;
         /* The same height with or without buttons in it. */
         min-height: var(--mx-tap);

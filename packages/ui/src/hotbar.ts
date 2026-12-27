@@ -104,7 +104,7 @@ export class Hotbar extends LitElement {
       .column {
         display: flex;
         flex-direction: column;
-        gap: 1px;
+        gap: var(--mx-gap);
         /* A host short on room can cap the height; the slots then scroll. */
         max-height: var(--mx-hotbar-max-height, none);
         overflow-y: auto;

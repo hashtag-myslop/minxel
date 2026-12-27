@@ -80,7 +80,15 @@ export class ColorEditor extends LitElement {
         font-size: 12px;
         padding: 3px 6px 0;
       }
-      /* Slim bars (thick enough to read the colors on); handles overhang them. */
+      /* The bars and their labels: an opaque sheet on the panel's glass
+         (they carry information), set in from the sides; bars run to its
+         edges. Slim bars, thick enough to read the colors on; handles
+         overhang them. */
+      .sliders {
+        background: var(--mx-paper);
+        margin: 0 var(--mx-sheet-side);
+        padding-bottom: 2px;
+      }
       .bar {
         position: relative;
         height: 12px;
@@ -94,15 +102,14 @@ export class ColorEditor extends LitElement {
       .actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        border-top: 1px solid var(--mx-line);
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .actions button {
         padding: 7px 4px;
+        background: var(--mx-paper);
         font-size: 13px;
         color: var(--mx-text-strong);
-      }
-      .actions button + button {
-        border-left: 1px solid var(--mx-line);
       }
       .actions button:active {
         background: var(--mx-sky);
@@ -144,29 +151,31 @@ export class ColorEditor extends LitElement {
         </button>
         <div style="background: ${now}">now</div>
       </div>
-      ${BARS.map(
-        ({ key, label }) => html`
-          <div class="label">${label}</div>
-          <div
-            class="bar"
-            style="background: ${this.#gradient(key)}"
-            @pointerdown=${(e: PointerEvent) => {
-              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-              this.#drag(e, key);
-            }}
-            @pointermove=${(e: PointerEvent) => {
-              if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId))
-                this.#drag(e, key);
-            }}
-            @lostpointercapture=${() => emit(this, "commit", { color: this.color })}
-          >
+      <div class="sliders">
+        ${BARS.map(
+          ({ key, label }) => html`
+            <div class="label">${label}</div>
             <div
-              class="handle"
-              style="left: calc(11px + ${this.hsv[key]} * (100% - 22px)); background: ${now}"
-            ></div>
-          </div>
-        `,
-      )}
+              class="bar"
+              style="background: ${this.#gradient(key)}"
+              @pointerdown=${(e: PointerEvent) => {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                this.#drag(e, key);
+              }}
+              @pointermove=${(e: PointerEvent) => {
+                if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId))
+                  this.#drag(e, key);
+              }}
+              @lostpointercapture=${() => emit(this, "commit", { color: this.color })}
+            >
+              <div
+                class="handle"
+                style="left: calc(11px + ${this.hsv[key]} * (100% - 22px)); background: ${now}"
+              ></div>
+            </div>
+          `,
+        )}
+      </div>
       <div class="actions">
         <button title="put the color back as it was" @click=${() => emit(this, "revert", { color: this.original })}>
           revert

@@ -40,7 +40,12 @@
     }
     #canvas.panning { cursor: grab; }
 
-    .glass { background: var(--mx-glass); box-shadow: var(--mx-shadow); }
+    /* Translucent surfaces: shadow, and a hairline edge like the canvas's
+       (under their contents: what's opaque on them covers it). */
+    .glass {
+      background: var(--mx-glass);
+      box-shadow: var(--mx-shadow), var(--mx-glass-edge);
+    }
 
     /* ----- top bars ----- */
     .bar {
@@ -51,7 +56,9 @@
     }
     .bar.left { left: max(6px, env(safe-area-inset-left)); }
     .bar.right { right: max(6px, env(safe-area-inset-right)); }
-    .bar mx-icon-button + mx-icon-button, .bar mx-icon-button + button { margin-left: 1px; }
+    .bar { gap: var(--mx-gap); }
+    /* Top right is all buttons, no glass: each stands on its own shadow. */
+    .bar.right > * { box-shadow: var(--mx-shadow); }
     .wordmark {
       font-weight: 800;
       font-size: 21px;
@@ -90,7 +97,7 @@
          side bar (~2 × 46px): it stays clear of the top-right buttons. */
       --mx-hotbar-max-height: max(70px, calc(100dvh - 400px));
     }
-    #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
+    #undo-redo { display: flex; flex-direction: column; gap: var(--mx-gap); padding-top: 4px; }
     #undo-redo[hidden] { display: none; }
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
     [hidden] { display: none !important; }
@@ -148,19 +155,25 @@
       max-height: none;
       z-index: 5;
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      /* Not a glass panel itself: its columns are, side by side, with the
+         workspace peeking through them and between them. (The app's bars
+         and status line hide while it's open: body.studio-open below.) */
+      background: none;
+      box-shadow: none;
     }
     .studio {
       flex: 1;
       min-height: 0;
       display: grid;
       grid-template-columns: minmax(180px, 240px) minmax(280px, 400px) 1fr;
-      gap: 1px;
-      background: var(--mx-line);
+      gap: calc(2 * var(--mx-gap));
+      padding: calc(2 * var(--mx-gap));
     }
     .studio > section {
       min-height: 0;
       overflow-y: auto;
       background: var(--mx-glass);
+      box-shadow: var(--mx-shadow), var(--mx-glass-edge);
       display: flex;
       flex-direction: column;
     }
@@ -176,9 +189,22 @@
       font-size: 13px;
       color: var(--mx-text-strong);
       background: var(--mx-title);
+      /* Forward of what's under it, as a panel's title bar is. */
+      position: relative;
+      z-index: 1;
+      box-shadow: var(--mx-raise);
     }
     .studio h3 { margin-top: 8px; }
-    .studio-buttons { display: inline-flex; gap: 1px; flex-wrap: wrap; }
+    /* A section's settings: opaque, rolling out from under its header (no
+       space above), the glass showing at the sides and below. Text and
+       sliders carry information, so the workspace mustn't show behind them;
+       the column's other glass may (owner). The tip editor likewise. */
+    .studio-group, .studio mx-tip-editor {
+      background: var(--mx-paper);
+      margin: 0 var(--mx-sheet-side) var(--mx-gap);
+    }
+    .studio-group { padding-bottom: 2px; }
+    .studio-buttons { display: inline-flex; gap: var(--mx-gap); flex-wrap: wrap; }
     .studio-buttons button {
       font: inherit;
       font-size: 12px;
@@ -205,13 +231,15 @@
       display: flex;
       justify-content: flex-end;
       background: var(--mx-title);
-      border-bottom: 1px solid var(--mx-line);
+      position: relative;
+      z-index: 1;
+      box-shadow: var(--mx-raise);
       --mx-tap: 30px;
     }
     .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
     .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
     /* Tabs: the open one joins the pane below it. */
-    .studio-tabs { display: flex; gap: 1px; background: var(--mx-line); }
+    .studio-tabs { display: flex; gap: var(--mx-gap); padding: var(--mx-gap) var(--mx-gap) 0; }
     .studio-tabs button {
       flex: 1;
       font: inherit;
@@ -227,30 +255,94 @@
     /* Brush samples: a stamp and a stroke, one brush per row, 2× size. */
     mx-tiles.samples { --mx-tile-image: 34px; }
     /* The pad fills its whole column, under everything else there, like the
-       canvas under the app's panels: the side bar's sliders show over it
-       (body.studio-open below), as do the title and, in the tips tab, the
-       tip's brushes. Its size never depends on them, so switching tabs or
-       tips doesn't resize (and so clear) it. The overlays keep clear of the
-       sliders on the right. */
+       canvas under the app's panels: the title and, in the tips tab, the
+       tip's brushes show over it, and (wide layout) so do the side bar's
+       sliders, at the window's right edge (body.studio-open below; the
+       narrow layout pins them beside the pad instead). Its size never
+       depends on what's over it, so switching tabs or tips doesn't resize
+       (and so clear) it. */
     .studio-pad-column { position: relative; }
     .studio-pad-column > :not(canvas) { position: relative; z-index: 1; }
-    .studio-pad-column > .studio-title { padding-right: calc(var(--mx-tap) + 20px); }
-    .studio-pad-column > [data-pane] { margin-right: calc(var(--mx-tap) + 12px); background: var(--mx-glass); }
+    /* The tray of the tip's brushes (tips tab): a small glass panel of its
+       own floating on the pad's top left, with a raised title; narrow
+       enough to stay clear of the side bar's sliders when they're over
+       the pad. */
+    .studio-tray {
+      align-self: flex-start;
+      width: min(100% - var(--mx-tap) - 24px, 420px);
+      margin: calc(2 * var(--mx-gap));
+      background: var(--mx-glass);
+      box-shadow: var(--mx-shadow), var(--mx-glass-edge);
+      display: flex;
+      flex-direction: column;
+    }
+    .studio-tray > .studio-note {
+      padding: 6px 8px;
+      background: var(--mx-title);
+      color: var(--mx-text-strong);
+      position: relative;
+      z-index: 1;
+      box-shadow: var(--mx-raise);
+    }
     /* Breathing room under the last settings when scrolled to the bottom. */
     .studio-list::after, .studio-settings::after { content: ""; flex: 0 0 48px; }
     /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
     #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
     body.studio-open #sidebar { z-index: 6; }
-    body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
+
+    /* Narrow (an iPad held upright): three columns leave the pad a sliver,
+       so the lists and the editor share the top and the pad takes the
+       bottom third, full width, with the side bar's sliders pinned beside
+       it. The tray of the tip's brushes there is one scrolling column down
+       the pad's left. (Phones will want a layout of their own.) */
+    @media (max-width: 960px) {
+      .studio {
+        grid-template-columns: minmax(180px, 240px) 1fr;
+        grid-template-rows: 2fr 1fr;
+      }
+      /* The side bar can't float over the pad here (it would cover the
+         "clear" button in the pad's title), so the pad stops short of the
+         right edge and the side bar is pinned in that space, beside it and
+         as tall as it (brush-studio.ts measures the pad's column into
+         --studio-pad-top and --studio-pad-height; the bar is fixed-position
+         and outside the studio, so it can't take part in the grid). */
+      .studio-pad-column { grid-column: 1 / -1; margin-right: var(--mx-tap); }
+      body.studio-open #sidebar {
+        top: var(--studio-pad-top, auto);
+        bottom: auto;
+        height: var(--studio-pad-height, auto);
+        right: calc(2 * var(--mx-gap) + env(safe-area-inset-right));
+        transform: none;
+        justify-content: space-around;
+      }
+      /* The tip preview keeps its usual 6px from the pinned bar. */
+      body.studio-open #tip-preview {
+        right: calc(2 * var(--mx-gap) + env(safe-area-inset-right) + var(--mx-tap) + 6px);
+      }
+      /* The tray: one scrolling column of samples down the pad's left. */
+      .studio-tray:not(.empty) {
+        flex: 1 1 0;
+        min-height: 0;
+        width: 220px;
+      }
+      #studio-pad-brushes {
+        --mx-tile-columns: 1;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+      }
+    }
+    body.studio-open #hotbar, body.studio-open #undo-redo,
+    body.studio-open .bar, body.studio-open #status { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
     body.studio-open #tip-outline { z-index: 6; }
     .studio-preview {
       position: sticky;
       top: 0;
-      z-index: 1;
+      z-index: 2; /* over the raised headers scrolling under it */
       padding: 4px 6px;
       background: var(--mx-paper);
-      border-bottom: 1px solid var(--mx-line);
+      box-shadow: var(--mx-raise);
     }
     .studio-preview img { display: block; width: 100%; image-rendering: pixelated; }
     #studio-pad {
@@ -278,7 +370,7 @@
     #library .title {
       display: flex;
       align-items: center;
-      gap: 1px;
+      gap: var(--mx-gap);
       background: var(--mx-title);
       margin-bottom: 6px;
     }
@@ -307,7 +399,7 @@
     .card .name { color: var(--mx-text-strong); padding: 4px 6px 0; overflow-wrap: anywhere; }
     .card .detail { font-family: var(--mx-font-small); font-weight: 500; font-size: 11px; padding: 0 6px 4px; }
     .card .detail.problem { color: #b3261e; }
-    .card .row { display: flex; flex-wrap: wrap; gap: 1px; background: var(--mx-line); margin-top: auto; }
+    .card .row { display: flex; flex-wrap: wrap; gap: var(--mx-gap); padding: var(--mx-gap); margin-top: auto; }
     .card .row button {
       flex: 1;
       font: inherit;
@@ -336,7 +428,7 @@
   </div>
 
   <!-- Top right: what you draw with. -->
-  <div class="bar right glass">
+  <div class="bar right">
     <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
     <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
     <button id="current-color" title="palette"></button>
@@ -442,32 +534,40 @@
           <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
           <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
           <h3>texture</h3>
-          <p class="studio-note">solid (textures come later)</p>
+          <div class="studio-group">
+            <p class="studio-note">solid (textures come later)</p>
+          </div>
 
           <h3>shape</h3>
-          <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
-          <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
-          <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+          <div class="studio-group">
+            <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+            <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+            <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+          </div>
 
           <h3>stroke</h3>
-          <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
-          <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
-          <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+          <div class="studio-group">
+            <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+            <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
+            <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+          </div>
 
           <h3>pressure</h3>
-          <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
-          <div id="studio-psize-body">
-            <mx-curve id="studio-psize-curve"></mx-curve>
-            <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-            <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-            <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
-          </div>
-          <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
-          <div id="studio-pdensity-body">
-            <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
-            <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-            <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-            <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          <div class="studio-group">
+            <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+            <div id="studio-psize-body">
+              <mx-curve id="studio-psize-curve"></mx-curve>
+              <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+              <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+              <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+            </div>
+            <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+            <div id="studio-pdensity-body">
+              <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+              <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+              <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+              <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+            </div>
           </div>
         </div>
 
@@ -485,7 +585,7 @@
           <span class="studio-buttons"><button id="studio-clear">clear</button></span>
         </div>
         <!-- In the tips tab: the brushes using the tip, one to try it with. -->
-        <div data-pane="tips">
+        <div data-pane="tips" class="studio-tray">
           <p id="studio-pad-note" class="studio-note"></p>
           <mx-tiles id="studio-pad-brushes" columns="2" class="samples"></mx-tiles>
         </div>

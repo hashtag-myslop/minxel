@@ -110,6 +110,45 @@ Second round (2026-12-26):
   One consistent pattern across the app.
 - **Borders, in general:** avoid them. Separation comes from shadows,
   translucency and spacing; the one candidate is the canvas's 1 px outline.
+- **Visual pass 1 (owner, 2026-12-26):**
+  - **Space, not lines, between items.** Rows, tiles, menu entries and
+    buttons in a panel stand apart by a small space (`--mx-gap`, 4 px)
+    showing the panel's glass, with the panel's edge a gap away too. Items
+    are opaque (paper white) so the glass between them reads; empty spots
+    in a grid (a last row not full) show the glass as well.
+  - **Title bars are raised, not underlined:** a short drop shadow
+    (`--mx-raise`) under panel title bars, questions in their place, the
+    studio's section headers, list toolbars and the sticky brush preview.
+  - **Glass gets the canvas's hairline edge:** 0.5 px of `--mx-edge`
+    (#fcfcfc, the canvas edge's color) around every translucent surface,
+    drawn as an inset shadow so it paints _under_ what's on the glass:
+    title bars, buttons and other opaque things cover it and sit above
+    the glass, not inside a frame.
+  - **No glass where nothing shows through:** the top-right bar is all
+    buttons, so it's not glass; its buttons stand apart, each on its own
+    shadow.
+  - **The studio** is three glass columns, spaced apart, with the workspace
+    peeking through (owner); the app's top bars and status line hide
+    while it's open. Settings sections are opaque (their text and sliders
+    carry information): each rolls out from under its header, the glass
+    showing at its sides and below. Narrow screens (an upright iPad, under
+    960 px) get two columns on top and the pad full width in the bottom
+    third. There the side bar's sliders don't float over the pad (they
+    covered its "clear" button): the pad stops short of the right edge and
+    the side bar is pinned beside it, as tall as it (owner, pass 5).
+  - **Sheets** (pass 4): an opaque section on glass sits `--mx-sheet-side`
+    (12 px) in from the glass's sides: the studio's settings, the tip
+    editor, and the palette's color sliders. Slider tracks run to the
+    sheet's edges, like the color bars (handles travel inside them).
+  - **The try-it tray** (the tip's brushes, tips tab) is its own small
+    glass panel floating on the pad, with a raised title: a short grid in
+    landscape; a single scrolling column down the pad's left when narrow.
+  - **Layer thumbnails** carry the transparency checker behind the
+    thumbnail only: one is often a little smaller than its box (whole-step
+    shrinking keeps pixel art sharp), and a checker in that margin read as
+    empty paint.
+  - The palette keeps its swatches butted together (a palette reads as one
+    strip of color).
 
 **Planned (owner):**
 
@@ -283,8 +322,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     size and rotation. It fills the column to the window's edge, under the
     side bar's size and rotation sliders (as the canvas is), and under the
     column's title and the tips tab's list; its size doesn't depend on
-    them, so switching tabs or tips doesn't clear it. In the tips tab it
-    lists the "brushes that use this tip" (scrolling past three rows),
+    them, so switching tabs or tips doesn't clear it. (This is the wide
+    layout; see the visual pass notes above for the tray and the narrow
+    layout.) In the tips tab it lists the "brushes that use this tip",
     their samples changing live as the tip is edited (owner: see how an
     edit affects that group). Picking one makes it the pen's brush, as in
     the brushes tab, so the side bar's sliders act on what the pad draws

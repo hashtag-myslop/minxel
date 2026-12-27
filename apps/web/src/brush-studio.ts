@@ -2,7 +2,8 @@
  * The brush studio: a full-screen editor for the brush library
  * (owner, 2026-12-26: "this is going to end up being pretty in-depth").
  *
- * Three columns (markup in index.html, `#studio`):
+ * Three columns (markup in index.html, `#studio`; on narrow screens the
+ * first two share the top and the pad takes the bottom third):
  * - **libraries**, as tabs: brushes, tips, textures (textures come later).
  * - **the editor** for what's selected in the open tab. Brushes and tips
  *   are edited separately (owner: keep the concerns apart; it matters more
@@ -19,7 +20,8 @@
  *
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
- *   where they always are). With the tips tab open it also lists the
+ *   where they always are; narrow, they're pinned beside it, which
+ *   `measurePadColumn` makes possible). With the tips tab open it also lists the
  *   brushes using the tip, their samples changing as the tip is edited
  *   (owner: see how a tip edit affects that group). Picking one there makes
  *   it the pen's brush, the same as picking it in the brushes tab, so the
@@ -411,8 +413,24 @@ export function createStudio(host: StudioHost): Studio {
   pad.addEventListener("pointercancel", endPad);
   el("studio-clear").onclick = resetPad;
   new ResizeObserver(() => {
-    if (panel.open) resetPad();
+    if (panel.open) {
+      resetPad();
+      measurePadColumn();
+    }
   }).observe(pad);
+
+  /**
+   * Tell the page's CSS where the pad's column is: on narrow screens the
+   * app's side bar (fixed-position, outside the studio) is pinned beside it
+   * at the same height (index.html). Wide layouts ignore these.
+   */
+  function measurePadColumn() {
+    const column = pad.parentElement;
+    if (!column) return;
+    const box = column.getBoundingClientRect();
+    document.body.style.setProperty("--studio-pad-top", `${box.top}px`);
+    document.body.style.setProperty("--studio-pad-height", `${box.height}px`);
+  }
 
   // ----- open, close, render --------------------------------------------------------------
 
@@ -500,6 +518,7 @@ export function createStudio(host: StudioHost): Studio {
           return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
         });
         padList.active = brushId;
+        padList.parentElement?.classList.toggle("empty", users.length === 0);
         el("studio-pad-note").textContent =
           users.length === 0
             ? "no brush uses this tip yet: trying it on its own, at the pen's size."
@@ -516,7 +535,10 @@ export function createStudio(host: StudioHost): Studio {
       tipEditor.resetHistory();
       showTab("brushes");
       // The pad's box only has a size once the studio shows.
-      requestAnimationFrame(resetPad);
+      requestAnimationFrame(() => {
+        resetPad();
+        measurePadColumn();
+      });
     },
     get isOpen() {
       return panel.open;

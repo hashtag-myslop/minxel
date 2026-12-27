@@ -8,7 +8,8 @@
  *
  * Properties: `tiles` (`{ id, label, image }`), `active` (the selected id),
  * `columns` (default 3). Style: `--mx-tile-image` sets the pictures'
- * height (default 30px; wide pictures want one column and more height).
+ * height (default 30px; wide pictures want one column and more height);
+ * `--mx-tile-columns` overrides `columns` (so a layout can change it).
  *
  * Event: `tile-select` `{ id }`.
  */
@@ -46,11 +47,12 @@ export class Tiles extends LitElement {
       :host {
         display: block;
       }
+      /* Tiles stand apart by a space showing the glass behind (also where
+         a last row isn't full). */
       .tiles {
         display: grid;
-        gap: 1px;
-        background: var(--mx-line);
-        border-bottom: 1px solid var(--mx-line);
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .tile {
         display: flex;
@@ -59,7 +61,7 @@ export class Tiles extends LitElement {
         gap: 2px;
         min-width: 0;
         padding: 4px 2px 3px;
-        background: var(--mx-alt);
+        background: var(--mx-paper);
         font-size: 12px;
         color: var(--mx-text);
       }
@@ -88,7 +90,7 @@ export class Tiles extends LitElement {
 
   override render() {
     return html`
-      <div class="tiles" style="grid-template-columns: repeat(${this.columns}, 1fr)">
+      <div class="tiles" style="grid-template-columns: repeat(var(--mx-tile-columns, ${this.columns}), 1fr)">
         ${this.tiles.map(
           (t) => html`<button
             class="tile ${t.id === this.active ? "active" : ""}"

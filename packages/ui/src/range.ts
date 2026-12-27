@@ -62,7 +62,7 @@ export class Range extends LitElement {
     css`
       :host {
         display: block;
-        padding: 3px 6px 0;
+        padding-top: 3px;
       }
       :host([disabled]) {
         opacity: 0.4;
@@ -72,6 +72,7 @@ export class Range extends LitElement {
         display: flex;
         align-items: baseline;
         justify-content: space-between;
+        padding: 0 6px;
         font-size: 12px;
       }
       input {
@@ -95,10 +96,12 @@ export class Range extends LitElement {
         touch-action: none;
         cursor: pointer;
       }
+      /* The track runs edge to edge (as the color editor's bars do); the
+         handle travels 11px in from each end, so it never overhangs. */
       .track {
         position: absolute;
-        left: 11px;
-        right: 11px;
+        left: 0;
+        right: 0;
         top: 50%;
         height: 4px;
         transform: translateY(-50%);

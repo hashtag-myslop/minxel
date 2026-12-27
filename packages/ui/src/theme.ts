@@ -28,6 +28,22 @@ export const LIGHT_THEME: Readonly<Record<string, string>> = {
   "--mx-title": "#e6e6e8",
   "--mx-glass": "rgba(245, 245, 245, 0.82)",
   "--mx-shadow": "0 0 1.4mm rgba(0, 0, 0, 0.3)",
+  // Glass gets a hairline edge, the color of the canvas's (render's
+  // LIGHT_CANVAS edge), sharp against the shadow. Drawn as an inset shadow
+  // (`--mx-glass-edge`), which paints under the glass's contents: opaque
+  // things on the glass (title bars, buttons) cover it and sit above it.
+  "--mx-edge": "#fcfcfc",
+  "--mx-glass-edge": "inset 0 0 0 0.5px var(--mx-edge)",
+  // Title bars sit forward of what's under them: a short drop shadow, not
+  // a dividing line.
+  "--mx-raise": "0 1px 3px rgba(0, 0, 0, 0.25)",
+  // Items in a panel (rows, tiles, menu entries) stand apart by a small
+  // space that shows the panel's glass, not by lines (owner, 2026-12-26).
+  "--mx-gap": "4px",
+  // Opaque sheets on glass (a section of sliders, which carry information)
+  // sit this far in from the glass's sides; their slider bars run to the
+  // sheet's edges.
+  "--mx-sheet-side": "12px",
   "--mx-handle-shadow": "0 1px 1.4mm rgba(0, 0, 0, 0.5)",
   // Thin: everything a touch target needs and no more.
   "--mx-tap": "34px",

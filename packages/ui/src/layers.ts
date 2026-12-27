@@ -77,8 +77,15 @@ export class Layers extends LitElement {
         gap: 6px;
         min-height: 45px;
         padding-left: 4px;
-        border-bottom: 1px solid var(--mx-line);
+        background: var(--mx-paper);
         cursor: pointer;
+      }
+      /* Rows stand apart by a space showing the panel's glass. */
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .row.active {
         background: var(--mx-sky);
@@ -92,22 +99,24 @@ export class Layers extends LitElement {
       .row.active.dragging {
         background: var(--mx-sky);
       }
-      /* The thumbnail: the layer on the transparency checker, whole and
-         unblurred, in a fixed box whatever the canvas's shape. */
+      /* The thumbnail: the layer, whole and unblurred, centred in a fixed
+         box whatever the canvas's shape. Thumbnails shrink by whole steps
+         (thumbnail-fit.ts in the app), so one is often a little smaller
+         than the box: the transparency checker goes behind the thumbnail
+         only, not the box, or that leftover margin would look like empty
+         paint (owner: a solid layer must look solid to its edges). */
       .thumb {
         flex: none;
         width: 60px;
         height: 45px;
         display: grid;
         place-items: center;
-        background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 8px 8px;
-      }
-      .thumb {
         overflow: hidden; /* the host sizes thumbnails to fit; never scaled here */
       }
       .thumb canvas {
         display: block;
         image-rendering: pixelated;
+        background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 8px 8px;
       }
       /* The name is always a text field, but only the selected layer's
          takes taps; elsewhere the tap falls through to the row (select). */
