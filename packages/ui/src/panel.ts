@@ -63,8 +63,7 @@ export class Panel extends LitElement {
         display: none;
         flex-direction: column;
         background: var(--mx-glass);
-        box-shadow: var(--mx-shadow);
-        outline: 0.5px solid var(--mx-edge);
+        box-shadow: var(--mx-shadow), var(--mx-glass-edge);
         overflow: auto; /* the host sets max-height: it knows its own layout */
       }
       :host([open]) {

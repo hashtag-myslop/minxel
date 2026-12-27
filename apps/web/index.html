@@ -40,11 +40,11 @@
     }
     #canvas.panning { cursor: grab; }
 
-    /* Translucent surfaces: shadow, and a hairline edge like the canvas's. */
+    /* Translucent surfaces: shadow, and a hairline edge like the canvas's
+       (under their contents: what's opaque on them covers it). */
     .glass {
       background: var(--mx-glass);
-      box-shadow: var(--mx-shadow);
-      outline: 0.5px solid var(--mx-edge);
+      box-shadow: var(--mx-shadow), var(--mx-glass-edge);
     }
 
     /* ----- top bars ----- */
@@ -56,7 +56,9 @@
     }
     .bar.left { left: max(6px, env(safe-area-inset-left)); }
     .bar.right { right: max(6px, env(safe-area-inset-right)); }
-    .bar mx-icon-button + mx-icon-button, .bar mx-icon-button + button { margin-left: 1px; }
+    .bar { gap: var(--mx-gap); }
+    /* Top right is all buttons, no glass: each stands on its own shadow. */
+    .bar.right > * { box-shadow: var(--mx-shadow); }
     .wordmark {
       font-weight: 800;
       font-size: 21px;
@@ -153,12 +155,11 @@
       max-height: none;
       z-index: 5;
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-      /* Not a glass panel itself: its columns are, side by side, on a plain
-         backdrop (full-screen, the drawing and the app's bars behind would
-         only be noise), which shows between them. */
-      background: var(--mx-base);
+      /* Not a glass panel itself: its columns are, side by side, with the
+         workspace peeking through them and between them. (The app's bars
+         and status line hide while it's open: body.studio-open below.) */
+      background: none;
       box-shadow: none;
-      outline: none;
     }
     .studio {
       flex: 1;
@@ -172,8 +173,7 @@
       min-height: 0;
       overflow-y: auto;
       background: var(--mx-glass);
-      box-shadow: var(--mx-shadow);
-      outline: 0.5px solid var(--mx-edge);
+      box-shadow: var(--mx-shadow), var(--mx-glass-edge);
       display: flex;
       flex-direction: column;
     }
@@ -260,7 +260,8 @@
     /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
     #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
     body.studio-open #sidebar { z-index: 6; }
-    body.studio-open #hotbar, body.studio-open #undo-redo { display: none; }
+    body.studio-open #hotbar, body.studio-open #undo-redo,
+    body.studio-open .bar, body.studio-open #status { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
     body.studio-open #tip-outline { z-index: 6; }
     .studio-preview {
@@ -355,7 +356,7 @@
   </div>
 
   <!-- Top right: what you draw with. -->
-  <div class="bar right glass">
+  <div class="bar right">
     <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
     <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
     <button id="current-color" title="palette"></button>

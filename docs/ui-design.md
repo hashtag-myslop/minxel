@@ -112,7 +112,7 @@ Second round (2026-12-26):
   translucency and spacing; the one candidate is the canvas's 1 px outline.
 - **Visual pass 1 (owner, 2026-12-26):**
   - **Space, not lines, between items.** Rows, tiles, menu entries and
-    buttons in a panel stand apart by a small space (`--mx-gap`, 3 px)
+    buttons in a panel stand apart by a small space (`--mx-gap`, 4 px)
     showing the panel's glass, with the panel's edge a gap away too. Items
     are opaque (paper white) so the glass between them reads; empty spots
     in a grid (a last row not full) show the glass as well.
@@ -120,10 +120,16 @@ Second round (2026-12-26):
     (`--mx-raise`) under panel title bars, questions in their place, the
     studio's section headers, list toolbars and the sticky brush preview.
   - **Glass gets the canvas's hairline edge:** 0.5 px of `--mx-edge`
-    (#fcfcfc, the canvas edge's color) around every translucent surface.
-  - **The studio** is three glass columns on a plain backdrop
-    (`--mx-base`), spaced apart; full-screen, the drawing behind would only
-    be noise.
+    (#fcfcfc, the canvas edge's color) around every translucent surface,
+    drawn as an inset shadow so it paints _under_ what's on the glass:
+    title bars, buttons and other opaque things cover it and sit above
+    the glass, not inside a frame.
+  - **No glass where nothing shows through:** the top-right bar is all
+    buttons, so it's not glass; its buttons stand apart, each on its own
+    shadow.
+  - **The studio** is three glass columns, spaced apart, with the workspace
+    peeking through (owner); the app's top bars and status line hide
+    while it's open.
   - The palette keeps its swatches butted together (a palette reads as one
     strip of color).
 
