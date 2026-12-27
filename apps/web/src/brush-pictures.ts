@@ -1,0 +1,159 @@
+/**
+ * Pictures of brushes and tips, drawn by the real engine, as image URLs:
+ * - `sample`: one stamp of a brush, then a stroke with it: the brush
+ *   lists (studio, brushes panel);
+ * - `stroke`: a short stroke alone, for hotbar shortcuts (a small square);
+ * - `preview`: a big stamp and stroke, for the brush editor, where cage
+ *   edits (squash, tip rotation) need to show;
+ * - `tip`: a tip's shape alone (one dab), for tip tiles and behind the tip
+ *   editor.
+ *
+ * Each picture is remembered by what it shows (the brush or tip's exact
+ * description), so asking again is free until something changes; editing
+ * a brush or tip makes new pictures for it and nothing else. Image URLs
+ * rather than canvases, so one picture can show in several places.
+ */
+import type { Brush, MinxelCore, MinxelDocument, StrokeSample, TipPoint } from "@minxel/core";
+
+/**
+ * Pen samples along a wave from (`x`, `y`), `length` px long, in `count`
+ * samples, pressure swelling to full in the middle and fading again.
+ */
+function wave(x: number, y: number, length: number, count: number): StrokeSample[] {
+  return Array.from({ length: count }, (_, i) => {
+    const t = i / (count - 1);
+    return {
+      x: x + t * length,
+      y: y + Math.sin(t * Math.PI * 2.4) * 4,
+      pressure: 0.4 + 0.6 * Math.sin(t * Math.PI),
+      rotation: 30,
+      time: i * 16,
+    };
+  });
+}
+
+/** The ink pictures are drawn in. */
+const INK = 0x3c2837;
+/**
+ * At most this many pictures are remembered; past it the longest unused go
+ * first (a slider drag leaves a trail of pictures nobody will ask for again,
+ * while the ones on screen keep being asked for).
+ */
+const MAX_REMEMBERED = 300;
+
+export class BrushPictures {
+  readonly #core: MinxelCore;
+  readonly #remembered = new Map<string, string>();
+
+  constructor(core: MinxelCore) {
+    this.#core = core;
+  }
+
+  /**
+   * A 36×15 picture of a short wave stroked with `brush`, pressure swelling
+   * and fading along it, at a size that fits (at most 5 px).
+   */
+  stroke(brush: Brush): string {
+    return this.#remember(`stroke:${JSON.stringify(brush)}`, () =>
+      this.#paint(36, 15, (doc) => {
+        doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
+        doc.addSamples(wave(3, 7.5, 30, 13));
+        doc.endStroke();
+      }),
+    );
+  }
+
+  /**
+   * A 96×17 picture: one stamp of `brush` (at full pressure, up to 13 px,
+   * so its shape shows), then a wave stroked with it, twice the hotbar
+   * stroke's length (owner, 2026-12-26).
+   */
+  sample(brush: Brush): string {
+    return this.#remember(`sample:${JSON.stringify(brush)}`, () =>
+      this.#paint(96, 17, (doc) => {
+        doc.beginStroke({ ...brush, size: Math.min(brush.size, 13) }, 1);
+        doc.addSamples([{ x: 8.5, y: 8.5, pressure: 1, rotation: 30, time: 0 }]);
+        doc.endStroke();
+        doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
+        doc.addSamples(wave(22, 8.5, 70, 25));
+        doc.endStroke();
+      }),
+    );
+  }
+
+  /**
+   * A 256×64 picture for the brush editor: one stamp of `brush` at 48 px,
+   * whatever its size (so its shape and cage are plain to see), then a
+   * wave stroked with it at its size up to 20 px (unturned: the cage's own
+   * tip rotation shows).
+   */
+  preview(brush: Brush): string {
+    const rotation = 0;
+    return this.#remember(`preview:${JSON.stringify(brush)}`, () =>
+      this.#paint(256, 64, (doc) => {
+        doc.beginStroke({ ...brush, size: 48 }, 1);
+        doc.addSamples([{ x: 32, y: 32, pressure: 1, rotation, time: 0 }]);
+        doc.endStroke();
+        doc.beginStroke({ ...brush, size: Math.min(brush.size, 20) }, 1);
+        doc.addSamples(
+          wave(80, 32, 160, 41).map((sample) => ({
+            ...sample,
+            y: 32 + (sample.y - 32) * 3,
+            rotation,
+          })),
+        );
+        doc.endStroke();
+      }),
+    );
+  }
+
+  /**
+   * A `side`×`side` picture of the tip `points` alone (one dab, no cage),
+   * the picture spanning `span` tip units (2: −1 to 1, the whole area a tip
+   * may use; less zooms in on the tip box).
+   */
+  tip(points: readonly TipPoint[], side = 128, span = 2): string {
+    return this.#remember(`tip:${side}:${span}:${JSON.stringify(points)}`, () =>
+      this.#paint(side, side, (doc) => {
+        doc.beginStroke({ tip: points, size: side / span, pixelPerfect: false }, 1);
+        doc.addSamples([{ x: side / 2, y: side / 2, pressure: 1, rotation: 0, time: 0 }]);
+        doc.endStroke();
+      }),
+    );
+  }
+
+  #remember(key: string, make: () => string): string {
+    // A Map keeps insertion order: deleting and re-adding on each use keeps
+    // the most recently used last, so the first key is the longest unused.
+    let url = this.#remembered.get(key);
+    if (url === undefined) {
+      url = make();
+      if (this.#remembered.size >= MAX_REMEMBERED) {
+        const oldest = this.#remembered.keys().next().value;
+        if (oldest !== undefined) this.#remembered.delete(oldest);
+      }
+    } else {
+      this.#remembered.delete(key);
+    }
+    this.#remembered.set(key, url);
+    return url;
+  }
+
+  /** Paint on a scratch `w`×`h` document with `draw`; its picture as a URL. */
+  #paint(w: number, h: number, draw: (doc: MinxelDocument) => void): string {
+    const doc = this.#core.createDocument({ width: w, height: h, colors: [INK] });
+    try {
+      draw(doc);
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const pixels = new Uint8ClampedArray(doc.compositeRgba());
+      canvas.getContext("2d")?.putImageData(new ImageData(pixels, w), 0, 0);
+      return canvas.toDataURL();
+    } catch {
+      return ""; // a brush the engine refuses has no picture
+    } finally {
+      doc.dispose();
+    }
+  }
+}

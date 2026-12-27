@@ -44,6 +44,14 @@ pub fn tile_size() -> u32 {
     minxel_core::raster::TILE_SIZE
 }
 
+/// Why `brush_json` isn't a brush the engine would accept, or `undefined`
+/// if it is. The same checks `beginStroke` makes, without a document: for
+/// editors and libraries to check brushes as they're made or loaded.
+#[wasm_bindgen(js_name = brushProblem)]
+pub fn brush_problem(brush_json: &str) -> Option<String> {
+    Brush::from_json(brush_json).err().map(|e| e.to_string())
+}
+
 /// The largest brush `size` the engine accepts, in document pixels (1024).
 #[wasm_bindgen(js_name = maxBrushSize)]
 pub fn max_brush_size() -> f64 {

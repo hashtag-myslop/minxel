@@ -13,7 +13,8 @@
 
 // `init` is the generated loader. The named imports are the items marked
 // `#[wasm_bindgen]` in crates/minxel-wasm/src/lib.rs.
-import init, { coreVersion, WasmDocument } from "../wasm/minxel_wasm.js";
+import init, { brushProblem, coreVersion, WasmDocument } from "../wasm/minxel_wasm.js";
+import type { Brush } from "./brush";
 import { MinxelDocument } from "./document";
 
 export type { Brush, PressureCurve, StrokeSample, TipPoint } from "./brush";
@@ -41,6 +42,12 @@ export interface MinxelCore {
    * crashing).
    */
   openDocument(bytes: Uint8Array, options?: { maxMemory?: number }): MinxelDocument;
+  /**
+   * Why the engine would refuse `brush` (a readable message), or null if
+   * it's fine: the same checks a stroke makes. For brush editors and for
+   * brushes loaded from storage or other people.
+   */
+  brushProblem(brush: Brush): string | null;
 }
 
 /**
@@ -65,6 +72,7 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
         new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors)), memory),
       openDocument: (bytes, options) =>
         new MinxelDocument(WasmDocument.fromBytes(bytes, options?.maxMemory), memory),
+      brushProblem: (brush) => brushProblem(JSON.stringify(brush)) ?? null,
     }),
   );
   return loading;

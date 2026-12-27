@@ -209,8 +209,8 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
 **Hotbar editing (2026-12-26):** the hotbar is `<mx-hotbar>`; its contents
 are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 
-- **Shortcuts:** the eyedropper, the eraser, and any brush preset (shown by
-  its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
+- **Shortcuts:** the eyedropper, the eraser, and any brush in the library
+  (shown by its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
   Tapping a brush shortcut also leaves the eraser.
 - **Arranging:** long-press a shortcut (or right-click, or settings → "edit
   hotbar", which works even when the bar is empty). Each shortcut gets a ×;
@@ -247,10 +247,75 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   of each row stays a target for selecting.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
-  the glass, then cancel / delete on their own row (`Panel.ask`). Deleting can also be undone.
+  the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.
+
+**Brush studio (2026-12-26, owner):** a full-screen editor (it will grow
+in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts`.
+
+- **Libraries:** a complete brush is a **tip** + a **texture** (none yet:
+  "solid") + its **settings**. Tips (and later textures) are libraries of
+  their own, shared by brushes and reusable: editing a tip changes every
+  brush using it, and the studio says which; "copy" gives a brush its own.
+  Kept in this browser (`brush-library.ts`); the starting set is the old
+  presets, keeping their ids so hotbar shortcuts carry over.
+- **Layout (revised after the first iPad test):** the left pane holds the
+  libraries as **tabs**: brushes, tips, textures (later). The open tab's
+  selection gets its editor in the middle, keeping brush and tip concerns
+  apart (it matters more on phones):
+  - a **brush**: name; which tip (tiles; "edit this tip" opens it in the
+    tips tab); texture (solid for now); shape (tip rotation, width,
+    height); stroke (size, spacing from 0.01, pixel perfect); pressure →
+    size and → density, each switchable: off ignores the curve but keeps
+    it (owner: a future shortcut), and folds its controls away.
+  - a **tip**: name and the tip editor (the pad lists the brushes using
+    it, so no "used by" line). Several shapes or single-pixel polylines per
+    tip (a 1 px cross or V, like the two-point line) were considered and
+    pocketed (owner): textures come first.
+  - each list has a **+** (a copy of the selection) and a **trash can** on
+    a slim bar at its top; a delete asks on that bar, as a layer delete
+    asks on the layers panel's title bar (`<mx-ask>`, which both use). A
+    tip in use can't be deleted: its trash can is off and a note says
+    "tips currently used by brushes cannot be deleted".
+  - the right column is a **scratch pad**, drawing with the pen's brush,
+    size and rotation. It fills the column to the window's edge, under the
+    side bar's size and rotation sliders (as the canvas is), and under the
+    column's title and the tips tab's list; its size doesn't depend on
+    them, so switching tabs or tips doesn't clear it. In the tips tab it
+    lists the "brushes that use this tip" (scrolling past three rows),
+    their samples changing live as the tip is edited (owner: see how an
+    edit affects that group). Picking one makes it the pen's brush, as in
+    the brushes tab, so the side bar's sliders act on what the pad draws
+    with (owner); opening a tip picks one of its brushes if the selected
+    one doesn't use it. A tip nobody uses is tried on its own at the size
+    slider's size.
+- **Brush preview:** a big stamp (always 48 px, so cage edits show) and a
+  stroke at the top of the brush editor, kept in view while scrolling.
+- **Brush samples** (studio and brushes panel): one stamp, then a stroke
+  twice as long as before, so brushes list one per row. Hotbar shortcuts
+  keep the short stroke.
+- **Live:** every change goes straight into the library, checked by the
+  engine first (`core.brushProblem`); a refused change shows the engine's
+  reason and the controls snap back. The brushes panel, hotbar shortcuts
+  (owner: they update with the brush) and the pen follow along. Choosing a
+  brush in the studio makes it the pen's brush; its size sets the pen's.
+- **Pixel perfect** moved from a global switch into each brush.
+- **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
+  add one, select a point for its corner radius, or its × (or the "delete
+  point" button) to delete it; the engine's own rendering shows behind the
+  outline, pixel-sharp. **Snap to
+  grid** puts dragged points on a grid, its density adjustable while snap is
+  on (2 to 64 divisions across the tip, 16 to start; anchored at the tip
+  box's edges, so thirds work too). **Undo / redo** (buttons, or
+  ⌘Z / ⇧⌘Z in the tips tab) for as long as that tip is open: picking
+  another tip or tab, or closing the studio, forgets it (owner).
+- **No page zoom:** double-tap and pinch zoom of the page are off (quick
+  Pencil taps zoomed in and it was hard to get out), and leaving a text
+  field snaps the page back if iPad zoomed in on it.
+- **Later:** textures (their own library), favorites, undo inside the
+  studio, sharing brushes.
 
 - **Not yet:** the customization screen and profiles, themes beyond light,
   a phone layout, hotkeys beyond undo.

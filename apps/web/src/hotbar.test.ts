@@ -2,12 +2,12 @@
 // back, and moving shortcuts.
 import { describe, expect, it } from "vitest";
 import {
-  brushId,
-  brushName,
+  brushShortcut,
   cleanHotbar,
   DEFAULT_HOTBAR,
   HOTBAR_MAX,
   moveShortcut,
+  shortcutBrush,
 } from "./hotbar";
 
 const known = new Set(["eyedropper", "eraser", "brush:pixel", "brush:round", "brush:star"]);
@@ -53,7 +53,7 @@ describe("moveShortcut", () => {
 
 describe("brush ids", () => {
   it("round-trip", () => {
-    expect(brushName(brushId("soft tri"))).toBe("soft tri");
-    expect(brushName("eraser")).toBeNull();
+    expect(shortcutBrush(brushShortcut("soft tri"))).toBe("soft tri");
+    expect(shortcutBrush("eraser")).toBeNull();
   });
 });

@@ -297,6 +297,12 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("checks brushes without a document", () => {
+    expect(core.brushProblem({ tip: [{ x: 0, y: 0, radius: 0.5 }], size: 10 })).toBeNull();
+    expect(core.brushProblem({ tip: [], size: 10 })).toContain("1 to 256 points");
+    expect(core.brushProblem({ tip: [{ x: 0, y: 0 }], size: 5000 })).toContain("size");
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

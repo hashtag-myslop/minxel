@@ -158,6 +158,11 @@ storing the library is the host's job, per the embedding contract. Stroke
 records snapshot the brush, so history never depends on a brush that was
 later edited or deleted.
 
+**The web app's library (2026-12-26, owner):** a brush is a tip, a texture
+(none yet: solid) and settings, with tips (and later textures) in libraries
+of their own, shared between brushes. The engine checks any brush without a
+document (`brushProblem`), so libraries can refuse what it couldn't paint.
+
 ## 10. File format impact
 
 Stroke records join `history.bin` as an optional part of each layer-chain
@@ -303,7 +308,8 @@ Smaller PRs than the file-format one, each one feature branch:
    engine version stored in history and in the file format (version 2), and
    replay. **Deferred** (owner, 2026-12-25) until minxel is usable for long
    sessions and brush changes settle: see `architecture.md` §6.
-3. **Tip editor** in the debug page.
+3. **Brush studio** (done, `feat/brush-studio`): brush and tip libraries, the
+   tip editor, every setting, a scratch pad (docs/ui-design.md, "Brush studio").
 4. **Stamp textures**, rotation jitter and scatter (with pressure dynamics), a texture editor.
 5. **Tile textures**, square first, then hex and triangle.
 
