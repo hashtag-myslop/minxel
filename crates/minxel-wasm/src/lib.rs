@@ -58,6 +58,18 @@ pub fn max_brush_size() -> f64 {
     minxel_core::brush::MAX_BRUSH_SIZE
 }
 
+/// The widest and tallest a brush texture may be, in texels (512).
+#[wasm_bindgen(js_name = maxTextureSide)]
+pub fn max_texture_side() -> u32 {
+    minxel_core::brush::MAX_TEXTURE_SIDE
+}
+
+/// The most pixels a texel may cover in trim and tile modes (64).
+#[wasm_bindgen(js_name = maxTextureScale)]
+pub fn max_texture_scale() -> u32 {
+    minxel_core::brush::MAX_TEXTURE_SCALE
+}
+
 /// Engine errors become JS `Error` objects carrying the engine's message, so
 /// a failed call throws in JS like any other error.
 fn js(err: Error) -> JsError {

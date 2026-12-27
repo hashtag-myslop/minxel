@@ -17,7 +17,15 @@ import init, { brushProblem, coreVersion, WasmDocument } from "../wasm/minxel_wa
 import type { Brush } from "./brush";
 import { MinxelDocument } from "./document";
 
-export type { Brush, PressureCurve, StrokeSample, TipPoint } from "./brush";
+export type {
+  Brush,
+  BrushTexture,
+  PressureCurve,
+  StrokeSample,
+  TextureMode,
+  TipPoint,
+} from "./brush";
+export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
 export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
 export { MAX_BRUSH_SIZE, MinxelDocument, TILE_SIZE } from "./document";
 

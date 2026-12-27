@@ -4,9 +4,11 @@
 //! the same input always paints the same pixels on every device (replay and
 //! sync depend on it). The design is in docs/brush-engine.md.
 //!
-//! - [`Brush`]: what a brush *is*: tip shape, transform cage, size, spacing
-//!   and pressure dynamics. Plain data, serializable to JSON, owned by the
-//!   host app (brushes are app-level, not part of documents).
+//! - [`Brush`]: what a brush *is*: tip shape, transform cage, size, spacing,
+//!   pressure dynamics and an optional texture. Plain data, serializable to
+//!   JSON, owned by the host app (brushes are app-level, not part of
+//!   documents).
+//! - [`Texture`]: a bitmap mask over the stamps (`texture`).
 //! - [`Sample`]: one pen reading.
 //! - `stroke`: turns a stream of samples into stamps along a smooth path.
 //! - `geometry`: tip outlines → polygons; transforms.
@@ -18,6 +20,9 @@
 mod fill;
 mod geometry;
 pub(crate) mod stroke;
+mod texture;
+
+pub use texture::{MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE, Texture, TextureMode};
 
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +133,10 @@ pub struct Brush {
     /// more pixels are unaffected. See `stroke::PixelPath`.
     #[serde(default = "yes")]
     pub pixel_perfect: bool,
+    /// A texture masking the stamps (`None`, or left out of the JSON:
+    /// solid). See [`Texture`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<Texture>,
 }
 
 fn one() -> f64 {
@@ -325,6 +334,9 @@ impl Brush {
         if self.max_px_per_unit() > MAX_TIP_BOX_PX {
             return bad("too big: size × pressure → size × squash must stay within 2048");
         }
+        if let Some(problem) = self.texture.as_ref().and_then(Texture::problem) {
+            return bad(problem);
+        }
         Ok(())
     }
 }
@@ -349,6 +361,7 @@ mod tests {
             pressure_size: PressureCurve::default(),
             pressure_density: PressureCurve::default(),
             pixel_perfect: true,
+            texture: None,
         }
     }
 
@@ -356,6 +369,19 @@ mod tests {
     fn brushes_round_trip_through_json() {
         let b = round();
         assert_eq!(Brush::from_json(&b.to_json()).unwrap(), b);
+        // With a texture too; without one, the field is left out.
+        assert!(!b.to_json().contains("texture"));
+        let textured = Brush {
+            texture: Some(Texture {
+                width: 2,
+                height: 1,
+                texels: vec![1, 0],
+                mode: TextureMode::Tile,
+                scale: 4,
+            }),
+            ..round()
+        };
+        assert_eq!(Brush::from_json(&textured.to_json()).unwrap(), textured);
     }
 
     #[test]

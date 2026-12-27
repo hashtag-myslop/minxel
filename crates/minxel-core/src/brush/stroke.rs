@@ -27,7 +27,8 @@
 
 use super::fill::{Filler, SpanSink, pixel_line};
 use super::geometry::{Affine, Band, Vec2, flatten, merge_repeats, narrowest_band};
-use super::{Brush, Sample, snap_position};
+use super::texture::StampMask;
+use super::{Brush, Sample, Texture, snap_position};
 use crate::error::Error;
 
 /// Sub-steps along each curve segment are about this long, in pixels. (The
@@ -64,7 +65,11 @@ pub(crate) struct Canvas {
 
 /// A stroke in progress.
 pub(crate) struct Stroke {
+    /// The brush, minus its texture (moved to `texture`).
     brush: Brush,
+    /// The brush's texture, if any. Kept apart from `brush` so a stamp can
+    /// hold it while `draw` borrows the rest of the stroke (see `stamp`).
+    texture: Option<Texture>,
     /// Palette index the stroke paints (set by the document).
     pub color: u8,
     // Everything below about the tip's shape is in tip units, already
@@ -121,7 +126,8 @@ impl std::fmt::Debug for Stroke {
 }
 
 impl Stroke {
-    pub fn new(brush: Brush) -> Self {
+    pub fn new(mut brush: Brush) -> Self {
+        let texture = brush.texture.take();
         // A centered circle (after merging repeated points, as `flatten`
         // does) with even squash: rotation changes nothing (see `turns`).
         let centered_circle =
@@ -147,6 +153,7 @@ impl Stroke {
         let band = narrowest_band(&outline);
         Self {
             brush,
+            texture,
             color: 0,
             outline,
             reach,
@@ -293,10 +300,33 @@ impl Stroke {
     }
 
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
-    /// to the sample's position.
+    /// to the sample's position, masked by the texture if there is one.
     fn stamp(&mut self, at: Sample, canvas: Canvas, target: &mut dyn Target) -> Result<(), Error> {
+        // The texture is lent out for the stamp (`draw` needs `&mut self`
+        // while the mask borrows the texture), then put back.
+        let texture = self.texture.take();
         let size = self.brush.size * self.brush.pressure_size.apply(at.pressure);
         let center = Vec2::new(at.x, at.y);
+        // Placed with the brush rotation even where the tip itself isn't
+        // turned (a round tip): the texture still turns with the brush.
+        let squash = (self.brush.squash_x, self.brush.squash_y);
+        let mask = texture
+            .as_ref()
+            .map(|t| t.for_stamp(center, size, at.rotation, squash));
+        let result = self.stamp_masked(at, size, center, mask.as_ref(), canvas, target);
+        self.texture = texture; // (`mask`, which borrowed it, is unused from here)
+        result
+    }
+
+    fn stamp_masked(
+        &mut self,
+        at: Sample,
+        size: f64,
+        center: Vec2,
+        mask: Option<&StampMask>,
+        canvas: Canvas,
+        target: &mut dyn Target,
+    ) -> Result<(), Error> {
         #[cfg(test)]
         self.stamp_centers.push(center);
 
@@ -335,15 +365,22 @@ impl Stroke {
             });
             let single = single_pixel(&held);
             let painted = result.and_then(|()| match single {
-                Some(pixel) => {
-                    // The path draws it; no thin-stamp strip from a path pixel.
+                // The path draws it; no thin-stamp strip from a path pixel.
+                Some(pixel) if mask.is_none_or(|m| m.paints(pixel.0, pixel.1)) => {
                     self.last_thin = None;
                     self.path.step(pixel, color, target)
+                }
+                // A single pixel the texture doesn't paint: nothing, and a
+                // gap in the path (which never forms an L).
+                Some(_) => {
+                    self.last_thin = None;
+                    self.path = PixelPath::default();
+                    Ok(())
                 }
                 None => {
                     self.path = PixelPath::default();
                     held.iter()
-                        .try_for_each(|&(y, x0, x1)| target.fill_span(y, x0, x1, color))
+                        .try_for_each(|&(y, x0, x1)| put(target, mask, canvas, y, x0, x1, color))
                 }
             });
             self.held = held;
@@ -351,7 +388,7 @@ impl Stroke {
         }
         self.path = PixelPath::default();
         self.draw(transform, size, at.pressure, canvas, &mut |y, x0, x1| {
-            target.fill_span(y, x0, x1, color)
+            put(target, mask, canvas, y, x0, x1, color)
         })
     }
 
@@ -436,6 +473,25 @@ impl Stroke {
         }
         let inset = b.sub(a).scale(0.5 / length);
         (snap(a.add(inset)), snap(b.sub(inset)))
+    }
+}
+
+/// Paint row `y`, columns `x0..x1`, `color`: all of it, or with a texture,
+/// the parts its mask paints.
+fn put(
+    target: &mut dyn Target,
+    mask: Option<&StampMask>,
+    canvas: Canvas,
+    y: i32,
+    x0: i32,
+    x1: i32,
+    color: u8,
+) -> Result<(), Error> {
+    match mask {
+        None => target.fill_span(y, x0, x1, color),
+        Some(mask) => mask.filter(y, x0, x1, canvas.width, |y, a, b| {
+            target.fill_span(y, a, b, color)
+        }),
     }
 }
 
@@ -581,6 +637,7 @@ mod tests {
             pressure_size: PressureCurve::default(),
             pressure_density: PressureCurve::default(),
             pixel_perfect: true,
+            texture: None,
         }
     }
 
@@ -1389,6 +1446,82 @@ mod tests {
                 assert_eq!(count(&grid), 1, "tap at ({x}, {y})");
                 assert!(grid[30 * 64 + 20]);
             }
+        }
+    }
+
+    // ----- textures -----------------------------------------------------------
+
+    /// A 2×2 checker texture in `mode`, `scale` pixels a texel.
+    fn checker(mode: super::super::TextureMode, scale: u32) -> Option<Texture> {
+        Some(Texture {
+            width: 2,
+            height: 2,
+            texels: vec![1, 0, 0, 1],
+            mode,
+            scale,
+        })
+    }
+
+    #[test]
+    fn a_tiled_texture_shows_through_the_stroke() {
+        use super::super::TextureMode::Tile;
+        let solid = paint(round(12.0), &[sample(10.0, 32.0), sample(54.0, 32.0)], 2);
+        let brush = Brush {
+            texture: checker(Tile, 1),
+            ..round(12.0)
+        };
+        let textured = paint(brush, &[sample(10.0, 32.0), sample(54.0, 32.0)], 2);
+        // Exactly the solid stroke's pixels on the canvas's checker.
+        for y in 0..64 {
+            for x in 0..64 {
+                let on_checker = (x + y) % 2 == 0;
+                assert_eq!(textured[y * 64 + x], solid[y * 64 + x] && on_checker);
+            }
+        }
+        assert!(count(&textured) > 100);
+    }
+
+    #[test]
+    fn a_texture_masks_pixel_perfect_paths_too() {
+        use super::super::TextureMode::Tile;
+        // A one-pixel brush across a column-stripe texture: only the
+        // painted columns, and the stroke still never paints elsewhere.
+        let stripes = Texture {
+            width: 2,
+            height: 1,
+            texels: vec![1, 0],
+            mode: Tile,
+            scale: 1,
+        };
+        let brush = Brush {
+            texture: Some(stripes),
+            ..round(1.0)
+        };
+        let grid = paint(brush, &[sample(4.5, 10.5), sample(40.5, 30.5)], 1);
+        assert!(count(&grid) > 5);
+        for (i, &p) in grid.iter().enumerate() {
+            assert!(!p || (i % 64) % 2 == 0, "painted an odd column at {i}");
+        }
+    }
+
+    #[test]
+    fn textured_strokes_ignore_batching() {
+        use super::super::TextureMode::{Distort, Trim};
+        for mode in [Distort, Trim] {
+            let brush = Brush {
+                texture: checker(mode, 2),
+                ..round(9.0)
+            };
+            let curve: Vec<Sample> = (0..20)
+                .map(|i| {
+                    at(
+                        8.0 + i as f64 * 2.3,
+                        30.0 + (i as f64 * 0.7).sin() * 9.0,
+                        i as f64 * 7.0,
+                    )
+                })
+                .collect();
+            assert_eq!(paint(brush.clone(), &curve, 1), paint(brush, &curve, 7));
         }
     }
 }
