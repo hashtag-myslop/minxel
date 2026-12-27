@@ -46,11 +46,12 @@ export class Tiles extends LitElement {
       :host {
         display: block;
       }
+      /* Tiles stand apart by a space showing the glass behind (also where
+         a last row isn't full). */
       .tiles {
         display: grid;
-        gap: 1px;
-        background: var(--mx-line);
-        border-bottom: 1px solid var(--mx-line);
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .tile {
         display: flex;
@@ -59,7 +60,7 @@ export class Tiles extends LitElement {
         gap: 2px;
         min-width: 0;
         padding: 4px 2px 3px;
-        background: var(--mx-alt);
+        background: var(--mx-paper);
         font-size: 12px;
         color: var(--mx-text);
       }

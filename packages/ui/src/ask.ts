@@ -84,9 +84,12 @@ export class Ask extends LitElement {
       :host {
         display: block;
       }
-      /* The question: its text, then the two answers sharing a row. */
+      /* The question: its text, then the two answers sharing a row, the
+         whole standing forward like the title bar it replaces. */
       .ask {
-        border-bottom: 1px solid var(--mx-line);
+        position: relative;
+        z-index: 1;
+        box-shadow: var(--mx-raise);
       }
       .ask p {
         margin: 0;
@@ -98,6 +101,7 @@ export class Ask extends LitElement {
       }
       .answers {
         display: flex;
+        gap: var(--mx-gap);
       }
       .answers button {
         flex: 1;

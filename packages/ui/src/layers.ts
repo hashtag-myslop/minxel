@@ -77,8 +77,15 @@ export class Layers extends LitElement {
         gap: 6px;
         min-height: 45px;
         padding-left: 4px;
-        border-bottom: 1px solid var(--mx-line);
+        background: var(--mx-paper);
         cursor: pointer;
+      }
+      /* Rows stand apart by a space showing the panel's glass. */
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .row.active {
         background: var(--mx-sky);

@@ -107,7 +107,7 @@ export class Palette extends LitElement {
         height: 20px;
       }
       mx-color-editor {
-        border-top: 1px solid var(--mx-line);
+        margin-top: var(--mx-gap);
       }
       .question {
         display: flex;

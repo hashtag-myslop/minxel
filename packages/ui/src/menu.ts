@@ -35,16 +35,22 @@ export class Menu extends LitElement {
   static override styles = [
     base,
     css`
+      /* Entries, and an entry's choices, stand apart by a space showing
+         the panel's glass. */
       :host {
         display: flex;
         flex-direction: column;
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .row {
         display: flex;
         align-items: stretch;
+        gap: var(--mx-gap);
       }
-      .row + .row {
-        border-top: 1px solid var(--mx-line);
+      .main,
+      .choice {
+        background: var(--mx-paper);
       }
       .main {
         flex: 1;
@@ -75,7 +81,6 @@ export class Menu extends LitElement {
         font-family: var(--mx-font-small);
         font-size: 12px;
         color: var(--mx-slate);
-        border-left: 1px solid var(--mx-line);
       }
       button:active {
         background: var(--mx-sky);

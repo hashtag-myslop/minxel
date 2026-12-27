@@ -40,7 +40,12 @@
     }
     #canvas.panning { cursor: grab; }
 
-    .glass { background: var(--mx-glass); box-shadow: var(--mx-shadow); }
+    /* Translucent surfaces: shadow, and a hairline edge like the canvas's. */
+    .glass {
+      background: var(--mx-glass);
+      box-shadow: var(--mx-shadow);
+      outline: 0.5px solid var(--mx-edge);
+    }
 
     /* ----- top bars ----- */
     .bar {
@@ -90,7 +95,7 @@
          side bar (~2 × 46px): it stays clear of the top-right buttons. */
       --mx-hotbar-max-height: max(70px, calc(100dvh - 400px));
     }
-    #undo-redo { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
+    #undo-redo { display: flex; flex-direction: column; gap: var(--mx-gap); padding-top: 4px; }
     #undo-redo[hidden] { display: none; }
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
     [hidden] { display: none !important; }
@@ -148,19 +153,27 @@
       max-height: none;
       z-index: 5;
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      /* Not a glass panel itself: its columns are, side by side, on a plain
+         backdrop (full-screen, the drawing and the app's bars behind would
+         only be noise), which shows between them. */
+      background: var(--mx-base);
+      box-shadow: none;
+      outline: none;
     }
     .studio {
       flex: 1;
       min-height: 0;
       display: grid;
       grid-template-columns: minmax(180px, 240px) minmax(280px, 400px) 1fr;
-      gap: 1px;
-      background: var(--mx-line);
+      gap: calc(2 * var(--mx-gap));
+      padding: calc(2 * var(--mx-gap));
     }
     .studio > section {
       min-height: 0;
       overflow-y: auto;
       background: var(--mx-glass);
+      box-shadow: var(--mx-shadow);
+      outline: 0.5px solid var(--mx-edge);
       display: flex;
       flex-direction: column;
     }
@@ -176,9 +189,13 @@
       font-size: 13px;
       color: var(--mx-text-strong);
       background: var(--mx-title);
+      /* Forward of what's under it, as a panel's title bar is. */
+      position: relative;
+      z-index: 1;
+      box-shadow: var(--mx-raise);
     }
     .studio h3 { margin-top: 8px; }
-    .studio-buttons { display: inline-flex; gap: 1px; flex-wrap: wrap; }
+    .studio-buttons { display: inline-flex; gap: var(--mx-gap); flex-wrap: wrap; }
     .studio-buttons button {
       font: inherit;
       font-size: 12px;
@@ -205,13 +222,15 @@
       display: flex;
       justify-content: flex-end;
       background: var(--mx-title);
-      border-bottom: 1px solid var(--mx-line);
+      position: relative;
+      z-index: 1;
+      box-shadow: var(--mx-raise);
       --mx-tap: 30px;
     }
     .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
     .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
     /* Tabs: the open one joins the pane below it. */
-    .studio-tabs { display: flex; gap: 1px; background: var(--mx-line); }
+    .studio-tabs { display: flex; gap: var(--mx-gap); padding: var(--mx-gap) var(--mx-gap) 0; }
     .studio-tabs button {
       flex: 1;
       font: inherit;
@@ -250,7 +269,7 @@
       z-index: 1;
       padding: 4px 6px;
       background: var(--mx-paper);
-      border-bottom: 1px solid var(--mx-line);
+      box-shadow: var(--mx-raise);
     }
     .studio-preview img { display: block; width: 100%; image-rendering: pixelated; }
     #studio-pad {
@@ -278,7 +297,7 @@
     #library .title {
       display: flex;
       align-items: center;
-      gap: 1px;
+      gap: var(--mx-gap);
       background: var(--mx-title);
       margin-bottom: 6px;
     }
@@ -307,7 +326,7 @@
     .card .name { color: var(--mx-text-strong); padding: 4px 6px 0; overflow-wrap: anywhere; }
     .card .detail { font-family: var(--mx-font-small); font-weight: 500; font-size: 11px; padding: 0 6px 4px; }
     .card .detail.problem { color: #b3261e; }
-    .card .row { display: flex; flex-wrap: wrap; gap: 1px; background: var(--mx-line); margin-top: auto; }
+    .card .row { display: flex; flex-wrap: wrap; gap: var(--mx-gap); padding: var(--mx-gap); margin-top: auto; }
     .card .row button {
       flex: 1;
       font: inherit;

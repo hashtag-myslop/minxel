@@ -110,6 +110,22 @@ Second round (2026-12-26):
   One consistent pattern across the app.
 - **Borders, in general:** avoid them. Separation comes from shadows,
   translucency and spacing; the one candidate is the canvas's 1 px outline.
+- **Visual pass 1 (owner, 2026-12-26):**
+  - **Space, not lines, between items.** Rows, tiles, menu entries and
+    buttons in a panel stand apart by a small space (`--mx-gap`, 3 px)
+    showing the panel's glass, with the panel's edge a gap away too. Items
+    are opaque (paper white) so the glass between them reads; empty spots
+    in a grid (a last row not full) show the glass as well.
+  - **Title bars are raised, not underlined:** a short drop shadow
+    (`--mx-raise`) under panel title bars, questions in their place, the
+    studio's section headers, list toolbars and the sticky brush preview.
+  - **Glass gets the canvas's hairline edge:** 0.5 px of `--mx-edge`
+    (#fcfcfc, the canvas edge's color) around every translucent surface.
+  - **The studio** is three glass columns on a plain backdrop
+    (`--mx-base`), spaced apart; full-screen, the drawing behind would only
+    be noise.
+  - The palette keeps its swatches butted together (a palette reads as one
+    strip of color).
 
 **Planned (owner):**
 

@@ -94,15 +94,14 @@ export class ColorEditor extends LitElement {
       .actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        border-top: 1px solid var(--mx-line);
+        gap: var(--mx-gap);
+        padding: var(--mx-gap);
       }
       .actions button {
         padding: 7px 4px;
+        background: var(--mx-paper);
         font-size: 13px;
         color: var(--mx-text-strong);
-      }
-      .actions button + button {
-        border-left: 1px solid var(--mx-line);
       }
       .actions button:active {
         background: var(--mx-sky);
