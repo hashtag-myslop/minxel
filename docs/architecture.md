@@ -76,9 +76,11 @@ A document has several independent history **chains**:
   selected layer and the selected color.
 - **Hidden layers can't be drawn on (owner, 2026-12-27).** Painting you
   can't see is painting you can't judge. The engine refuses any edit of a
-  hidden active layer (`begin_edit`, so brush strokes too), and refuses to
-  hide the layer mid-stroke; the app shows the refusal ("this layer is
-  hidden: show it to draw on it"). Undo and redo still work on it.
+  hidden active layer (`begin_edit`, so brush strokes too) with
+  `Error::LayerHidden`, whose message the app shows as is.
+  - Not yet confirmed by the owner (Claude's calls, open): hiding the
+    layer mid-stroke is refused (`EditInProgress`); undo and redo still
+    work on a hidden layer.
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
