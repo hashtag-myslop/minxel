@@ -352,9 +352,14 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   box's edges, so thirds work too). **Undo / redo** (buttons, or
   ⌘Z / ⇧⌘Z in the tips tab) for as long as that tip is open: picking
   another tip or tab, or closing the studio, forgets it (owner).
-- **No page zoom:** double-tap and pinch zoom of the page are off (quick
-  Pencil taps zoomed in and it was hard to get out), and leaving a text
-  field snaps the page back if iPad zoomed in on it.
+- **No page zoom:** double-tap zoom of the page is off (quick Pencil taps
+  zoomed in and it was hard to get out): `touch-action: manipulation` on
+  every element, and the drawing surfaces (canvas, pad, tip and texture
+  editors) cancel their touches' default, as iPad's WebKit doesn't always
+  honour touch-action there. If the page zooms anyway, it snaps back once
+  the fingers lift (and when a text field iPad zoomed in on is left).
+  Pinch stays possible, so a zoom can always be undone by hand (owner,
+  2026-12-27: with pinch off too, a stray zoom couldn't be undone).
 - **Textures (2026-12-27, owner):** bitmaps a brush paints through
   (engine side: `docs/brush-engine.md` §6). In the brush editor, under the
   texture tiles, a three-way choice of how it's laid on, with a line saying

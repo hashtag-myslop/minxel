@@ -18,7 +18,7 @@
  */
 import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
-import { applyTheme, LIGHT_THEME } from "@minxel/ui";
+import { applyTheme, LIGHT_THEME, noTapZoom } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
 import { createInterface } from "./interface";
 import {
@@ -77,6 +77,7 @@ async function main() {
   // IndexedDB (texture-store.ts), loaded before the interface needs them.
   const brushLibrary = await BrushLibrary.open(core, localStorage, indexedDbTextures);
   const canvas = $<HTMLCanvasElement>("canvas");
+  canvas.addEventListener("touchend", noTapZoom); // quick taps never zoom the page
   // The renderer draws through a preview layer, so the color editor can
   // recolor the drawing live while its sliders move (preview-source.ts).
   const source = new PreviewSource(doc);
@@ -360,11 +361,15 @@ async function main() {
 
   // ----- keyboard -----------------------------------------------------------
 
-  // iPad zooms the page in when a text field with small type gets focus
-  // (a layer name, a slider value), and doesn't zoom back. Re-applying the
-  // viewport settings when the field is left makes it return to normal size.
-  document.addEventListener("focusout", (e) => {
-    if (!isTextField(e.composedPath()[0])) return;
+  // ----- page zoom ------------------------------------------------------------
+  // The page itself should never be zoomed (the drawing has its own zoom),
+  // but iPad zooms it anyway at times: in on a text field with small type
+  // when it gets focus (a layer name, a slider value), and on quick double
+  // taps where its browser ignores touch-action. Re-applying the viewport
+  // settings makes it return to normal size.
+
+  /** Put the page back to its normal size. */
+  function resetPageZoom() {
     const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
     if (!meta) return;
     const content = meta.content;
@@ -372,7 +377,31 @@ async function main() {
     requestAnimationFrame(() => {
       meta.content = content;
     });
+  }
+  // Leaving a text field: back to normal (focusing one zoomed it).
+  document.addEventListener("focusout", (e) => {
+    if (isTextField(e.composedPath()[0])) resetPageZoom();
   });
+  // Any other zoom: back to normal shortly after the fingers lift (not
+  // while they're down: that could be a pinch undoing it; not while typing:
+  // the focus zoom is the browser keeping the field readable).
+  let fingers = 0;
+  let zoomCheck: ReturnType<typeof setTimeout> | undefined;
+  const checkPageZoom = () => {
+    clearTimeout(zoomCheck);
+    zoomCheck = setTimeout(() => {
+      const zoomed = (window.visualViewport?.scale ?? 1) > 1.01;
+      if (zoomed && fingers === 0 && !isTextField(focusedElement())) resetPageZoom();
+    }, 300); // after the browser's zoom animation
+  };
+  const countFingers = (e: TouchEvent) => {
+    fingers = e.touches.length;
+    if (fingers === 0) checkPageZoom();
+  };
+  for (const type of ["touchstart", "touchend", "touchcancel"] as const) {
+    document.addEventListener(type, countFingers, { capture: true, passive: true });
+  }
+  window.visualViewport?.addEventListener("resize", checkPageZoom);
 
   let spaceHeld = false; // space + drag pans with the mouse
   document.addEventListener("keydown", (e) => {
@@ -920,6 +949,13 @@ main().catch((error: unknown) => {
 });
 
 /** Whether `target` takes typed text (so keys pressed there aren't shortcuts). */
+/** The focused element, looking inside components (shadow DOM) to the field itself. */
+function focusedElement(): Element | undefined {
+  let focused = document.activeElement;
+  while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+  return focused ?? undefined;
+}
+
 function isTextField(target: EventTarget | undefined): boolean {
   return (
     target instanceof HTMLTextAreaElement ||

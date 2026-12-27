@@ -18,11 +18,12 @@ export const base = css`
   * {
     border-radius: 0; /* sharp corners, everywhere */
     box-sizing: border-box;
-    /* No double-tap or pinch zoom of the page from inside a component (as
-       the page's own rule, index.html: touch-action isn't inherited, and
-       the page's rule doesn't reach into shadow DOM). Parts that take
-       drags say touch-action: none, which wins, being more specific. */
-    touch-action: pan-x pan-y;
+    /* No double-tap zoom of the page from inside a component (as the
+       page's own rule, index.html: touch-action isn't inherited, and the
+       page's rule doesn't reach into shadow DOM). Pinch stays, to undo a
+       zoom. Parts that take drags say touch-action: none, which wins,
+       being more specific (and cancel touchend: noTapZoom). */
+    touch-action: manipulation;
   }
   button {
     font: inherit;
@@ -62,6 +63,18 @@ export const handle = css`
     pointer-events: none;
   }
 `;
+
+/**
+ * For surfaces drawn on with pointer events (canvases, editors): listen on
+ * `touchend` with this, and a quick second tap can't zoom the page. iPad's
+ * WebKit doesn't always honour `touch-action: none` (inside shadow DOM, in
+ * a scrolling box), but a touch whose default is cancelled never becomes a
+ * double-tap zoom. Pointer events are unaffected; only the synthesized
+ * click is lost, which these surfaces don't use.
+ */
+export function noTapZoom(e: Event) {
+  e.preventDefault();
+}
 
 /**
  * Send a custom event from `from` that crosses shadow DOM boundaries.

@@ -25,15 +25,16 @@
     * {
       border-radius: 0; /* sharp corners, everywhere */
       box-sizing: border-box;
-      /* Scrolling only: no double-tap or pinch zoom of the page (iPad zooms
-         on quick double taps, e.g. with the Pencil, and it's hard to get
-         back out). On every element, not just the page: touch-action isn't
-         inherited, and the browser only combines an element's with its
-         ancestors' up to the nearest scrolling box (a studio column, a
-         panel's list), so one set on <body> alone stops there. Anything
-         saying otherwise (the canvas, sliders: none) wins, being more
-         specific. The components do the same inside (shared.ts). */
-      touch-action: pan-x pan-y;
+      /* No double-tap zoom of the page (iPad zooms on quick double taps,
+         e.g. with the Pencil). Pinch stays, to undo a zoom if one happens
+         anyway (main.ts also snaps the page back). On every element, not
+         just the page: touch-action isn't inherited, and the browser only
+         combines an element's with its ancestors' up to the nearest
+         scrolling box (a studio column, a panel's list), so one set on
+         <body> alone stops there. Anything saying otherwise (the canvas,
+         sliders: none) wins, being more specific. The components do the
+         same inside (shared.ts). */
+      touch-action: manipulation;
     }
 
     /* The canvas fills the window; the interface floats over it. The

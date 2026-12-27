@@ -28,7 +28,7 @@
 import { css, html, LitElement } from "lit";
 import "./icon-button";
 import "./range";
-import { base, emit } from "./shared";
+import { base, emit, noTapZoom } from "./shared";
 import { type Bitmap, cleared, invert, paintLine, resized, rotateQuarter } from "./texture-ops";
 
 /** The ink texels are drawn in (r, g, b): the app's ink, as the brush pictures use. */
@@ -358,6 +358,7 @@ export class TextureEditor extends LitElement {
             @pointermove=${this.#move}
             @pointerup=${this.#up}
             @pointercancel=${this.#up}
+            @touchend=${noTapZoom}
           ></canvas>
           <div class="grid" ?hidden=${cell < GRID_FROM_PX}></div>
         </div>

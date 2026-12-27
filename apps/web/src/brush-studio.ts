@@ -66,6 +66,7 @@ import type {
   TipEditor,
   Toggle,
 } from "@minxel/ui";
+import { noTapZoom } from "@minxel/ui";
 import { type BrushLibrary, type BrushSettings, laidOn } from "./brush-library";
 import type { BrushPictures } from "./brush-pictures";
 
@@ -478,6 +479,7 @@ export function createStudio(host: StudioHost): Studio {
   }
 
   const pad = el<HTMLCanvasElement>("studio-pad");
+  pad.addEventListener("touchend", noTapZoom); // quick taps never zoom the page
   let padDoc: MinxelDocument | null = null;
   let padStroke: { pointerId: number; start: number } | null = null;
 

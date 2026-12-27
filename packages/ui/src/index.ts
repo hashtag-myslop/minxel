@@ -40,6 +40,7 @@ export type { Palette, Swatch } from "./palette";
 export type { Panel } from "./panel";
 export { PanelGroup } from "./panel-group";
 export type { Range } from "./range";
+export { noTapZoom } from "./shared";
 export type { TextureEditor } from "./texture-editor";
 export { applyTheme, LIGHT_THEME } from "./theme";
 export type { Tile, Tiles } from "./tiles";
