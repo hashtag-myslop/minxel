@@ -51,6 +51,34 @@ const INK = 0x3c2837;
  */
 const MAX_REMEMBERED = 300;
 
+/**
+ * Short stand-ins for texels in picture keys. A key is the brush as JSON,
+ * and a big texture's texels are hundreds of KB of base64: as keys, 300
+ * remembered pictures could hold on to many MB. Each distinct texels string
+ * gets a number instead (the lookup is quick: the library hands over the
+ * same string each time, and a string remembers its hash). Cleared when it
+ * grows past a few hundred (old texels from edits), at worst costing a
+ * few pictures redrawn.
+ */
+const texelIds = new Map<string, number>();
+/** Never reused (not even after a clear), so an old key can't match new texels. */
+let nextTexelId = 0;
+function texelId(texels: string): number {
+  let id = texelIds.get(texels);
+  if (id === undefined) {
+    if (texelIds.size >= MAX_REMEMBERED) texelIds.clear();
+    id = nextTexelId++;
+    texelIds.set(texels, id);
+  }
+  return id;
+}
+
+/** A brush (or any picture's subject) as a key: its JSON, texels by number. */
+const keyOf = (subject: unknown) =>
+  JSON.stringify(subject, (field, value) =>
+    field === "texels" && typeof value === "string" ? `#${texelId(value)}` : value,
+  );
+
 export class BrushPictures {
   readonly #core: MinxelCore;
   readonly #remembered = new Map<string, string>();
@@ -64,7 +92,7 @@ export class BrushPictures {
    * and fading along it, at a size that fits (at most 5 px).
    */
   stroke(brush: Brush): string {
-    return this.#remember(`stroke:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`stroke:${keyOf(brush)}`, () =>
       this.#paint(36, 15, (doc) => {
         doc.beginStroke({ ...brush, size: Math.min(brush.size, 5) }, 1);
         doc.addSamples(wave(3, 7.5, 30, 13));
@@ -79,7 +107,7 @@ export class BrushPictures {
    * stroke's length (owner, 2026-12-26).
    */
   sample(brush: Brush): string {
-    return this.#remember(`sample:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`sample:${keyOf(brush)}`, () =>
       this.#paint(96, 17, (doc) => {
         doc.beginStroke({ ...brush, size: Math.min(brush.size, 13) }, 1);
         doc.addSamples([{ x: 8.5, y: 8.5, pressure: 1, rotation: 30, time: 0 }]);
@@ -99,7 +127,7 @@ export class BrushPictures {
    */
   preview(brush: Brush): string {
     const rotation = 0;
-    return this.#remember(`preview:${JSON.stringify(brush)}`, () =>
+    return this.#remember(`preview:${keyOf(brush)}`, () =>
       this.#paint(256, 64, (doc) => {
         doc.beginStroke({ ...brush, size: 48 }, 1);
         doc.addSamples([{ x: 32, y: 32, pressure: 1, rotation, time: 0 }]);
@@ -139,7 +167,7 @@ export class BrushPictures {
    * picture isn't rescaled, which would make uneven texels.
    */
   texture(t: Pick<BrushTexture, "width" | "height" | "texels">, side = 30): string {
-    return this.#remember(`texture:${side}:${t.width}:${t.height}:${t.texels}`, () => {
+    return this.#remember(`texture:${side}:${t.width}:${t.height}:${texelId(t.texels)}`, () => {
       const texels = decodeTexels(t.texels);
       const zoom = Math.max(1, Math.min(2, Math.floor(side / Math.max(t.width, t.height))));
       const canvas = document.createElement("canvas");

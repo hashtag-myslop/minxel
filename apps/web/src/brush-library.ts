@@ -156,6 +156,8 @@ export class BrushLibrary {
    */
   #texturesSeeded = false;
   #listeners = new Set<() => void>();
+  /** Told when something goes wrong after loading (a texture not saved). */
+  #problemListeners = new Set<(problem: string) => void>();
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * Whether there are changes not yet written. Only those are saved by
@@ -224,6 +226,11 @@ export class BrushLibrary {
       else this.#textures.push(stored);
     }
     const loaded = this.#load();
+    // Backing up the record is for problems *in the record*: textures live
+    // elsewhere (a copy of the record wouldn't keep them), and a record
+    // backed up on every visit (say, IndexedDB off in private browsing)
+    // would overwrite a backup that mattered.
+    const recordDamaged = loaded.problems.length > 0;
     loaded.problems.unshift(...problems);
     this.#tips = loaded.tips;
     this.#brushes = loaded.brushes;
@@ -235,7 +242,7 @@ export class BrushLibrary {
       return at === -1 ? loaded.textureOrder.length : at;
     };
     this.#textures.sort((a, b) => rank(a.id) - rank(b.id));
-    if (loaded.problems.length > 0 && loaded.text) {
+    if (recordDamaged && loaded.text) {
       try {
         storage?.setItem(BACKUP_KEY, loaded.text);
         loaded.problems.push(`the stored library was kept as it was, under “${BACKUP_KEY}”`);
@@ -258,9 +265,19 @@ export class BrushLibrary {
         this.#textureWrites.set(t.id, t);
       }
       for (const b of SEED_BRUSHES) {
-        if (b.texture !== null && !this.brush(b.id)) this.#brushes.push(b);
+        // Only with their tip still there (the user may have deleted it).
+        if (b.texture !== null && !this.brush(b.id) && this.tip(b.tip)) this.#brushes.push(b);
       }
       this.#texturesSeeded = true;
+    }
+    // Brushes whose texture is missing paint solid until it's back: say so,
+    // when the textures did load (otherwise that's already been said).
+    if (textures.stored !== null) {
+      for (const b of this.#brushes) {
+        if (b.texture !== null && !this.texture(b.texture)) {
+          loaded.problems.push(`brush “${b.name}” paints solid: its texture is missing`);
+        }
+      }
     }
   }
 
@@ -547,6 +564,11 @@ export class BrushLibrary {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Call `listener` with a problem that comes up after loading (to show). */
+  onProblem(listener: (problem: string) => void) {
+    this.#problemListeners.add(listener);
+  }
+
   /** Write any unsaved changes now (leaving the page, closing the studio). */
   flush() {
     if (this.#dirty) this.save();
@@ -555,16 +577,26 @@ export class BrushLibrary {
   /**
    * Write the library to storage now (also called after each pause): the
    * record, and the textures that changed (in the background: IndexedDB is
-   * asynchronous; a failure leaves this visit's library working).
+   * asynchronous). A texture that fails to write is tried again at the
+   * next save, and the page is told (`onProblem`): until it's written, a
+   * new visit would find its brushes painting solid.
    */
   save() {
     clearTimeout(this.#saveTimer);
     this.#dirty = false;
-    for (const [id, texture] of this.#textureWrites) {
-      const write = texture ? this.#textureStorage?.put(texture) : this.#textureStorage?.remove(id);
-      write?.catch(() => {});
-    }
+    const writes = [...this.#textureWrites];
     this.#textureWrites.clear();
+    for (const [id, texture] of writes) {
+      const write = texture ? this.#textureStorage?.put(texture) : this.#textureStorage?.remove(id);
+      write?.catch(() => {
+        // Again next time, unless it's changed since (a newer write is queued).
+        if (!this.#textureWrites.has(id)) this.#textureWrites.set(id, texture);
+        this.#dirty = true;
+        const problem =
+          "textures couldn't be saved (storage full?): trying again on the next change";
+        for (const listener of this.#problemListeners) listener(problem);
+      });
+    }
     if (!this.#storage) return;
     const record = {
       version: RECORD_VERSION,

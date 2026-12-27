@@ -26,13 +26,21 @@ let opening: Promise<IDBDatabase> | undefined;
 function db(): Promise<IDBDatabase> {
   opening ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    // An upgrade held up by an old tab that hasn't stepped aside (a frozen
+    // one): don't wait (the app waits for the brush library before it
+    // shows anything); go on without textures this visit, which says so.
+    request.onblocked = () => {
+      opening = undefined;
+      reject(new Error("texture storage is busy in another tab"));
+    };
     request.onupgradeneeded = () => {
       request.result.createObjectStore(STORE, { keyPath: "id" });
     };
     request.onsuccess = () => {
       const database = request.result;
       // A newer minxel opening it in another tab: step aside (this tab's
-      // later writes fail quietly; its drawings' store asks for a reload).
+      // later writes fail, and the library says so; its drawings' store
+      // asks for a reload).
       database.onversionchange = () => database.close();
       resolve(database);
     };

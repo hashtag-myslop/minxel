@@ -76,6 +76,9 @@ async function main() {
   // The brush library: brushes and tips in localStorage, textures in
   // IndexedDB (texture-store.ts), loaded before the interface needs them.
   const brushLibrary = await BrushLibrary.open(core, localStorage, indexedDbTextures);
+  brushLibrary.onProblem((text) => {
+    $("notice").textContent = text;
+  });
   const canvas = $<HTMLCanvasElement>("canvas");
   canvas.addEventListener("touchend", noTapZoom); // quick taps never zoom the page
   // The renderer draws through a preview layer, so the color editor can
@@ -948,7 +951,6 @@ main().catch((error: unknown) => {
   console.error(error);
 });
 
-/** Whether `target` takes typed text (so keys pressed there aren't shortcuts). */
 /** The focused element, looking inside components (shadow DOM) to the field itself. */
 function focusedElement(): Element | undefined {
   let focused = document.activeElement;
@@ -956,6 +958,7 @@ function focusedElement(): Element | undefined {
   return focused ?? undefined;
 }
 
+/** Whether `target` takes typed text (so keys pressed there aren't shortcuts). */
 function isTextField(target: EventTarget | undefined): boolean {
   return (
     target instanceof HTMLTextAreaElement ||

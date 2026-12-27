@@ -147,15 +147,23 @@ its center; texels repeat in every direction):
 - _distort_: the texture covers the tip box (its longer side spans −0.5 to
   0.5 tip units, texels square, centered), in the frame of size, squash and
   the brush rotation, but not the inner rotation;
-- _trim_: one texel is `scale` pixels, centered on the stamp (its center
-  rounded to whole pixels, so an unrotated texture lands exactly on the
-  pixel grid), turned by the brush rotation;
+- _trim_: one texel is `scale` pixels, centered on the stamp with its
+  top-left corner rounded to whole pixels, so an unrotated texture lands
+  exactly on the pixel grid (rounding the center instead would put an
+  odd-sized texture's texel edges through pixel centers), turned by the
+  brush rotation;
 - _tile_: one texel is `scale` pixels, anchored at the canvas's top-left
   corner moved by the offsets, never turned by the brush.
 
 Each mode sees the texture after its `turns` (clockwise; width and height
 swap for odd turns). The texels aren't copied: each lookup maps the turned
 coordinates back to the stored ones.
+
+**Cost:** a solid stamp fills whole row spans; a textured one tests each
+covered pixel (an affine map, a wrap, a lookup). If big textured brushes
+at small spacing turn out slow on the iPad (measure first), the lookups
+can step along each row instead of mapping every pixel afresh, and tile
+mode's rows could be cached (they don't depend on the stamp).
 
 **In the brush description** a texture is `{ width, height, texels, mode,
 scale, turns?, offsetX?, offsetY? }` (turns 0–3, offsets in whole texels;

@@ -69,11 +69,20 @@ export const handle = css`
  * `touchend` with this, and a quick second tap can't zoom the page. iPad's
  * WebKit doesn't always honour `touch-action: none` (inside shadow DOM, in
  * a scrolling box), but a touch whose default is cancelled never becomes a
- * double-tap zoom. Pointer events are unaffected; only the synthesized
- * click is lost, which these surfaces don't use.
+ * double-tap zoom. Pointer events are unaffected; what's lost is the tap's
+ * synthesized mouse events, which these surfaces don't use, and with them
+ * the tap taking focus away from a text field, so that's done here: the
+ * field is left (committing what was typed) and the keyboard goes away.
  */
 export function noTapZoom(e: Event) {
   e.preventDefault();
+  let focused = document.activeElement;
+  while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+  const typing =
+    focused instanceof HTMLInputElement ||
+    focused instanceof HTMLTextAreaElement ||
+    (focused instanceof HTMLElement && focused.isContentEditable);
+  if (typing) (focused as HTMLElement).blur();
 }
 
 /**

@@ -326,7 +326,15 @@ mod base64_bytes {
         if text.len() % 4 != 0 {
             return None;
         }
-        let value = |c: u8| ALPHABET.iter().position(|&a| a == c).map(|v| v as u32);
+        // Each character's 6-bit value, looked up (255: not in the alphabet).
+        let mut values = [255u8; 256];
+        for (v, &c) in ALPHABET.iter().enumerate() {
+            values[c as usize] = v as u8;
+        }
+        let value = |c: u8| match values[c as usize] {
+            255 => None,
+            v => Some(v as u32),
+        };
         let mut out = Vec::with_capacity(text.len() / 4 * 3);
         for (i, group) in text.chunks(4).enumerate() {
             let last = i == text.len() / 4 - 1;

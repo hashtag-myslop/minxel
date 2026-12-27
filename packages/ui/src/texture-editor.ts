@@ -13,14 +13,16 @@
  * - **Rotate 90°** (clockwise), **invert**, **clear**: the whole texture.
  * - **Width, height**: resize, from the top-left corner (new texels empty).
  * - **Zoom**: fits the width to start; − and + halve and double it, and
- *   the canvas scrolls when bigger than its box.
+ *   the canvas scrolls when bigger than its box: with two fingers (a
+ *   second finger cancels the first one's stroke), or a mouse wheel.
  * - **Undo / redo** (buttons, or `undo()` / `redo()`): every edit above,
  *   for as long as this texture is open. The host calls `resetHistory()`
  *   when it shows a different one, which forgets them.
  *
  * Properties: `width`, `height`, `texels` (one byte a texel, row by row
  * from the top-left: 0 none, 1 paint), `maxSide` (the largest width or
- * height allowed; the engine's limit, 512, by default).
+ * height allowed; the engine's limit, 512, by default). Style:
+ * `--mx-texture-ink` colors the painted texels (default `--mx-ink`).
  *
  * Event: `texture-change` `{ width, height, texels }` when an edit is done
  * (a stroke lifted, an operation applied, an undo). `texels` is a copy.
@@ -31,8 +33,6 @@ import "./range";
 import { base, emit, noTapZoom } from "./shared";
 import { type Bitmap, cleared, invert, paintLine, resized, rotateQuarter } from "./texture-ops";
 
-/** The ink texels are drawn in (r, g, b): the app's ink, as the brush pictures use. */
-const INK = [0x3c, 0x28, 0x37] as const;
 /** Zoom limits, in screen (device) pixels a texel. */
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 128;
@@ -76,6 +76,12 @@ export class TextureEditor extends LitElement {
 
   /** The stroke being drawn: its pointer, last texel, and the bitmap before it. */
   #stroke: { pointerId: number; last: { x: number; y: number }; before: Bitmap } | null = null;
+  /** Fingers on the canvas (screen positions), to tell a two-finger scroll. */
+  #fingers = new Map<number, { x: number; y: number }>();
+  /** A two-finger scroll in progress: the fingers' last midpoint. */
+  #pan: { x: number; y: number } | null = null;
+  /** A redraw is waiting for the next frame (#requestDraw). */
+  #drawFrame = 0;
   #resize = new ResizeObserver(() => this.#measure());
 
   constructor() {
@@ -167,8 +173,31 @@ export class TextureEditor extends LitElement {
     };
   }
 
+  /** The fingers' midpoint, on screen. */
+  #midpoint(): { x: number; y: number } {
+    const all = [...this.#fingers.values()];
+    const sum = all.reduce((s, p) => ({ x: s.x + p.x, y: s.y + p.y }), { x: 0, y: 0 });
+    return { x: sum.x / all.length, y: sum.y / all.length };
+  }
+
   #down(e: PointerEvent) {
-    if (!e.isPrimary || this.#stroke) return;
+    if (e.pointerType === "touch") {
+      this.#fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.#fingers.size >= 2) {
+        // Two fingers scroll (the canvas covers its box when zoomed in, so
+        // nothing else could): the first finger's stroke is taken back.
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        const stroke = this.#stroke;
+        if (stroke) {
+          this.#stroke = null;
+          this.texels = stroke.before.texels;
+          this.#requestDraw();
+        }
+        this.#pan = this.#midpoint();
+        return;
+      }
+    }
+    if (!e.isPrimary || this.#stroke || this.#pan) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const at = this.#texelAt(e);
     // The bitmap before the stroke, for undo; the stroke paints a copy.
@@ -179,6 +208,16 @@ export class TextureEditor extends LitElement {
   }
 
   #move(e: PointerEvent) {
+    if (this.#fingers.has(e.pointerId)) {
+      this.#fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (this.#pan) {
+      const now = this.#midpoint();
+      const area = this.renderRoot.querySelector(".area");
+      area?.scrollBy(this.#pan.x - now.x, this.#pan.y - now.y);
+      this.#pan = now;
+      return;
+    }
     const stroke = this.#stroke;
     if (stroke?.pointerId !== e.pointerId) return;
     // Every position since the last event (a Pencil reports many a frame).
@@ -191,6 +230,14 @@ export class TextureEditor extends LitElement {
   }
 
   #up(e: PointerEvent) {
+    this.#fingers.delete(e.pointerId);
+    if (this.#pan) {
+      // The scroll lasts until the last finger lifts (no stroke from the
+      // one left behind).
+      if (this.#fingers.size === 0) this.#pan = null;
+      else this.#pan = this.#midpoint();
+      return;
+    }
     const stroke = this.#stroke;
     if (stroke?.pointerId !== e.pointerId) return;
     this.#stroke = null;
@@ -209,7 +256,20 @@ export class TextureEditor extends LitElement {
 
   #paint(from: { x: number; y: number }, to: { x: number; y: number }) {
     const value = this.tool === "pencil" ? 1 : 0;
-    if (paintLine(this.#bitmap(), from, to, this.pen, value)) this.#draw();
+    if (paintLine(this.#bitmap(), from, to, this.pen, value)) this.#requestDraw();
+  }
+
+  /**
+   * Redraw at the next frame, once however many samples painted since: a
+   * Pencil reports positions faster than the screen redraws, and each
+   * redraw goes over the whole texture.
+   */
+  #requestDraw() {
+    if (this.#drawFrame) return;
+    this.#drawFrame = requestAnimationFrame(() => {
+      this.#drawFrame = 0;
+      this.#draw();
+    });
   }
 
   // ----- showing ------------------------------------------------------------------
@@ -241,7 +301,12 @@ export class TextureEditor extends LitElement {
     this.#draw();
   }
 
-  /** Put the texels on the canvas: ink where they paint, clear elsewhere. */
+  /**
+   * Put the texels on the canvas: ink where they paint, clear elsewhere.
+   * The painted texels go down as opaque black, then the ink is filled in
+   * over just them ("source-in"), so the ink can be any CSS color the host
+   * likes, with no color parsing here.
+   */
   #draw() {
     const canvas = this.renderRoot.querySelector("canvas");
     const context = canvas?.getContext("2d");
@@ -251,11 +316,15 @@ export class TextureEditor extends LitElement {
       canvas.height = this.height;
     }
     const image = context.createImageData(this.width, this.height);
+    const data = image.data; // r, g, b, a for each texel, all 0 to start
     for (let i = 0; i < this.texels.length; i++) {
-      if (this.texels[i] === 0) continue;
-      image.data.set([INK[0], INK[1], INK[2], 255], i * 4);
+      if (this.texels[i] !== 0) data[i * 4 + 3] = 255;
     }
     context.putImageData(image, 0, 0);
+    context.globalCompositeOperation = "source-in";
+    context.fillStyle = getComputedStyle(this).getPropertyValue("--mx-texture-ink").trim();
+    context.fillRect(0, 0, this.width, this.height);
+    context.globalCompositeOperation = "source-over";
   }
 
   static override styles = [
@@ -263,6 +332,7 @@ export class TextureEditor extends LitElement {
     css`
       :host {
         display: block;
+        --mx-texture-ink: var(--mx-ink);
       }
       /* The canvas's box: scrolls when the zoomed texture is bigger. */
       .area {

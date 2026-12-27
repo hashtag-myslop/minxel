@@ -10,8 +10,10 @@
  *   on small screens):
  *   - a **brush**: its name; which tip (choosing from the tip library; "edit
  *     this tip" opens it in the tips tab); its texture (solid, or one from
- *     the texture library, and how it's laid on: distort, trim or tile, and
- *     the texel size for the last two; docs/brush-engine.md §6); shape (the
+ *     the texture library, and how it's laid on: distort, trim or tile, a
+ *     quarter turn at a time in any mode, the texel size for trim and
+ *     tile, and x / y offsets in whole texels for tile; docs/brush-engine.md
+ *     §6); shape (the
  *     cage: the tip's rotation inside it, width, height); stroke
  *     (size, spacing, pixel perfect); pressure (→ size and → density, each
  *     switchable without losing its curve, its controls folding away when
@@ -25,12 +27,13 @@
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
  *   where they always are; narrow, they're pinned beside it, which
- *   `measurePadColumn` makes possible). With the tips tab open it also lists the
- *   brushes using the tip, their samples changing as the tip is edited
- *   (owner: see how a tip edit affects that group). Picking one there makes
- *   it the pen's brush, the same as picking it in the brushes tab, so the
- *   side bar's sliders act on the brush the pad draws with (owner). A tip no
- *   brush uses is tried on its own at the pen's size.
+ *   `measurePadColumn` makes possible). With the tips (or textures) tab
+ *   open it also lists the brushes using the tip (or texture), their
+ *   samples changing as it's edited (owner: see how a tip edit affects that
+ *   group). Picking one there makes it the pen's brush, the same as picking
+ *   it in the brushes tab, so the side bar's sliders act on the brush the
+ *   pad draws with (owner). A tip no brush uses is tried on its own at the
+ *   pen's size; a texture no brush uses, on the pen's brush.
  *
  * Each list has a "+" and a trash can on a bar at its top; deleting asks
  * on that bar (`<mx-ask>`), as deleting a layer does (owner).
@@ -48,6 +51,7 @@ import {
   type Brush,
   decodeTexels,
   encodeTexels,
+  MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
   type MinxelCore,
   type MinxelDocument,
@@ -443,20 +447,29 @@ export function createStudio(host: StudioHost): Studio {
     textureName.value = library.texture(textureId)?.name ?? "";
   });
   textureEditor.maxSide = MAX_TEXTURE_SIDE;
+  el<Range>("studio-texture-scale").max = MAX_TEXTURE_SCALE;
+  /**
+   * What the editor shows (`shownKey`: size and base64 texels): the editor
+   * is only handed the library's texture when it's something else (an
+   * edit of its own is already showing, and decoding a big one costs).
+   */
+  let editorShows = "";
+  const shownKey = (t: { width: number; height: number; texels: string }) =>
+    `${t.width}×${t.height}:${t.texels}`;
   textureEditor.addEventListener("texture-change", (e) => {
     const { width, height, texels } = (
       e as CustomEvent<{ width: number; height: number; texels: Uint8Array }>
     ).detail;
-    show(
-      library.updateTexture(textureId, { pixels: { width, height, texels: encodeTexels(texels) } }),
-    );
+    const pixels = { width, height, texels: encodeTexels(texels) };
+    // Set first: the library re-renders the studio as it takes the change.
+    editorShows = shownKey(pixels);
+    const reason = library.updateTexture(textureId, { pixels });
+    if (reason) {
+      // Refused: the editor is handed the library's texture back.
+      editorShows = "";
+      show(reason);
+    }
   });
-  /**
-   * The texels last given to the editor (base64, with the size): the
-   * editor is only handed the texture again when it changed elsewhere (an
-   * edit of its own is already showing, and decoding a big one costs).
-   */
-  let editorShows = "";
 
   // ----- the scratch pad --------------------------------------------------------------
   // A small document of its own, at PAD_ZOOM. Not saved anywhere.
@@ -608,7 +621,10 @@ export function createStudio(host: StudioHost): Studio {
     if (!b) return;
     brushId = b.id;
     if (!library.tip(tipId)) setTip(b.tip); // e.g. the open tip was deleted
-    if (!library.texture(textureId)) setTexture(b.texture ?? library.textures[0]?.id ?? "");
+    // (Not a missing texture the brush asks for: the tab would show nothing.)
+    if (!library.texture(textureId)) {
+      setTexture(library.texture(b.texture)?.id ?? library.textures[0]?.id ?? "");
+    }
     const tipTiles = (size: number) =>
       library.tips.map((t) => ({
         id: t.id,
@@ -669,7 +685,10 @@ export function createStudio(host: StudioHost): Studio {
           const range = el<Range>(id);
           range.min = -side;
           range.max = side;
-          range.value = value;
+          // An offset set before a resize or turn may be past the texture's
+          // size now: show what it amounts to (the pattern repeats every
+          // `side`, so the remainder shifts it the same).
+          range.value = value % side;
         }
       }
       el("studio-texture-turned").textContent =
@@ -724,7 +743,7 @@ export function createStudio(host: StudioHost): Studio {
       el("studio-texture-locked").hidden = users.length === 0;
       if (texture) {
         if (document.activeElement !== textureName) textureName.value = texture.name;
-        const shows = `${texture.width}×${texture.height}:${texture.texels}`;
+        const shows = shownKey(texture);
         if (shows !== editorShows) {
           editorShows = shows;
           textureEditor.width = texture.width;

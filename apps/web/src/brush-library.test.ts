@@ -293,4 +293,51 @@ describe("BrushLibrary", () => {
     expect(again.brush("grain")?.texture).toBe("grain"); // still asks for it
     expect(again.resolve("grain")?.texture).toBeUndefined(); // paints solid meanwhile
   });
+
+  it("retries a texture that failed to save, and says so", async () => {
+    const textures = textureMemory();
+    let failing = true;
+    const flaky: TextureStorage = {
+      load: textures.load,
+      put: async (t) => (failing ? Promise.reject(new Error("full")) : textures.put(t)),
+      remove: textures.remove,
+    };
+    const lib = await BrushLibrary.open(core, memory(), flaky);
+    const told: string[] = [];
+    lib.onProblem((problem) => told.push(problem));
+    lib.save(); // the starter textures: all refused
+    await settled();
+    expect(told[0]).toContain("couldn't be saved");
+    expect(textures.data.size).toBe(0);
+    failing = false;
+    lib.flush(); // queued again, so written now
+    await settled();
+    expect(textures.data.size).toBe(SEED_TEXTURES.length);
+  });
+
+  it("names brushes whose texture is missing, without backing up the record", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    lib.updateBrush("round", { name: "kept" });
+    lib.save();
+    await settled();
+    textures.data.delete("grain");
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.loadProblems).toEqual(["brush “grain” paints solid: its texture is missing"]);
+    // Texture problems aren't the record's: no backup made.
+    expect(store.data["minxel-brush-library-backup"]).toBeUndefined();
+  });
+
+  it("gives the starter textured brushes only with their tip", async () => {
+    // A library from before textures, its "round" tip deleted.
+    const store = memory();
+    const old = new BrushLibrary(core, store, { stored: null, storage: null });
+    for (const id of old.usersOf("round").map((b) => b.id)) old.deleteBrush(id);
+    expect(old.deleteTip("round")).toEqual([]);
+    old.save();
+    const lib = await BrushLibrary.open(core, store, textureMemory());
+    expect(lib.texture("dots")).toBeDefined(); // the textures, still
+    expect(lib.brush("screentone")).toBeUndefined(); // not a brush with no tip
+  });
 });

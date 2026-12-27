@@ -282,19 +282,21 @@
     /* Texture names: two lines of smaller type (owner: near-alike tones
        want notes in their names). */
     #studio-textures, #studio-brush-texture { --mx-tile-label-lines: 2; --mx-tile-label-size: 11px; }
+    /* Texels in the ink the brush pictures use (brush-pictures.ts INK). */
+    #studio-texture-editor { --mx-texture-ink: #3c2837; }
     /* The pad fills its whole column, under everything else there, like the
-       canvas under the app's panels: the title and, in the tips tab, the
-       tip's brushes show over it, and (wide layout) so do the side bar's
+       canvas under the app's panels: the title and, in the tips and
+       textures tabs, the brushes using the tip or texture show over it, and (wide layout) so do the side bar's
        sliders, at the window's right edge (body.studio-open below; the
        narrow layout pins them beside the pad instead). Its size never
        depends on what's over it, so switching tabs or tips doesn't resize
        (and so clear) it. */
     .studio-pad-column { position: relative; }
     .studio-pad-column > :not(canvas) { position: relative; z-index: 1; }
-    /* The tray of the tip's brushes (tips tab): a small glass panel of its
-       own floating on the pad's top left, with a raised title; narrow
-       enough to stay clear of the side bar's sliders when they're over
-       the pad. */
+    /* The tray of the tip's or texture's brushes (tips and textures tabs):
+       a small glass panel of its own floating on the pad's top left, with
+       a raised title; narrow enough to stay clear of the side bar's
+       sliders when they're over the pad. */
     .studio-tray {
       align-self: flex-start;
       width: min(100% - var(--mx-tap) - 24px, 420px);
@@ -315,15 +317,16 @@
     }
     /* Breathing room under the last settings when scrolled to the bottom. */
     .studio-list::after, .studio-settings::after { content: ""; flex: 0 0 48px; }
-    /* A tip's brushes: past three rows (and a peek of the fourth), they scroll. */
+    /* The tray's brushes: past three rows (and a peek of the fourth), they scroll. */
     #studio-pad-brushes { max-height: calc(3 * (var(--mx-tile-image) + 24px) + 20px); overflow-y: auto; }
     body.studio-open #sidebar { z-index: 6; }
 
     /* Narrow (an iPad held upright): three columns leave the pad a sliver,
        so the lists and the editor share the top and the pad takes the
        bottom third, full width, with the side bar's sliders pinned beside
-       it. The tray of the tip's brushes there is one scrolling column down
-       the pad's left. (Phones will want a layout of their own.) */
+       it. The tray of the tip's or texture's brushes there is one
+       scrolling column down the pad's left. (Phones will want a layout of
+       their own.) */
     @media (max-width: 960px) {
       .studio {
         grid-template-columns: minmax(180px, 240px) 1fr;
@@ -585,7 +588,8 @@
               <span id="studio-texture-turned" class="studio-note"></span>
               <span class="studio-buttons"><button id="studio-texture-turn">rotate 90°</button></span>
             </div>
-            <mx-range id="studio-texture-scale" label="texel size" min="1" max="64" step="1" unit="px" log></mx-range>
+            <!-- max: the engine's limit (brush-studio.ts sets it). -->
+            <mx-range id="studio-texture-scale" label="texel size" min="1" step="1" unit="px" log></mx-range>
             <!-- Tile mode only: where the pattern starts. -->
             <div id="studio-texture-offsets">
               <!-- In texels; brush-studio.ts sets the range to the texture's size. -->
