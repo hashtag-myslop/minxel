@@ -411,8 +411,24 @@ export function createStudio(host: StudioHost): Studio {
   pad.addEventListener("pointercancel", endPad);
   el("studio-clear").onclick = resetPad;
   new ResizeObserver(() => {
-    if (panel.open) resetPad();
+    if (panel.open) {
+      resetPad();
+      measurePadColumn();
+    }
   }).observe(pad);
+
+  /**
+   * Tell the page's CSS where the pad's column is: on narrow screens the
+   * app's side bar (fixed-position, outside the studio) is pinned beside it
+   * at the same height (index.html). Wide layouts ignore these.
+   */
+  function measurePadColumn() {
+    const column = pad.parentElement;
+    if (!column) return;
+    const box = column.getBoundingClientRect();
+    document.body.style.setProperty("--studio-pad-top", `${box.top}px`);
+    document.body.style.setProperty("--studio-pad-height", `${box.height}px`);
+  }
 
   // ----- open, close, render --------------------------------------------------------------
 
@@ -517,7 +533,10 @@ export function createStudio(host: StudioHost): Studio {
       tipEditor.resetHistory();
       showTab("brushes");
       // The pad's box only has a size once the studio shows.
-      requestAnimationFrame(resetPad);
+      requestAnimationFrame(() => {
+        resetPad();
+        measurePadColumn();
+      });
     },
     get isOpen() {
       return panel.open;

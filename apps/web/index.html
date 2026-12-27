@@ -297,11 +297,20 @@
         grid-template-columns: minmax(180px, 240px) 1fr;
         grid-template-rows: 2fr 1fr;
       }
-      .studio-pad-column { grid-column: 1 / -1; }
+      /* The side bar can't float over the pad here (it would cover the
+         "clear" button in the pad's title), so the pad stops short of the
+         right edge and the side bar is pinned in that space, beside it and
+         as tall as it (brush-studio.ts measures the pad's column into
+         --studio-pad-top and --studio-pad-height; the bar is fixed-position
+         and outside the studio, so it can't take part in the grid). */
+      .studio-pad-column { grid-column: 1 / -1; margin-right: var(--mx-tap); }
       body.studio-open #sidebar {
-        top: auto;
-        bottom: calc(max(6px, env(safe-area-inset-bottom)) + 3 * var(--mx-gap));
+        top: var(--studio-pad-top, auto);
+        bottom: auto;
+        height: var(--studio-pad-height, auto);
+        right: calc(2 * var(--mx-gap) + env(safe-area-inset-right));
         transform: none;
+        justify-content: space-around;
       }
       /* The tray: one scrolling column of samples down the pad's left. */
       .studio-tray:not(.empty) {

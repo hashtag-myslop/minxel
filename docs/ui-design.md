@@ -133,7 +133,9 @@ Second round (2026-12-26):
     carry information): each rolls out from under its header, the glass
     showing at its sides and below. Narrow screens (an upright iPad, under
     960 px) get two columns on top and the pad full width in the bottom
-    third, the side bar's sliders moved down over it.
+    third. There the side bar's sliders don't float over the pad (they
+    covered its "clear" button): the pad stops short of the right edge and
+    the side bar is pinned beside it, as tall as it (owner, pass 5).
   - **Sheets** (pass 4): an opaque section on glass sits `--mx-sheet-side`
     (12 px) in from the glass's sides: the studio's settings, the tip
     editor, and the palette's color sliders. Slider tracks run to the
