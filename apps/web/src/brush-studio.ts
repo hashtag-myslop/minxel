@@ -230,6 +230,11 @@ export function createStudio(host: StudioHost): Studio {
   for (const button of el("studio-texture-mode").querySelectorAll<HTMLElement>("[data-mode]")) {
     button.onclick = () => setSettings({ textureMode: button.dataset.mode as TextureMode });
   }
+  // A quarter turn clockwise more (four come back round to none).
+  el("studio-texture-turn").onclick = () => {
+    const turns = library.brush(brushId)?.settings.textureTurns ?? 0;
+    setSettings({ textureTurns: (turns + 1) % 4 });
+  };
 
   /** Apply a settings change to the brush (the pen's size follows its size). */
   function setSettings(change: Partial<BrushSettings>) {
@@ -245,6 +250,8 @@ export function createStudio(host: StudioHost): Studio {
     ["studio-size", "size"],
     ["studio-spacing", "spacing"],
     ["studio-texture-scale", "textureScale"],
+    ["studio-texture-offset-x", "textureOffsetX"],
+    ["studio-texture-offset-y", "textureOffsetY"],
   ];
   for (const [id, key] of ranges) {
     const range = el<Range>(id);
@@ -649,6 +656,11 @@ export function createStudio(host: StudioHost): Studio {
       const scale = el<Range>("studio-texture-scale");
       scale.value = s.textureScale;
       scale.hidden = s.textureMode === "distort"; // distort fits the box instead
+      el("studio-texture-offsets").hidden = s.textureMode !== "tile"; // the others follow the stamp
+      el<Range>("studio-texture-offset-x").value = s.textureOffsetX;
+      el<Range>("studio-texture-offset-y").value = s.textureOffsetY;
+      el("studio-texture-turned").textContent =
+        s.textureTurns === 0 ? "upright" : `turned ${s.textureTurns * 90}°`;
       for (const p of PRESSURE) {
         const curve = s[p.curve];
         const on = s[p.on];

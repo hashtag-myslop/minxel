@@ -1459,6 +1459,7 @@ mod tests {
             texels: vec![1, 0, 0, 1],
             mode,
             scale,
+            ..Texture::default()
         })
     }
 
@@ -1491,7 +1492,7 @@ mod tests {
             height: 1,
             texels: vec![1, 0],
             mode: Tile,
-            scale: 1,
+            ..Texture::default()
         };
         let brush = Brush {
             texture: Some(stripes),

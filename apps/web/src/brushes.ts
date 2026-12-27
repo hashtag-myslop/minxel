@@ -98,9 +98,16 @@ export const SEED_TEXTURES: readonly TextureAsset[] = [
 
 /**
  * How a brush lays a texture on until it's told otherwise: tiled at one
- * pixel a texel, the crispest (the pattern stays put on the canvas).
+ * pixel a texel, the crispest (the pattern stays put on the canvas),
+ * unturned and unshifted.
  */
-export const DEFAULT_TEXTURE = { textureMode: "tile", textureScale: 1 } as const;
+export const DEFAULT_TEXTURE = {
+  textureMode: "tile",
+  textureScale: 1,
+  textureTurns: 0,
+  textureOffsetX: 0,
+  textureOffsetY: 0,
+} as const;
 
 /** A pressure curve that changes nothing (1× at any pressure). */
 export const FLAT_CURVE = { atZero: 1, atFull: 1, gamma: 1 } as const;

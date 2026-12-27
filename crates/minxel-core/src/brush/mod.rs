@@ -378,6 +378,7 @@ mod tests {
                 texels: vec![1, 0],
                 mode: TextureMode::Tile,
                 scale: 4,
+                ..Texture::default()
             }),
             ..round()
         };

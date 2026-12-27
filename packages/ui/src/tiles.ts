@@ -73,13 +73,22 @@ export class Tiles extends LitElement {
         color: var(--mx-slate);
       }
       /* The name: up to --mx-tile-label-lines lines, then "…". Every tile
-         keeps room for all its lines, so a row's pictures line up. */
-      .tile span {
+         keeps room for all its lines, so a row's pictures line up, and a
+         shorter name sits in the middle of that room (owner). The outer
+         box centers; the inner one clamps (line clamping needs its own
+         display, so it can't also center). */
+      .label {
         --lines: var(--mx-tile-label-lines, 1);
         max-width: 100%;
         font-size: var(--mx-tile-label-size, 12px);
         line-height: 1.2;
         min-height: calc(var(--lines) * 1.2em);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .label span {
+        max-width: 100%;
         text-align: center;
         overflow-wrap: anywhere; /* a long word breaks rather than vanishing */
         display: -webkit-box;
@@ -112,7 +121,7 @@ export class Tiles extends LitElement {
             @click=${() => emit(this, "tile-select", { id: t.id })}
           >
             ${t.image ? html`<img src=${t.image} alt="" />` : html`<div class="blank"></div>`}
-            <span>${t.label}</span>
+            <span class="label"><span>${t.label}</span></span>
           </button>`,
         )}
       </div>

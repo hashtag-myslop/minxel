@@ -239,6 +239,7 @@
       cursor: pointer;
     }
     .studio-segments button[aria-checked="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    .studio-turn { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px 0; }
     .studio-name, .studio-field {
       font: inherit;
       border: none;
@@ -579,7 +580,17 @@
               <button role="radio" data-mode="tile">tile</button>
             </div>
             <p id="studio-texture-mode-note" class="studio-note"></p>
+            <!-- A quarter turn more each tap, in every mode. -->
+            <div class="studio-turn">
+              <span id="studio-texture-turned" class="studio-note"></span>
+              <span class="studio-buttons"><button id="studio-texture-turn">rotate 90°</button></span>
+            </div>
             <mx-range id="studio-texture-scale" label="texel size" min="1" max="64" step="1" unit="px" log></mx-range>
+            <!-- Tile mode only: where the pattern starts. -->
+            <div id="studio-texture-offsets">
+              <mx-range id="studio-texture-offset-x" label="x offset" min="-100" max="100" step="1" unit="%"></mx-range>
+              <mx-range id="studio-texture-offset-y" label="y offset" min="-100" max="100" step="1" unit="%"></mx-range>
+            </div>
           </div>
 
           <h3>shape</h3>

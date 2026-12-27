@@ -71,9 +71,11 @@ export interface Brush {
  *   rotation;
  * - `trim`: at its own scale, centered on each stamp, turned with the
  *   brush; the tip cuts a window out of it;
- * - `tile`: pinned to the canvas (never turned); strokes reveal it.
+ * - `tile`: pinned to the canvas (never turned by the brush), shifted by
+ *   the offsets; strokes reveal it.
  *
- * The tip's inner rotation never turns the texture.
+ * The tip's inner rotation never turns the texture; `turns` does, in any
+ * mode, before it's laid on.
  */
 export type TextureMode = "distort" | "trim" | "tile";
 
@@ -88,6 +90,15 @@ export interface BrushTexture {
   readonly mode?: TextureMode;
   /** Pixels a texel covers in trim and tile modes: 1 to `MAX_TEXTURE_SCALE`, whole (default 1). */
   readonly scale?: number;
+  /** Quarter turns clockwise, 0 to 3, before it's laid on (default 0). */
+  readonly turns?: number;
+  /**
+   * Tile mode: the pattern's shift right and down, as fractions (−1 to 1)
+   * of the turned texture's width and height, rounded to whole pixels
+   * (default 0).
+   */
+  readonly offsetX?: number;
+  readonly offsetY?: number;
 }
 
 /**

@@ -124,7 +124,12 @@ brush's _color slots_, chosen when drawing, not to fixed palette indices.
   canvas and doesn't turn with the brush (its own angle comes with the
   freeform wallpaper angle). Quarter turns of a texture are an editor
   operation (rotate the bitmap 90°), which also covers the "4 tile
-  orientations".
+  orientations", and also a per-brush setting in every mode (`turns`;
+  owner, 2026-12-27: redundant with the editor's, on purpose, so one
+  texture serves brushes at different turns).
+- **Tile offsets (owner, 2026-12-27):** x and y, −100 % to 100 % of the
+  texture's (turned) width and height, where the tiled pattern starts.
+  Rounded to whole pixels, so texel edges stay on pixel edges.
 - **Order of work:** (1) textures: the engine's stamp (distort, trim) and
   square tile modes, a texture library, the studio's textures tab with an
   editor that works roughly like the painter, and a few starter textures;
@@ -142,10 +147,15 @@ its center; texels repeat in every direction):
   rounded to whole pixels, so an unrotated texture lands exactly on the
   pixel grid), turned by the brush rotation;
 - _tile_: one texel is `scale` pixels, anchored at the canvas's top-left
-  corner, never turned.
+  corner moved by the offsets, never turned by the brush.
+
+Each mode sees the texture after its `turns` (clockwise; width and height
+swap for odd turns). The texels aren't copied: each lookup maps the turned
+coordinates back to the stored ones.
 
 **In the brush description** a texture is `{ width, height, texels, mode,
-scale }`, texels as base64 (one byte each; 0 = no paint, 1 = paint, other
+scale, turns?, offsetX?, offsetY? }` (turns 0–3, offsets as fractions −1
+to 1; left out when 0), texels as base64 (one byte each; 0 = no paint, 1 = paint, other
 values refused for now, reserved). Brushes stay self-contained, so a stroke
 record's snapshot needs nothing else. Pixel-perfect paths are masked too: a
 single-pixel stamp on a "no paint" texel paints nothing and breaks the
