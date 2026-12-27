@@ -196,7 +196,10 @@ export class MinxelDocument {
     this.#wasm.selectLayer(id);
   }
 
-  /** Show or hide a layer. Not recorded in history. */
+  /**
+   * Show or hide a layer. Not recorded in history. Hidden layers can't be
+   * drawn on, so the layer being drawn on can't be hidden mid-stroke.
+   */
   setLayerVisible(id: number, visible: boolean): void {
     this.#wasm.setLayerVisible(id, visible);
   }
@@ -231,6 +234,7 @@ export class MinxelDocument {
   // samples (so a recorded stroke replays exactly), and it ends with
   // endStroke.
 
+  /** Start an edit on the active layer. Throws if that layer is hidden. */
   beginEdit(): void {
     this.#wasm.beginEdit();
   }
@@ -259,7 +263,11 @@ export class MinxelDocument {
   // beginStroke, then addSamples as pen input arrives (any batch sizes, the
   // result is the same), then endStroke or cancelStroke.
 
-  /** Start a brush stroke on the active layer, painting palette index `color` (0 erases). */
+  /**
+   * Start a brush stroke on the active layer, painting palette index
+   * `color` (0 erases). Throws if that layer is hidden (with a message fit
+   * to show the user): hidden layers can't change.
+   */
   beginStroke(brush: Brush, color: number): void {
     this.#wasm.beginStroke(JSON.stringify(brush), color);
   }
@@ -316,7 +324,10 @@ export class MinxelDocument {
     }
   }
 
-  /** How many steps the active chain can undo and redo. */
+  /**
+   * How many steps the active chain can undo and redo right now: none on a
+   * hidden layer (hidden layers can't change).
+   */
   get historyDepth(): HistoryDepth {
     const [undo = 0, redo = 0] = this.#wasm.activeChainLengths();
     return { undo, redo };
@@ -325,7 +336,9 @@ export class MinxelDocument {
   /**
    * Undo on the active chain. Returns whether anything was undone. Undoing a
    * layer add follows the same selection rule as deleting: if the removed
-   * layer was active, the layer below it becomes active.
+   * layer was active, the layer below it becomes active. Throws if the
+   * chain is a hidden layer's (with a message fit to show the user); so
+   * does `redo`.
    */
   undo(): boolean {
     return this.#wasm.undo();

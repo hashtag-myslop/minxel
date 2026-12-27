@@ -30,7 +30,7 @@
 
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
-use crate::error::Error;
+use crate::error::{Error, LayerAction};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -255,8 +255,9 @@ impl Document {
         self.active().is_editing()
     }
 
-    /// (undo entries, redo entries) for any chain. `None` if the chain is a
-    /// layer that doesn't exist.
+    /// (undo entries, redo entries) for any chain, as stored. `None` if the
+    /// chain is a layer that doesn't exist. (What can be undone right now
+    /// is `active_history_lens`.)
     pub fn history_lens(&self, chain: Chain) -> Option<(usize, usize)> {
         match chain {
             Chain::Layer(id) => Some(self.layer(id)?.history().lens()),
@@ -265,14 +266,29 @@ impl Document {
         }
     }
 
+    /// How many steps undo and redo can take right now, on the active
+    /// chain: none if it's a hidden layer's (hidden layers can't change,
+    /// `Error::LayerHidden`) or a layer that doesn't exist.
+    pub fn active_history_lens(&self) -> (usize, usize) {
+        if self.chain_hidden(self.active_chain) {
+            return (0, 0);
+        }
+        self.history_lens(self.active_chain).unwrap_or((0, 0))
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.history_lens(self.active_chain)
-            .is_some_and(|(undo, _)| undo > 0)
+        self.active_history_lens().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history_lens(self.active_chain)
-            .is_some_and(|(_, redo)| redo > 0)
+        self.active_history_lens().1 > 0
+    }
+
+    /// Whether `chain` is a hidden layer's own history. Structural layer
+    /// operations (the layers chain) and the palette aren't: they act on
+    /// rows and swatches the user can see.
+    fn chain_hidden(&self, chain: Chain) -> bool {
+        matches!(chain, Chain::Layer(id) if self.layer(id).is_some_and(|l| !l.visible()))
     }
 
     // ----- undo / redo -----------------------------------------------------
@@ -290,6 +306,14 @@ impl Document {
 
     fn step(&mut self, undo: bool) -> Result<bool, Error> {
         self.ensure_idle()?;
+        if self.chain_hidden(self.active_chain) {
+            let action = if undo {
+                LayerAction::Undo
+            } else {
+                LayerAction::Redo
+            };
+            return Err(Error::LayerHidden(action));
+        }
         let changed = match self.active_chain {
             Chain::Layer(id) => {
                 // Look the index up first: `self.layers[...]` borrows `self`
@@ -339,8 +363,14 @@ impl Document {
     }
 
     /// Show or hide a layer. View state only, not recorded in history.
+    ///
+    /// The layer being drawn on can't be hidden mid-stroke (hidden layers
+    /// can't be drawn on: `begin_edit`); other layers can, any time.
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), Error> {
         let i = self.index_of(id)?;
+        if !visible && id == self.active_layer {
+            self.ensure_idle()?;
+        }
         if self.layers[i].visible() != visible {
             self.layers[i].set_visible(visible);
             self.layers_changed();
@@ -350,8 +380,11 @@ impl Document {
 
     // ----- pixel edits (active layer's chain) ------------------------------
 
-    /// Start an edit (usually one stroke) on the active layer.
+    /// Start an edit (usually one stroke) on the active layer. Refused if
+    /// that layer is hidden (`Error::LayerHidden`). Every pixel edit, brush
+    /// strokes included, starts here, so the rule holds for all of them.
     pub fn begin_edit(&mut self) -> Result<(), Error> {
+        self.ensure_shown(LayerAction::Draw)?;
         self.active_mut().begin_edit()?;
         self.chain_before_edit = Some(self.active_chain);
         self.active_chain = Chain::Layer(self.active_layer);
@@ -436,6 +469,14 @@ impl Document {
     pub fn begin_stroke(&mut self, brush: &Brush, color: u8) -> Result<(), Error> {
         brush.validate()?;
         self.check_pixel_color(color)?;
+        // Checked here too (`begin_edit` checks it as well), to name the
+        // refused action as the user would: erasing or drawing.
+        let action = if color == TRANSPARENT {
+            LayerAction::Erase
+        } else {
+            LayerAction::Draw
+        };
+        self.ensure_shown(action)?;
         // Build the stroke before opening the edit, so nothing about the
         // document has changed if building it were ever to fail.
         let mut stroke = Box::new(Stroke::new(brush.clone()));
@@ -945,6 +986,18 @@ impl Document {
         &mut self.layers[i]
     }
 
+    /// Refuse `action` if the active layer is hidden (hidden layers can't
+    /// change: `Error::LayerHidden`). For pixel edits, which always go to
+    /// the active layer; undo and redo check the active chain's layer
+    /// instead (`chain_hidden`), which may not be a layer at all.
+    fn ensure_shown(&self, action: LayerAction) -> Result<(), Error> {
+        if self.active().visible() {
+            Ok(())
+        } else {
+            Err(Error::LayerHidden(action))
+        }
+    }
+
     /// Most operations must wait until the current stroke ends.
     fn ensure_idle(&self) -> Result<(), Error> {
         if self.is_editing() {
@@ -1359,6 +1412,99 @@ mod tests {
         assert_eq!(d.layers_version(), l);
         d.set_layer_visible(id, false).unwrap();
         assert_ne!(d.layers_version(), l);
+    }
+
+    #[test]
+    fn hidden_layers_cannot_be_drawn_on() {
+        let mut d = doc();
+        let id = d.active_layer();
+        d.set_layer_visible(id, false).unwrap();
+        let before = d.revision();
+        // Neither a pixel edit nor a brush stroke can start, and nothing
+        // about the document changes (it can still be edited after).
+        assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
+        assert_eq!(
+            d.begin_stroke(&round_brush(6.0), 1),
+            Err(Error::LayerHidden(LayerAction::Draw))
+        );
+        let refused = d.begin_stroke(&round_brush(6.0), TRANSPARENT);
+        assert_eq!(refused, Err(Error::LayerHidden(LayerAction::Erase)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "can't erase, selected layer is hidden"
+        );
+        assert!(!d.is_editing());
+        assert_eq!(d.revision(), before);
+        // Shown again, it can.
+        d.set_layer_visible(id, true).unwrap();
+        dot(&mut d, 3, 4, 1);
+        assert_eq!(pixel(&d, id, 3, 4), 1);
+    }
+
+    #[test]
+    fn hidden_layers_cannot_be_undone_or_redone() {
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        dot(&mut d, 2, 2, 1);
+        d.undo().unwrap(); // one to undo, one to redo
+        assert_eq!(d.active_history_lens(), (1, 1));
+        d.set_layer_visible(id, false).unwrap();
+        // Nothing can be undone or redone, and trying changes nothing.
+        assert_eq!(d.active_history_lens(), (0, 0));
+        assert!(!d.can_undo() && !d.can_redo());
+        assert_eq!(d.undo(), Err(Error::LayerHidden(LayerAction::Undo)));
+        assert_eq!(d.redo(), Err(Error::LayerHidden(LayerAction::Redo)));
+        assert_eq!(pixel(&d, id, 1, 1), 1);
+        assert_eq!(pixel(&d, id, 2, 2), 0);
+        assert_eq!(d.history_lens(Chain::Layer(id)), Some((1, 1))); // kept
+        // Shown again, both work.
+        d.set_layer_visible(id, true).unwrap();
+        assert!(d.redo().unwrap());
+        assert!(d.undo().unwrap() && d.undo().unwrap());
+        assert_eq!(pixel(&d, id, 1, 1), 0);
+    }
+
+    #[test]
+    fn a_hidden_layer_leaves_palette_and_layer_list_undo_alone() {
+        // Only the hidden layer's own history is locked: the palette and the
+        // layer list are what the user sees, so their undo and redo work.
+        let mut d = doc();
+        let hidden = d.active_layer();
+        let other = d.add_layer().unwrap();
+        d.select_layer(hidden).unwrap();
+        d.set_layer_visible(hidden, false).unwrap();
+
+        d.set_color(1, RED).unwrap(); // the palette chain
+        assert_eq!(d.active_history_lens(), (1, 0));
+        assert!(d.undo().unwrap());
+        assert_eq!(d.palette().color(1), Some(INK));
+
+        d.rename_layer(other, "sky".into()).unwrap(); // the layers chain
+        assert_eq!(d.active_history_lens().0, 2); // the add, and the rename
+        assert!(d.undo().unwrap());
+        assert_eq!(d.layer(other).unwrap().name(), "Layer 2");
+
+        // Back on the hidden layer's chain, a refusal changes nothing.
+        d.select_layer(hidden).unwrap();
+        let before = d.revision();
+        assert!(d.undo().is_err());
+        assert_eq!(d.revision(), before);
+    }
+
+    #[test]
+    fn the_layer_being_drawn_on_cannot_be_hidden() {
+        let mut d = doc();
+        let bottom = d.active_layer();
+        let top = d.add_layer().unwrap();
+        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        assert_eq!(d.set_layer_visible(top, false), Err(Error::EditInProgress));
+        assert!(d.layer(top).unwrap().visible());
+        // Other layers can be hidden mid-stroke, and the stroke goes on.
+        d.set_layer_visible(bottom, false).unwrap();
+        d.add_samples(&[pen(10.0, 10.0)]).unwrap();
+        assert!(d.end_stroke().unwrap());
+        assert_eq!(pixel(&d, top, 10, 10), 1);
     }
 
     #[test]

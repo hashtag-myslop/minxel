@@ -453,6 +453,10 @@ async function main() {
     /** Whether this gesture grabbed the canvas mid snap-glide. If so, it may
      * snap without the usual zoom-out test (see snapToFitIfZoomedOut). */
     interruptedSnap: boolean;
+    /** Whether its first finger's stroke was refused (say, on a hidden
+     * layer), showing why. If a second finger then makes it a pinch or a
+     * tap, that finger was never drawing: the message goes. */
+    strokeRefused: boolean;
   } | null = null;
 
   /**
@@ -536,6 +540,7 @@ async function main() {
         cancelled: false,
         usedUp,
         interruptedSnap: renderer.isAnimating,
+        strokeRefused: false,
       };
       gesture.landed.set(e.pointerId, at);
       touches.set(e.pointerId, at);
@@ -544,6 +549,11 @@ async function main() {
         // Never a stroke: the gesture began with a used-up finger.
       } else if (!penSeen && touches.size === 1 && !stroke) {
         startStroke(e, true);
+        gesture.strokeRefused = !stroke;
+      } else if (gesture.strokeRefused) {
+        // A second finger: not a refused stroke after all, but a gesture.
+        gesture.strokeRefused = false;
+        $("error").textContent = "";
       } else if (stroke?.fromTouch) {
         // A second finger arrived: the first one was starting a gesture, not
         // a stroke. Take the stroke back without leaving history behind.
