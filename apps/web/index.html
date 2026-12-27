@@ -179,7 +179,7 @@
     }
     .studio h3 { margin-top: 8px; }
     .studio-buttons { display: inline-flex; gap: 1px; flex-wrap: wrap; }
-    .studio-buttons button, .studio-buttons [disabled] {
+    .studio-buttons button {
       font: inherit;
       font-size: 12px;
       border: none;
@@ -200,7 +200,14 @@
     }
     .studio-name { font-size: 16px; margin: 6px; }
     .studio-field { flex: 1; font-size: 13px; }
-    .studio-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; font-size: 12px; }
+    /* A list's + and trash: a slim bar like a panel's title bar. */
+    .studio-toolbar {
+      display: flex;
+      justify-content: flex-end;
+      background: var(--mx-title);
+      border-bottom: 1px solid var(--mx-line);
+      --mx-tap: 30px;
+    }
     .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
     .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
     /* Tabs: the open one joins the pane below it. */
@@ -400,18 +407,23 @@
           <button role="tab" data-tab="textures">textures</button>
         </div>
         <div data-pane="brushes">
-          <div class="studio-row studio-buttons">
-            <button id="studio-new" title="a copy of the selected brush">new</button>
-            <button id="studio-delete">delete</button>
-          </div>
+          <!-- + and trash, like a panel's title bar; a delete asks on this row. -->
+          <mx-ask id="studio-brush-ask">
+            <div class="studio-toolbar">
+              <mx-icon-button id="studio-new" icon="add" quiet label="new brush: a copy of the selected one"></mx-icon-button>
+              <mx-icon-button id="studio-delete" icon="trash" quiet label="delete brush"></mx-icon-button>
+            </div>
+          </mx-ask>
           <mx-tiles id="studio-brushes" columns="1" class="samples"></mx-tiles>
         </div>
         <div data-pane="tips">
-          <div class="studio-row">new: <span id="studio-tip-starters" class="studio-buttons"></span></div>
-          <div class="studio-row studio-buttons">
-            <button id="studio-tip-copy" title="a copy of the selected tip">copy</button>
-            <button id="studio-tip-delete">delete</button>
-          </div>
+          <mx-ask id="studio-tip-ask">
+            <div class="studio-toolbar">
+              <mx-icon-button id="studio-tip-copy" icon="add" quiet label="new tip: a copy of the selected one"></mx-icon-button>
+              <mx-icon-button id="studio-tip-delete" icon="trash" quiet label="delete tip"></mx-icon-button>
+            </div>
+          </mx-ask>
+          <p id="studio-tip-locked" class="studio-note">tips currently used by brushes cannot be deleted</p>
           <mx-tiles id="studio-tips" columns="3"></mx-tiles>
         </div>
         <div data-pane="textures">
@@ -462,7 +474,6 @@
         <!-- The selected tip. -->
         <div data-pane="tips">
           <input id="studio-tip-name" class="studio-name" aria-label="tip name" spellcheck="false" enterkeyhint="done">
-          <p id="studio-tip-users" class="studio-note"></p>
           <mx-tip-editor id="studio-tip-editor"></mx-tip-editor>
         </div>
 

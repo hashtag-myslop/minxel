@@ -13,9 +13,12 @@
  *     (size, spacing, pixel perfect); pressure (→ size and → density, each
  *     switchable without losing its curve, its controls folding away when
  *     off).
- *   - a **tip**: its name, which brushes use it (an edit changes them all),
- *     and the tip editor. New tips start from a few shapes; "copy" makes one
- *     to change on its own; a tip in use can't be deleted.
+ *   - a **tip**: its name and the tip editor (the pad lists the brushes
+ *     using it: an edit changes them all). "+" copies the selected tip, to
+ *     change on its own; a tip in use can't be deleted.
+ *
+ * Each list has a "+" and a trash can on a bar at its top; deleting asks
+ * on that bar (`<mx-ask>`), as deleting a layer does (owner).
  * - **try it**: a scratch pad, drawing with the pen's brush, size and
  *   rotation (the side bar's size and rotation sliders show over the pad,
  *   where they always are). With the tips tab open it also lists the
@@ -34,10 +37,9 @@
  * and is undone in the controls. Selecting a brush also makes it the pen's.
  */
 import type { Brush, MinxelCore, MinxelDocument, PressureCurve, StrokeSample } from "@minxel/core";
-import type { Curve, EditablePoint, Panel, Range, Tiles, TipEditor, Toggle } from "@minxel/ui";
+import type { Ask, Curve, EditablePoint, Panel, Range, Tiles, TipEditor, Toggle } from "@minxel/ui";
 import type { BrushLibrary, BrushSettings } from "./brush-library";
 import type { BrushPictures } from "./brush-pictures";
-import { TIP_STARTERS } from "./brushes";
 
 export interface StudioHost {
   core: MinxelCore;
@@ -85,8 +87,13 @@ export function createStudio(host: StudioHost): Studio {
   for (const button of tabButtons) {
     button.onclick = () => showTab(button.dataset.tab as Tab);
   }
+  /** Take away an unanswered delete question (it's then a "no"). */
+  function dismissAsks() {
+    for (const id of ["studio-brush-ask", "studio-tip-ask"]) el<Ask>(id).dismiss();
+  }
   function showTab(next: Tab) {
     if (next !== tab) tipEditor.resetHistory();
+    dismissAsks();
     tab = next;
     if (tab === "tips") followTip();
     for (const b of tabButtons) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
@@ -123,7 +130,7 @@ export function createStudio(host: StudioHost): Studio {
   el("studio-delete").onclick = async () => {
     const b = library.brush(brushId);
     if (!b || library.brushes.length <= 1) return;
-    if (!(await panel.ask(`delete brush “${b.name}”?`, "delete"))) return;
+    if (!(await el<Ask>("studio-brush-ask").ask(`delete brush “${b.name}”?`, "delete"))) return;
     const at = library.brushes.indexOf(b);
     library.deleteBrush(b.id);
     const next = library.brushes[Math.min(at, library.brushes.length - 1)];
@@ -230,28 +237,16 @@ export function createStudio(host: StudioHost): Studio {
   el<Tiles>("studio-tips").addEventListener("tile-select", (e) => {
     openTip((e as CustomEvent<{ id: string }>).detail.id);
   });
-  const starters = el("studio-tip-starters");
-  for (const starter of TIP_STARTERS) {
-    const button = document.createElement("button");
-    button.textContent = starter.name;
-    button.title = `a new tip, starting as a ${starter.name}`;
-    button.onclick = () => openTip(library.addTip(starter.name, starter.points));
-    starters.append(button);
-  }
+  // "+": a copy of the selected tip.
   el("studio-tip-copy").onclick = () => {
     const tip = library.tip(tipId);
-    if (!tip) return;
-    openTip(library.addTip(`${tip.name} copy`, tip.points));
+    if (tip) openTip(library.addTip(`${tip.name} copy`, tip.points));
   };
+  // The trash can is off while brushes use the tip (a note says so).
   el("studio-tip-delete").onclick = async () => {
     const tip = library.tip(tipId);
-    if (!tip) return;
-    const users = library.usersOf(tip.id);
-    if (users.length > 0) {
-      show(`tip “${tip.name}” is used by ${users.map((b) => b.name).join(", ")}`);
-      return;
-    }
-    if (!(await panel.ask(`delete tip “${tip.name}”?`, "delete"))) return;
+    if (!tip || library.usersOf(tip.id).length > 0) return;
+    if (!(await el<Ask>("studio-tip-ask").ask(`delete tip “${tip.name}”?`, "delete"))) return;
     const at = library.tips.indexOf(tip);
     library.deleteTip(tip.id);
     openTip(library.tips[Math.min(at, library.tips.length - 1)]?.id ?? "");
@@ -374,6 +369,7 @@ export function createStudio(host: StudioHost): Studio {
 
   el("studio-done").onclick = () => {
     tipEditor.resetHistory();
+    dismissAsks();
     panel.open = false;
     document.body.classList.remove("studio-open");
     library.save(); // don't wait for the pause
@@ -440,11 +436,8 @@ export function createStudio(host: StudioHost): Studio {
         tipEditor.points = tip.points;
         tipEditor.preview = pictures.tip(tip.points, 160);
         const users = library.usersOf(tip.id);
-        el("studio-tip-users").textContent =
-          users.length === 0
-            ? "no brush uses this tip yet."
-            : `used by ${users.map((x) => x.name).join(", ")}${users.length > 1 ? ": editing it changes them all (or copy it)." : "."}`;
         el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
+        el("studio-tip-locked").hidden = users.length === 0;
 
         // The pad's brushes: the tip's users, the selected one (the pen's) lit.
         const padList = el<Tiles>("studio-pad-brushes");

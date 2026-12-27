@@ -11,6 +11,7 @@
  * `<mx-palette>`, …). Call `applyTheme(LIGHT_THEME)` once to set the
  * colors and fonts they read.
  */
+import "./ask";
 import "./color-editor";
 import "./curve";
 import "./hotbar";
@@ -25,6 +26,7 @@ import "./tip-editor";
 import "./toggle";
 import "./vslider";
 
+export type { Ask } from "./ask";
 export { cssColor, fromHsv, type Hsv, toHsv } from "./color";
 export type { ColorEditor } from "./color-editor";
 export type { Curve, CurveValues } from "./curve";

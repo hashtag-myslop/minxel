@@ -11,14 +11,17 @@
  * - **Add** a point: tap a "+" in the middle of an edge.
  * - **Select** a point (tap): its corner radius gets a slider below, and a
  *   × beside it deletes it (a tip keeps at least one point).
- * - **Snap to grid** (a switch): dragged points land on a 1/16 grid, with
- *   finer grid lines shown; handy for putting a shape back exactly.
+ * - **Snap to grid** (a switch): dragged points land on a grid, shown as
+ *   finer lines; handy for clean shapes, or putting one back exactly. Its
+ *   density (`grid`: divisions across the tip box, 16 to start) has a slider
+ *   while snap is on (owner). The grid starts at the box's edges, so they
+ *   are always on it (and the centre too, for an even count).
  * - **Undo / redo** (buttons, or `undo()` / `redo()`): the edits made here,
  *   for as long as this tip is open. The host calls `resetHistory()` when
  *   it shows a different tip (or the editor is left), which forgets them.
  *
  * Properties: `points` (`{ x, y, radius? }[]`, in order around the shape),
- * `preview` (an image URL of the engine's rendering, covering −1 to 1
+ * `grid` (snap grid divisions across the tip box, 2 to 64), `preview` (an image URL of the engine's rendering, covering −1 to 1
  * units each way).
  *
  * Events: `tip-input` `{ points }` while a drag or slider moves (for live
@@ -41,8 +44,11 @@ export interface EditablePoint {
 const VIEW = 0.8;
 /** Points snap to multiples of this (tip units): tidy numbers, still fine. */
 const SNAP = 0.005;
-/** With snap to grid on: the grid points snap to (tip units). */
-const GRID = 1 / 16;
+/** The snap grid's density limits: divisions across the tip box. */
+const GRID_MIN = 2;
+const GRID_MAX = 64;
+/** Lines every quarter unit: the editor's background grid. */
+const QUARTERS = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75];
 /** The engine's limit on points per tip. */
 const MAX_POINTS = 256;
 
@@ -52,6 +58,7 @@ export class TipEditor extends LitElement {
     preview: { type: String },
     selected: { state: true },
     snap: { state: true },
+    grid: { type: Number },
     history: { state: true },
   };
 
@@ -61,6 +68,8 @@ export class TipEditor extends LitElement {
   declare selected: number;
   /** Whether dragged points snap to the grid. */
   declare snap: boolean;
+  /** The snap grid: this many divisions across the tip box (−0.5 to 0.5). */
+  declare grid: number;
   /**
    * The edit history: earlier outlines to go back to (`undo`, most recent
    * last) and undone ones to go forward to (`redo`). Replaced, not
@@ -79,6 +88,7 @@ export class TipEditor extends LitElement {
     this.preview = "";
     this.selected = -1;
     this.snap = false;
+    this.grid = 16;
     this.history = { undo: [], redo: [] };
   }
 
@@ -303,11 +313,14 @@ export class TipEditor extends LitElement {
     const svgEl = this.renderRoot.querySelector("svg");
     const box = svgEl?.getBoundingClientRect();
     if (!box || box.width === 0) return { x: 0, y: 0 };
-    const step = this.snap ? GRID : SNAP;
+    // Snapping to the grid counts steps from the box's edge (−0.5), so an
+    // odd count still has the edges on it; otherwise steps from 0.
+    const step = this.snap ? 1 / this.#divisions : SNAP;
+    const origin = this.snap ? -0.5 : 0;
     const at = (offset: number, size: number) => {
       const u = (offset / size) * 2 * VIEW - VIEW;
       // Rounded off after snapping: 3/16 should be 0.1875, not 0.18750000000000003.
-      const snapped = Number((Math.round(u / step) * step).toFixed(4));
+      const snapped = Number((origin + Math.round((u - origin) / step) * step).toFixed(4));
       return Math.min(VIEW, Math.max(-VIEW, snapped));
     };
     return { x: at(e.clientX - box.left, box.width), y: at(e.clientY - box.top, box.height) };
@@ -373,6 +386,17 @@ export class TipEditor extends LitElement {
     else emit(this, "tip-input", { points: this.points });
   }
 
+  /** The grid density in use: `grid`, kept to whole numbers in its limits. */
+  get #divisions(): number {
+    const g = Math.round(this.grid);
+    return Number.isFinite(g) ? Math.min(GRID_MAX, Math.max(GRID_MIN, g)) : 16;
+  }
+
+  #setGrid = (e: CustomEvent<{ value: number }>) => {
+    e.stopPropagation(); // the editor's own setting, not the host's range
+    this.grid = Math.round(e.detail.value);
+  };
+
   // ----- rendering -------------------------------------------------------------------
 
   override render() {
@@ -384,11 +408,23 @@ export class TipEditor extends LitElement {
       n >= 2 ? `M ${pts.map((p) => `${p.x} ${p.y}`).join(" L ")}${n >= 3 ? " Z" : ""}` : "";
     // Insert markers: the middle of every edge (2 points: just the one).
     const edges = n >= 3 ? n : n === 2 ? 1 : 0;
-    const gridLines = [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75];
-    // With snap on, the finer grid points snap to, faintly.
-    const fineLines = this.snap
-      ? Array.from({ length: 25 }, (_, i) => -0.75 + i * GRID).filter((g) => !gridLines.includes(g))
-      : [];
+    // Snap off: lines every quarter. Snap on: the snap grid, faintly, with
+    // the quarter lines that fall on it drawn stronger (a grid of 3 has
+    // none: only its own lines show, so none mislead).
+    const d = this.#divisions;
+    const onGrid = (g: number) => Math.abs((g + 0.5) * d - Math.round((g + 0.5) * d)) < 1e-6;
+    const gridLines = this.snap ? QUARTERS.filter(onGrid) : QUARTERS;
+    const fineLines: number[] = [];
+    if (this.snap) {
+      // Every grid line within the editing area: −0.5 + k/d for each whole
+      // k that lands between −VIEW and VIEW (minus the stronger ones).
+      const first = Math.ceil((0.5 - VIEW) * d - 1e-6);
+      const last = Math.floor((0.5 + VIEW) * d + 1e-6);
+      for (let k = first; k <= last; k++) {
+        const g = -0.5 + k / d;
+        if (!gridLines.some((q) => Math.abs(q - g) < 1e-6)) fineLines.push(g);
+      }
+    }
     const sel = pts[this.selected];
     return html`
       <div class="area" style="--view: ${VIEW}">
@@ -487,6 +523,21 @@ export class TipEditor extends LitElement {
           }}
         ></mx-toggle>
       </div>
+      ${
+        this.snap
+          ? html`<mx-range
+              class="grid-density"
+              label="grid divisions"
+              min=${GRID_MIN}
+              max=${GRID_MAX}
+              step="1"
+              log
+              .value=${d}
+              @range-input=${this.#setGrid}
+              @range-change=${this.#setGrid}
+            ></mx-range>`
+          : nothing
+      }
       <div class="tools">
         ${
           sel

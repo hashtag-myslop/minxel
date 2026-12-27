@@ -247,7 +247,7 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   of each row stays a target for selecting.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
-  the glass, then cancel / delete on their own row (`Panel.ask`). Deleting can also be undone.
+  the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.
@@ -270,11 +270,15 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     height); stroke (size, spacing from 0.01, pixel perfect); pressure →
     size and → density, each switchable: off ignores the curve but keeps
     it (owner: a future shortcut), and folds its controls away.
-  - a **tip**: name, which brushes use it, and the tip editor; new tips
-    from round / square / line / triangle / cross / v, copy, delete (only
-    when unused). Crossing or bent lines are one outline around them (the
-    cross and v starters show how); several shapes per tip was considered
-    (owner) and left for later, if the single outline proves limiting.
+  - a **tip**: name and the tip editor (the pad lists the brushes using
+    it, so no "used by" line). Several shapes or single-pixel polylines per
+    tip (a 1 px cross or V, like the two-point line) were considered and
+    pocketed (owner): textures come first.
+  - each list has a **+** (a copy of the selection) and a **trash can** on
+    a slim bar at its top; a delete asks on that bar, as a layer delete
+    asks on the layers panel's title bar (`<mx-ask>`, which both use). A
+    tip in use can't be deleted: its trash can is off and a note says
+    "tips currently used by brushes cannot be deleted".
   - the right column is a **scratch pad**, drawing with the pen's brush,
     size and rotation. It fills the column to the window's edge, under the
     side bar's size and rotation sliders (as the canvas is), and under the
@@ -301,7 +305,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
   add one, select a point for its corner radius, or its × to delete it; the
   engine's own rendering shows behind the outline, pixel-sharp. **Snap to
-  grid** puts dragged points on a 1/16 grid. **Undo / redo** (buttons, or
+  grid** puts dragged points on a grid, its density adjustable while snap is
+  on (2 to 64 divisions across the tip, 16 to start; anchored at the tip
+  box's edges, so thirds work too). **Undo / redo** (buttons, or
   ⌘Z / ⇧⌘Z in the tips tab) for as long as that tip is open: picking
   another tip or tab, or closing the studio, forgets it (owner).
 - **No page zoom:** double-tap and pinch zoom of the page are off (quick
