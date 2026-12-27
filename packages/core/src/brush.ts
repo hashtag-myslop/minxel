@@ -93,9 +93,8 @@ export interface BrushTexture {
   /** Quarter turns clockwise, 0 to 3, before it's laid on (default 0). */
   readonly turns?: number;
   /**
-   * Tile mode: the pattern's shift right and down, as fractions (−1 to 1)
-   * of the turned texture's width and height, rounded to whole pixels
-   * (default 0).
+   * Tile mode: the pattern's shift right and down, in whole texels of the
+   * turned texture, −512 to 512 (past its size it just repeats; default 0).
    */
   readonly offsetX?: number;
   readonly offsetY?: number;

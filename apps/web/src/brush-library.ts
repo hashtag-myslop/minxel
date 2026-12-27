@@ -86,7 +86,7 @@ export interface BrushSettings {
   readonly textureScale: number;
   /** Quarter turns clockwise (0 to 3), in every mode. */
   readonly textureTurns: number;
-  /** Tile mode's shift right and down, in % of the (turned) texture's size, −100 to 100. */
+  /** Tile mode's shift right and down, in whole texels of the (turned) texture. */
   readonly textureOffsetX: number;
   readonly textureOffsetY: number;
 }
@@ -660,8 +660,8 @@ export function laidOn(t: TextureAsset, s: BrushSettings): BrushTexture {
     mode: s.textureMode,
     scale: s.textureScale,
     turns: s.textureTurns,
-    offsetX: s.textureOffsetX / 100, // the engine takes fractions
-    offsetY: s.textureOffsetY / 100,
+    offsetX: s.textureOffsetX,
+    offsetY: s.textureOffsetY,
   };
 }
 

@@ -588,8 +588,9 @@
             <mx-range id="studio-texture-scale" label="texel size" min="1" max="64" step="1" unit="px" log></mx-range>
             <!-- Tile mode only: where the pattern starts. -->
             <div id="studio-texture-offsets">
-              <mx-range id="studio-texture-offset-x" label="x offset" min="-100" max="100" step="1" unit="%"></mx-range>
-              <mx-range id="studio-texture-offset-y" label="y offset" min="-100" max="100" step="1" unit="%"></mx-range>
+              <!-- In texels; brush-studio.ts sets the range to the texture's size. -->
+              <mx-range id="studio-texture-offset-x" label="x offset" step="1" ticks></mx-range>
+              <mx-range id="studio-texture-offset-y" label="y offset" step="1" ticks></mx-range>
             </div>
           </div>
 

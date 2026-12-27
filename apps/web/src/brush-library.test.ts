@@ -245,11 +245,11 @@ describe("BrushLibrary", () => {
     const texture = lib.resolve("round")?.texture;
     expect(texture).toMatchObject({ width: 2, height: 2, mode: "trim", scale: 3 });
     expect(lib.textureUsers("checker").map((b) => b.id)).toEqual(["round"]);
-    // Turns and offsets reach the engine, offsets as fractions; it refuses past 100 %.
-    const turned = { textureTurns: 3, textureOffsetX: 50, textureOffsetY: -25 };
+    // Turns and offsets (whole texels) reach the engine, which refuses past 512.
+    const turned = { textureTurns: 3, textureOffsetX: 1, textureOffsetY: -2 };
     expect(lib.updateBrush("round", { settings: turned })).toBeNull();
-    expect(lib.resolve("round")?.texture).toMatchObject({ turns: 3, offsetX: 0.5, offsetY: -0.25 });
-    expect(lib.updateBrush("round", { settings: { textureOffsetX: 150 } })).toContain("offset");
+    expect(lib.resolve("round")?.texture).toMatchObject({ turns: 3, offsetX: 1, offsetY: -2 });
+    expect(lib.updateBrush("round", { settings: { textureOffsetX: 600 } })).toContain("offset");
     // An edit reaches every user; one the engine refuses changes nothing.
     const stripes = { width: 2, height: 1, texels: encodeTexels(Uint8Array.of(1, 0)) };
     expect(lib.updateTexture("checker", { pixels: stripes })).toBeNull();

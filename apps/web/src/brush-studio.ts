@@ -657,8 +657,21 @@ export function createStudio(host: StudioHost): Studio {
       scale.value = s.textureScale;
       scale.hidden = s.textureMode === "distort"; // distort fits the box instead
       el("studio-texture-offsets").hidden = s.textureMode !== "tile"; // the others follow the stamp
-      el<Range>("studio-texture-offset-x").value = s.textureOffsetX;
-      el<Range>("studio-texture-offset-y").value = s.textureOffsetY;
+      // Offsets go as far as the texture's own size either way (past it the
+      // pattern only repeats): its turned width for x, height for y.
+      if (texture) {
+        const odd = s.textureTurns % 2 === 1;
+        const spans: [string, number, number][] = [
+          ["studio-texture-offset-x", odd ? texture.height : texture.width, s.textureOffsetX],
+          ["studio-texture-offset-y", odd ? texture.width : texture.height, s.textureOffsetY],
+        ];
+        for (const [id, side, value] of spans) {
+          const range = el<Range>(id);
+          range.min = -side;
+          range.max = side;
+          range.value = value;
+        }
+      }
       el("studio-texture-turned").textContent =
         s.textureTurns === 0 ? "upright" : `turned ${s.textureTurns * 90}°`;
       for (const p of PRESSURE) {

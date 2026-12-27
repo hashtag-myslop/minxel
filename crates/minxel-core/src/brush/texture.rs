@@ -20,8 +20,8 @@
 //! In every mode the texture can first be turned a quarter at a time
 //! (`turns`, clockwise; owner, 2026-12-27: as the texture editor's
 //! "rotate 90°", but per brush). Everything above then sees the turned
-//! texture: its width and height swap for odd turns, and tile offsets are
-//! fractions of the turned size.
+//! texture: its width and height swap for odd turns, and tile offsets
+//! count the turned texture's texels.
 //!
 //! In every mode the tip's *inner* rotation leaves the texture alone: it
 //! turns the tip, so it changes the shape the texture is cut into (owner,
@@ -59,14 +59,15 @@ pub struct Texture {
     /// laid on (any mode).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub turns: u8,
-    /// Tile mode: the pattern's shift right and down, as fractions of the
-    /// (turned) texture's width and height, −1 to 1 (−100 % to 100 %),
-    /// rounded to whole pixels so texel edges stay on pixel edges. Other
-    /// modes ignore them.
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub offset_x: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub offset_y: f64,
+    /// Tile mode: the pattern's shift right and down, in whole texels of
+    /// the (turned) texture (owner, 2026-12-27: a 5-wide texture shifts up
+    /// to 5 either way; past its own size it only repeats, so any value up
+    /// to [`MAX_TEXTURE_SIDE`] is taken, and resizing a texture never
+    /// makes a brush's offset invalid). Other modes ignore them.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub offset_x: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub offset_y: i32,
 }
 
 /// One painted texel, laid on with every option at its default: a texture
@@ -80,8 +81,8 @@ impl Default for Texture {
             mode: TextureMode::default(),
             scale: 1,
             turns: 0,
-            offset_x: 0.0,
-            offset_y: 0.0,
+            offset_x: 0,
+            offset_y: 0,
         }
     }
 }
@@ -90,8 +91,8 @@ fn is_zero(n: &u8) -> bool {
     *n == 0
 }
 
-fn is_zero_f64(n: &f64) -> bool {
-    *n == 0.0
+fn is_zero_i32(n: &i32) -> bool {
+    *n == 0
 }
 
 fn one() -> u32 {
@@ -127,12 +128,12 @@ impl Texture {
         if self.turns > 3 {
             return Some("texture turns must be 0 to 3 (quarter turns)");
         }
-        // `contains` is false for NaN, so this refuses that too.
+        let side = MAX_TEXTURE_SIDE as i32;
         if ![self.offset_x, self.offset_y]
             .iter()
-            .all(|o| (-1.0..=1.0).contains(o))
+            .all(|o| (-side..=side).contains(o))
         {
-            return Some("texture offsets must be −100 % to 100 %");
+            return Some("texture offsets must be −512 to 512 texels");
         }
         None
     }
@@ -219,12 +220,9 @@ impl Texture {
                     .after(Affine::translation(origin.scale(-1.0)))
             }
             // Placed: from the canvas's corner moved by the offsets (whole
-            // pixels), `scale` pixels a texel.
+            // texels, so whole pixels), `scale` pixels a texel.
             TextureMode::Tile => {
-                let shift = Vec2::new(
-                    libm::round(self.offset_x * width as f64 * scale),
-                    libm::round(self.offset_y * height as f64 * scale),
-                );
+                let shift = Vec2::new(self.offset_x as f64 * scale, self.offset_y as f64 * scale);
                 Affine::scaling(1.0 / scale, 1.0 / scale)
                     .after(Affine::translation(shift.scale(-1.0)))
             }
@@ -504,24 +502,25 @@ mod tests {
     }
 
     #[test]
-    fn tile_offsets_shift_the_pattern_by_whole_pixels() {
-        // A 4-wide texture, first texel painted, 2 px a texel: 25 % right
-        // is 2 px, so the paint moves from pixels 0–1 to 2–3.
+    fn tile_offsets_shift_the_pattern_by_whole_texels() {
+        // A 4-wide texture, first texel painted, 2 px a texel: one texel
+        // right is 2 px, so the paint moves from pixels 0–1 to 2–3.
         let t = Texture {
-            offset_x: 0.25,
+            offset_x: 1,
             ..texture(&["#...", "#..."], TextureMode::Tile, 2)
         };
         let mask = t.for_stamp(Vec2::new(0.0, 0.0), 1.0, 0.0, (1.0, 1.0));
         assert!(!mask.paints(1, 0) && mask.paints(2, 0) && mask.paints(3, 0));
-        // 10 % (0.8 px) rounds to 1 px: texel edges stay on pixel edges.
-        let t = Texture { offset_x: 0.1, ..t };
-        let mask = t.for_stamp(Vec2::new(0.0, 0.0), 1.0, 0.0, (1.0, 1.0));
-        assert!(!mask.paints(0, 0) && mask.paints(1, 0) && mask.paints(2, 0) && !mask.paints(3, 0));
-        // −100 % is a whole texture: back where it started.
+        // Down too, and left: −1 texel puts the paint at pixels 6–7.
         let t = Texture {
-            offset_x: -1.0,
+            offset_x: -1,
+            offset_y: 1,
             ..t
         };
+        let mask = t.for_stamp(Vec2::new(0.0, 0.0), 1.0, 0.0, (1.0, 1.0));
+        assert!(mask.paints(6, 0) && mask.paints(7, 3) && !mask.paints(0, 0));
+        // A whole texture's width is back where it started.
+        let t = Texture { offset_x: -4, ..t };
         let mask = t.for_stamp(Vec2::new(0.0, 0.0), 1.0, 0.0, (1.0, 1.0));
         assert!(mask.paints(0, 0) && !mask.paints(2, 0));
     }
@@ -575,11 +574,11 @@ mod tests {
             ..ok.clone()
         }));
         assert!(bad(Texture {
-            offset_y: 1.5,
+            offset_y: 513,
             ..ok.clone()
         }));
         assert!(bad(Texture {
-            offset_x: f64::NAN,
+            offset_x: -513,
             ..ok
         }));
     }
@@ -596,12 +595,12 @@ mod tests {
         // Turns and offsets only when set.
         let turned = Texture {
             turns: 1,
-            offset_x: 0.5,
+            offset_x: -2,
             ..t
         };
         let json = serde_json::to_string(&turned).unwrap();
         assert!(
-            json.ends_with(r#""scale":3,"turns":1,"offsetX":0.5}"#),
+            json.ends_with(r#""scale":3,"turns":1,"offsetX":-2}"#),
             "{json}"
         );
         assert_eq!(serde_json::from_str::<Texture>(&json).unwrap(), turned);

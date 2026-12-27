@@ -7,7 +7,10 @@
  * `step` (values snap to it), and `log` for settings that span orders of
  * magnitude (each bit of travel multiplies the value by the same factor,
  * so small values keep their precision). `unit` follows the shown value
- * (e.g. "px", "°"); `digits` is how many decimals it shows.
+ * (e.g. "px", "°"); `digits` is how many decimals it shows. `ticks` marks
+ * each step on the bar, when there are few enough steps to tell apart
+ * (MAX_TICKS), so it's plain the handle jumps between them (owner: a
+ * small texture's offsets).
  *
  * The value is a text field too: tap it and type an exact number (clamped
  * to min–max; Escape keeps the old one).
@@ -19,6 +22,9 @@
 import { css, html, LitElement } from "lit";
 import { base, emit, handle } from "./shared";
 
+/** `ticks` marks at most this many steps; more would blur into a band. */
+const MAX_TICKS = 33;
+
 export class Range extends LitElement {
   static override properties = {
     label: { type: String },
@@ -29,6 +35,7 @@ export class Range extends LitElement {
     log: { type: Boolean },
     unit: { type: String },
     digits: { type: Number },
+    ticks: { type: Boolean },
     disabled: { type: Boolean, reflect: true },
   };
 
@@ -41,6 +48,8 @@ export class Range extends LitElement {
   declare log: boolean;
   declare unit: string;
   declare digits: number;
+  /** Mark each step on the bar (linear scales, up to MAX_TICKS steps). */
+  declare ticks: boolean;
   declare disabled: boolean;
 
   constructor() {
@@ -53,6 +62,7 @@ export class Range extends LitElement {
     this.log = false;
     this.unit = "";
     this.digits = 0;
+    this.ticks = false;
     this.disabled = false;
   }
 
@@ -111,6 +121,16 @@ export class Range extends LitElement {
         top: 50%;
         background: var(--mx-ink);
       }
+      /* A step's mark: a short line across the track, under the handle. */
+      .tick {
+        position: absolute;
+        top: 50%;
+        width: 2px;
+        height: 10px;
+        transform: translate(-50%, -50%);
+        background: var(--mx-line);
+        pointer-events: none;
+      }
     `,
   ];
 
@@ -138,6 +158,15 @@ export class Range extends LitElement {
     // Snapping can produce float noise (0.30000000000000004): round it off.
     const tidy = Number(snapped.toFixed(10));
     return Math.min(this.max, Math.max(this.min, tidy));
+  }
+
+  /** Where each step's tick goes (0 to 1), or none if not wanted or too many. */
+  #tickPositions(): number[] {
+    const { min, max, step } = this;
+    if (!this.ticks || this.log || step <= 0 || max <= min) return [];
+    const count = Math.round((max - min) / step) + 1;
+    if (count > MAX_TICKS) return [];
+    return Array.from({ length: count }, (_, i) => i / (count - 1));
   }
 
   #shown(): string {
@@ -215,6 +244,9 @@ export class Range extends LitElement {
         @lostpointercapture=${() => emit(this, "range-change", { value: this.value })}
       >
         <div class="track"></div>
+        ${this.#tickPositions().map(
+          (t) => html`<div class="tick" style="left: calc(11px + ${t} * (100% - 22px))"></div>`,
+        )}
         <div
           class="handle"
           style="left: calc(11px + ${this.#position(this.value)} * (100% - 22px))"

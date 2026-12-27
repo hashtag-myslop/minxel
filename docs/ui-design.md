@@ -368,8 +368,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   stamp, turning with the brush) and **tile** (fixed to the canvas), and a
   whole-number **texel size** for trim and tile. **Rotate 90°** turns the
   texture a quarter clockwise for this brush, in any mode (owner: on
-  purpose as well as the editor's), and tile mode has **x / y offsets**
-  (−100 % to 100 % of the texture's size). The **textures tab** works
+  purpose as well as the editor's), and tile mode has **x / y offsets** in
+  whole texels, as far as the texture's own width / height either way,
+  with a tick at each texel when there are few enough to tell apart. The **textures tab** works
   as the tips tab: tiles, "+" (a copy; a blank 128×128 if none are left),
   a trash can that's off while brushes use the texture, the pad's list of
   "brushes that use this texture" (one unused is tried on the pen's
