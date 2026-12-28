@@ -33,13 +33,11 @@ I'm letting you mostly take the wheel on this one, but I would appreciate explan
 
 # Work Process
 
-we will set up a git repo that publishes to an organization of which I am an owner
-
-once we've set up the basic project, feature implementation will proceed roughly along this workflow:
+feature implementation proceeds roughly along this workflow:
 
 - branch off new feature
 - iterate and implement
-- once I've tested the new version to my satisfaction, I will do an initial approval
+- once I've tested the new version to my satisfaction, I'll approve
 - then you spin up a new agent for a full review before the PR. This agent should audit updates for the following:
   - SWE best practices, design patterns, ownership & contracts & boundaries,
   - performance, maintainability, extensibility and scaleability, as well as if they are as small as is reasonable while accomplishing their goals and being safe.
