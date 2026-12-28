@@ -22,12 +22,18 @@
 //! on, a write lands only where there's already paint, and never writes
 //! transparency, so whatever draws on the layer (a brush, a line, a pixel)
 //! can only recolor it.
+//!
+//! What shows paint depends on the palette (a color replaced by
+//! transparency shows nothing), which the layer doesn't have: the document
+//! hands each edit the palette's `PaintMask` when it begins. The palette
+//! can't change during an edit, so the mask holds for all of it.
 
-use std::cell::OnceCell;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::error::Error;
 use crate::history::{History, Revert};
+use crate::palette::PaintMask;
 use crate::raster::{Raster, TileSlot};
 
 /// `draw_line` rejects any endpoint with an x or y beyond ±this value. Such
@@ -56,10 +62,12 @@ pub enum Lock {
     /// 2026-12-28). Steps that only recolor (every stroke made under the
     /// lock, for one) still undo and redo.
     ///
-    /// "Paint" is any pixel whose palette index isn't 0 (transparent),
-    /// whatever color its swatch shows. So a color replaced by transparency
-    /// (`Document::remove_color_replacing`), whose pixels keep their index
-    /// but show nothing, still counts as paint here.
+    /// "Paint" is any pixel that shows a color: not index 0, and not a
+    /// color replaced by transparency (`Document::remove_color_replacing`),
+    /// whose pixels keep their index but show nothing. Those count as empty
+    /// (owner, 2026-12-28): what's protected is what the user sees. (A
+    /// pixel's index changes only when it's drawn on; the planned culling,
+    /// where history is given up anyway, will rewrite them to 0.)
     Alpha,
     /// **Full lock:** the pixels can't change at all: no drawing, no
     /// erasing, no undo or redo, as on a hidden layer (owner, 2026-12-27).
@@ -95,42 +103,52 @@ impl Lock {
 pub(crate) struct TileEdit {
     pub(crate) tiles: Vec<(usize, TileSlot)>,
     /// Whether applying this entry leaves the layer's paint where it is
-    /// (`keeps_paint`), worked out the first time it's asked, then kept.
+    /// (`keeps_paint`), with the palette mask it was worked out under:
+    /// worked out the first time it's asked, then kept until the mask
+    /// changes.
     ///
-    /// Keeping it is safe because the answer never changes. When asked,
-    /// the entry is next in line (undo's or redo's), and the layer's tiles
-    /// are then always exactly the entry's other side: the state it was
-    /// made from, or undone from. (Between edits, a layer's pixels change
-    /// only through its own history, and a pending edit is either ended,
-    /// becoming the newest entry, or cancelled, putting the tiles back.)
-    /// Applying the entry swaps the two sides, and comparing paint is the
-    /// same either way round, so the answer is the same for its undo and
-    /// its redo, every time.
+    /// For a given mask the answer never changes. When asked, the entry is
+    /// next in line (undo's or redo's), and the layer's tiles are then
+    /// always exactly the entry's other side: the state it was made from,
+    /// or undone from. (Between edits, a layer's pixels change only through
+    /// its own history, and a pending edit is either ended, becoming the
+    /// newest entry, or cancelled, putting the tiles back.) Applying the
+    /// entry swaps the two sides, and comparing paint is the same either
+    /// way round, so the answer is the same for its undo and its redo. Only
+    /// the palette can change it, by changing which colors show nothing:
+    /// hence the mask, kept to compare.
     ///
     /// Asked on every check of what undo and redo can do (`active_history_lens`,
     /// read by the app whenever it redraws its buttons), which without this
     /// would compare every pixel of every tile the entry touched, each time.
-    keeps_paint: OnceCell<bool>,
+    keeps_paint: Cell<Option<(PaintMask, bool)>>,
 }
 
 impl TileEdit {
     pub(crate) fn new(tiles: Vec<(usize, TileSlot)>) -> TileEdit {
         TileEdit {
             tiles,
-            keeps_paint: OnceCell::new(),
+            keeps_paint: Cell::new(None),
         }
     }
 
     /// Whether applying this entry to `raster` (the layer's own, with this
     /// entry next in line) would leave its paint where it is (recoloring at
-    /// most): every stored tile has paint in exactly the pixels the
-    /// raster's tile has. Computed once (see the field).
-    fn keeps_paint(&self, raster: &Raster) -> bool {
-        *self.keeps_paint.get_or_init(|| {
-            self.tiles
-                .iter()
-                .all(|(index, slot)| Raster::same_paint(slot, raster.tile_slot(*index)))
-        })
+    /// most): every stored tile shows paint (per `paint`) in exactly the
+    /// pixels the raster's tile does. Kept for as long as `paint` is the
+    /// same (see the field).
+    fn keeps_paint(&self, raster: &Raster, paint: &PaintMask) -> bool {
+        if let Some((mask, keeps)) = self.keeps_paint.get()
+            && mask == *paint
+        {
+            return keeps;
+        }
+        let keeps = self
+            .tiles
+            .iter()
+            .all(|(index, slot)| Raster::same_paint(slot, raster.tile_slot(*index), paint));
+        self.keeps_paint.set(Some((*paint, keeps)));
+        keeps
     }
 }
 
@@ -150,10 +168,19 @@ pub struct Layer {
     lock: Lock,
     raster: Raster,
     history: History<TileEdit>,
-    /// `Some` while an edit is in progress: the original contents of every tile
-    /// the edit has touched so far, keyed by tile index. A `BTreeMap` keeps keys
-    /// sorted, so the resulting history entry is the same on every machine.
-    pending: Option<BTreeMap<usize, TileSlot>>,
+    /// `Some` while an edit is in progress.
+    pending: Option<Pending>,
+}
+
+/// What a layer keeps while an edit is in progress.
+#[derive(Debug)]
+struct Pending {
+    /// The original contents of every tile the edit has touched so far,
+    /// keyed by tile index. A `BTreeMap` keeps keys sorted, so the resulting
+    /// history entry is the same on every machine.
+    tiles: BTreeMap<usize, TileSlot>,
+    /// Which pixels show paint, for an alpha lock (see the module docs).
+    paint: PaintMask,
 }
 
 impl Layer {
@@ -214,12 +241,13 @@ impl Layer {
     }
 
     /// Whether the next undo (or, with `undo` false, redo) would leave the
-    /// layer's paint where it is (recoloring at most), as an alpha lock
-    /// requires. True when there's no such step: nothing would change.
-    pub(crate) fn next_step_keeps_paint(&self, undo: bool) -> bool {
+    /// layer's paint (per the palette's `paint` mask) where it is
+    /// (recoloring at most), as an alpha lock requires. True when there's
+    /// no such step: nothing would change.
+    pub(crate) fn next_step_keeps_paint(&self, undo: bool, paint: &PaintMask) -> bool {
         self.history
             .next(undo)
-            .is_none_or(|entry| entry.keeps_paint(&self.raster))
+            .is_none_or(|entry| entry.keeps_paint(&self.raster, paint))
     }
 
     /// Read-only access to the pixels.
@@ -235,11 +263,16 @@ impl Layer {
         &self.history
     }
 
-    pub(crate) fn begin_edit(&mut self) -> Result<(), Error> {
+    /// Start an edit. `paint` is the palette's `PaintMask`: which pixels
+    /// show paint, which an alpha lock keeps (see the module docs).
+    pub(crate) fn begin_edit(&mut self, paint: PaintMask) -> Result<(), Error> {
         if self.pending.is_some() {
             return Err(Error::EditInProgress);
         }
-        self.pending = Some(BTreeMap::new());
+        self.pending = Some(Pending {
+            tiles: BTreeMap::new(),
+            paint,
+        });
         Ok(())
     }
 
@@ -253,14 +286,22 @@ impl Layer {
         let Some((tile, offset)) = self.raster.locate(x as u32, y as u32) else {
             return Ok(());
         };
-        // Alpha lock: only recolor paint that's there (see `Lock::Alpha`).
-        let painted = self.raster.tile(tile).is_some_and(|t| t[offset] != 0);
-        if self.lock == Lock::Alpha && (value == 0 || !painted) {
-            return Ok(());
+        // Alpha lock: only recolor paint that's there, with a color that
+        // shows (see `Lock::Alpha`).
+        if self.lock == Lock::Alpha {
+            let paint = &pending.paint;
+            let painted = self
+                .raster
+                .tile(tile)
+                .is_some_and(|t| paint.shows(t[offset]));
+            if !painted || !paint.shows(value) {
+                return Ok(());
+            }
         }
         // On first touch, save the tile's original contents. `entry` looks
         // the key up once and `or_insert_with` only runs the copy if it's new.
         pending
+            .tiles
             .entry(tile)
             .or_insert_with(|| self.raster.tile_slot(tile).clone());
         self.raster.set(tile, offset, value);
@@ -276,9 +317,10 @@ impl Layer {
         if y < 0 || y >= height {
             return Ok(());
         }
-        // Alpha lock: never write transparency (see `Lock::Alpha`).
+        // Alpha lock: never write a color that shows nothing (see
+        // `Lock::Alpha`); `recolor_run` writes only over paint.
         let recolor = self.lock == Lock::Alpha;
-        if recolor && value == 0 {
+        if recolor && !pending.paint.shows(value) {
             return Ok(());
         }
         let (mut x, end) = (x0.max(0), x1.min(width));
@@ -291,11 +333,13 @@ impl Layer {
                 .locate(x as u32, y as u32)
                 .expect("clipped to canvas");
             pending
+                .tiles
                 .entry(tile)
                 .or_insert_with(|| self.raster.tile_slot(tile).clone());
             let len = (run_end - x) as usize;
             if recolor {
-                self.raster.recolor_run(tile, offset, len, value);
+                self.raster
+                    .recolor_run(tile, offset, len, value, &pending.paint);
             } else {
                 self.raster.fill_run(tile, offset, len, value);
             }
@@ -360,7 +404,7 @@ impl Layer {
     pub(crate) fn end_edit(&mut self) -> Result<bool, Error> {
         let pending = self.pending.take().ok_or(Error::NoEditInProgress)?;
         let mut tiles = Vec::new();
-        for (index, before) in pending {
+        for (index, before) in pending.tiles {
             self.raster.compact_tile(index);
             if *self.raster.tile_slot(index) != before {
                 tiles.push((index, before));
@@ -378,7 +422,7 @@ impl Layer {
     /// finger that becomes a two-finger zoom gesture.
     pub(crate) fn cancel_edit(&mut self) -> Result<(), Error> {
         let pending = self.pending.take().ok_or(Error::NoEditInProgress)?;
-        for (index, mut original) in pending {
+        for (index, mut original) in pending.tiles {
             self.raster.swap_tile(index, &mut original);
         }
         Ok(())
@@ -404,6 +448,11 @@ impl Layer {
 mod tests {
     use super::*;
 
+    /// What shows paint with nothing replaced by transparency: every index
+    /// but 0. (A layer has no palette; the document's tests cover
+    /// replacements.)
+    const PAINT: PaintMask = PaintMask::ALL_BUT_TRANSPARENT;
+
     fn layer() -> Layer {
         Layer::new(LayerId(1), "test".into(), 100, 100)
     }
@@ -412,8 +461,8 @@ mod tests {
     fn pixels_only_change_inside_an_edit() {
         let mut l = layer();
         assert_eq!(l.set_pixel(1, 1, 2), Err(Error::NoEditInProgress));
-        l.begin_edit().unwrap();
-        assert_eq!(l.begin_edit(), Err(Error::EditInProgress));
+        l.begin_edit(PAINT).unwrap();
+        assert_eq!(l.begin_edit(PAINT), Err(Error::EditInProgress));
         l.set_pixel(1, 1, 2).unwrap();
         assert!(l.end_edit().unwrap());
         assert_eq!(l.raster().get(1, 1), 2);
@@ -422,7 +471,7 @@ mod tests {
     #[test]
     fn one_edit_is_one_undo_step() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.draw_line((0, 0), (99, 99), 3).unwrap(); // crosses 2 tiles diagonally
         l.end_edit().unwrap();
         assert_eq!(l.history().lens(), (1, 0));
@@ -440,7 +489,7 @@ mod tests {
     #[test]
     fn fill_span_crosses_tiles_and_clips_to_the_canvas() {
         let mut l = layer(); // 100×100: tiles 0..64 and 64..100 across
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.fill_span(5, -10, 200, 3).unwrap(); // whole row, clipped both ends
         l.fill_span(-1, 0, 10, 3).unwrap(); // above the canvas: ignored
         l.fill_span(150, 0, 10, 3).unwrap(); // below: ignored
@@ -458,11 +507,11 @@ mod tests {
     #[test]
     fn cancel_restores_pixels_and_records_nothing() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.set_pixel(1, 1, 2).unwrap();
         l.end_edit().unwrap();
 
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.draw_line((0, 1), (99, 1), 3).unwrap(); // overwrites (1, 1) too
         l.cancel_edit().unwrap();
         assert_eq!(l.raster().get(1, 1), 2);
@@ -474,7 +523,7 @@ mod tests {
     #[test]
     fn no_op_edit_records_nothing() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.set_pixel(5, 5, 0).unwrap(); // transparent onto transparent
         assert!(!l.end_edit().unwrap());
         assert_eq!(l.history().lens(), (0, 0));
@@ -483,7 +532,7 @@ mod tests {
     #[test]
     fn off_canvas_pixels_are_ignored() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.draw_line((-50, 10), (150, 10), 1).unwrap();
         l.end_edit().unwrap();
         assert_eq!(l.raster().get(0, 10), 1);
@@ -493,7 +542,7 @@ mod tests {
     #[test]
     fn absurd_coordinates_are_rejected() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         // i32::MIN is the tricky one: its absolute value doesn't fit in an i32.
         for (from, to) in [
             ((0, 0), (i32::MAX, 0)),
@@ -514,11 +563,11 @@ mod tests {
     #[test]
     fn alpha_lock_only_recolors_paint() {
         let mut l = layer();
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.fill_span(5, 0, 10, 1).unwrap(); // paint at x 0..10 of row 5
         l.end_edit().unwrap();
         l.set_lock(Lock::Alpha);
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.fill_span(5, 5, 80, 2).unwrap(); // crosses into empty pixels and an empty tile
         l.set_pixel(20, 20, 2).unwrap(); // empty: stays empty
         l.set_pixel(1, 5, 0).unwrap(); // erasing: refused
@@ -530,33 +579,36 @@ mod tests {
         assert!(l.raster().tile(1).is_none(), "no tile made to hold nothing");
         // That stroke only recolored, so it may be undone and redone; the
         // first, which added the paint, may not.
-        assert!(l.next_step_keeps_paint(true));
+        assert!(l.next_step_keeps_paint(true, &PAINT));
         assert!(l.undo());
-        assert!(!l.next_step_keeps_paint(true));
-        assert!(l.next_step_keeps_paint(false));
+        assert!(!l.next_step_keeps_paint(true, &PAINT));
+        assert!(l.next_step_keeps_paint(false, &PAINT));
     }
 
     #[test]
     fn keeping_paint_means_the_same_pixels_whatever_their_colors() {
         let mut l = layer();
-        assert!(l.next_step_keeps_paint(true), "no step: nothing changes");
+        assert!(
+            l.next_step_keeps_paint(true, &PAINT),
+            "no step: nothing changes"
+        );
         // Paint, then recolor, then erase one pixel and paint another
         // (the same amount of paint, moved).
         for (x, value) in [(3, 1), (3, 2)] {
-            l.begin_edit().unwrap();
+            l.begin_edit(PAINT).unwrap();
             l.set_pixel(x, 3, value).unwrap();
             l.end_edit().unwrap();
         }
-        l.begin_edit().unwrap();
+        l.begin_edit(PAINT).unwrap();
         l.set_pixel(3, 3, 0).unwrap();
         l.set_pixel(4, 3, 2).unwrap();
         l.end_edit().unwrap();
-        assert!(!l.next_step_keeps_paint(true)); // undo would move paint back
+        assert!(!l.next_step_keeps_paint(true, &PAINT)); // undo would move paint back
         l.undo();
-        assert!(l.next_step_keeps_paint(true)); // undo would recolor 2 → 1
-        assert!(!l.next_step_keeps_paint(false));
+        assert!(l.next_step_keeps_paint(true, &PAINT)); // undo would recolor 2 → 1
+        assert!(!l.next_step_keeps_paint(false, &PAINT));
         l.undo();
-        assert!(!l.next_step_keeps_paint(true)); // undo would remove the pixel
+        assert!(!l.next_step_keeps_paint(true, &PAINT)); // undo would remove the pixel
     }
 
     #[test]
@@ -567,7 +619,7 @@ mod tests {
             ((5, 30), (5, 2)),
         ] {
             let mut l = layer();
-            l.begin_edit().unwrap();
+            l.begin_edit(PAINT).unwrap();
             l.draw_line(a, b, 1).unwrap();
             l.end_edit().unwrap();
             assert_eq!(l.raster().get(a.0 as u32, a.1 as u32), 1);

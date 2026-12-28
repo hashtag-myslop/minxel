@@ -322,7 +322,7 @@ impl Document {
         match layer.lock() {
             Lock::None => None,
             Lock::Full => Some(Error::LayerLocked(action, Lock::Full)),
-            Lock::Alpha if layer.next_step_keeps_paint(undo) => None,
+            Lock::Alpha if layer.next_step_keeps_paint(undo, &self.palette.paint_mask()) => None,
             Lock::Alpha => Some(Error::LayerLocked(action, Lock::Alpha)),
         }
     }
@@ -432,10 +432,13 @@ impl Document {
     /// that layer is hidden or fully locked (`Error::LayerHidden`,
     /// `Error::LayerLocked`). Every pixel edit, brush strokes included,
     /// starts here, so the rule holds for all of them. (On an alpha-locked
-    /// layer an edit can only recolor: the layer itself sees to that.)
+    /// layer an edit can only recolor: the layer itself sees to that, told
+    /// by the palette which pixels show paint. The palette can't change
+    /// until the edit ends, so that holds for the whole edit.)
     pub fn begin_edit(&mut self) -> Result<(), Error> {
         self.ensure_editable(LayerAction::Draw)?;
-        self.active_mut().begin_edit()?;
+        let paint = self.palette.paint_mask();
+        self.active_mut().begin_edit(paint)?;
         self.chain_before_edit = Some(self.active_chain);
         self.active_chain = Chain::Layer(self.active_layer);
         Ok(())
@@ -462,17 +465,25 @@ impl Document {
         self.active_mut().draw_line(from, to, color)
     }
 
-    /// A pixel write of transparency is erasing: refuse it where erasing is
-    /// refused (`ensure_editable`). Strokes are checked once, at
+    /// A pixel write that shows nothing is erasing: refuse it where
+    /// erasing is refused (`ensure_editable`). Strokes are checked once, at
     /// `begin_stroke`; single pixels and lines only learn their color here,
     /// inside an edit that `begin_edit` allowed as drawing. (The layer's
     /// alpha mask would skip the write anyway; this makes it an error the
     /// caller hears about, rather than a silent no-op.)
     fn check_erase(&self, color: u8) -> Result<(), Error> {
-        if color == TRANSPARENT {
+        if self.erases(color) {
             self.ensure_editable(LayerAction::Erase)?;
         }
         Ok(())
+    }
+
+    /// Whether painting with `color` erases: it shows nothing, being
+    /// transparency itself or a color replaced by it (`Palette::resolve`).
+    /// (Painting with a replaced color is possible through the engine, for
+    /// replaying old strokes; the app's pickers don't offer one.)
+    fn erases(&self, color: u8) -> bool {
+        self.palette.resolve(color) == TRANSPARENT
     }
 
     fn check_no_stroke(&self) -> Result<(), Error> {
@@ -538,7 +549,7 @@ impl Document {
         // Checked here too (`begin_edit` checks it as well), to name the
         // refused action as the user would: erasing or drawing. (And only
         // here is erasing known to be erasing, which an alpha lock refuses.)
-        let action = if color == TRANSPARENT {
+        let action = if self.erases(color) {
             LayerAction::Erase
         } else {
             LayerAction::Draw
@@ -1643,6 +1654,60 @@ mod tests {
         d.set_pixel(1, 1, 2).unwrap();
         assert!(d.end_edit().unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 2);
+    }
+
+    #[test]
+    fn an_alpha_lock_counts_a_color_replaced_by_transparency_as_empty() {
+        // Pixels of a color replaced by transparency keep their index but
+        // show nothing: under an alpha lock they're empty (owner,
+        // 2026-12-28), and that follows the palette as it changes.
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 3, 1, 2); // red: paint throughout
+        dot(&mut d, 1, 1, 1); // ink: about to show nothing
+        d.set_layer_lock(id, Lock::Alpha).unwrap();
+        // Undoing the ink dot would remove paint: refused.
+        assert_eq!(d.active_history_lens(), (0, 0));
+
+        // Ink replaced by transparency: the dot shows nothing, so undoing it
+        // changes no paint and is allowed (the kept answer, worked out
+        // under the old palette, is worked out again).
+        d.remove_color_replacing(1, TRANSPARENT).unwrap();
+        let gold = d.add_color(Rgb::new(220, 170, 40)).unwrap();
+        d.select_layer(id).unwrap();
+        assert_eq!(d.active_history_lens(), (1, 0));
+
+        // A stroke over both recolors only what shows: the red dot.
+        let mut brush = round_brush(9.0);
+        brush.pixel_perfect = false;
+        d.begin_stroke(&brush, gold).unwrap();
+        d.add_samples(&[pen(2.5, 1.5)]).unwrap();
+        assert!(d.end_stroke().unwrap());
+        assert_eq!(pixel(&d, id, 3, 1), gold);
+        assert_eq!(pixel(&d, id, 1, 1), 1, "shows nothing: left alone");
+        assert_eq!(pixel(&d, id, 2, 1), 0);
+        // Painting with the replaced color shows nothing: it's erasing.
+        let erase = || Err(Error::LayerLocked(LayerAction::Erase, Lock::Alpha));
+        assert_eq!(d.begin_stroke(&brush, 1), erase());
+        d.begin_edit().unwrap();
+        assert_eq!(d.set_pixel(3, 1, 1), erase());
+        assert!(!d.end_edit().unwrap());
+
+        // The stroke undoes, and so does the ink dot; the red one can't.
+        assert!(d.undo().unwrap());
+        assert!(d.undo().unwrap());
+        assert_eq!(pixel(&d, id, 1, 1), 0);
+        assert_eq!(d.active_history_lens(), (0, 1));
+
+        // Ink back (its removal undone, on the palette's chain): redoing
+        // the ink dot would add paint again, so it's refused again.
+        d.add_color(Rgb::new(0, 90, 160)).unwrap(); // the palette chain, active
+        for _ in 0..3 {
+            assert!(d.undo().unwrap()); // that add, gold's add, ink's removal
+        }
+        assert!(d.palette().slot(1).unwrap().listed);
+        d.select_layer(id).unwrap();
+        assert_eq!(d.active_history_lens(), (0, 0));
     }
 
     #[test]

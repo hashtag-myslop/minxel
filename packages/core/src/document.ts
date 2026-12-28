@@ -25,10 +25,10 @@ export interface PaletteColor {
 /**
  * What a layer's lock allows:
  * - `"none"`: anything;
- * - `"alpha"`: drawing only recolors pixels that already have paint (any
- *   palette index but 0, even one whose color was replaced by transparency);
- *   erasing is refused, and so is an undo or redo that would add or remove
- *   paint;
+ * - `"alpha"`: drawing only recolors pixels that already show paint (a
+ *   color replaced by transparency shows nothing, so counts as empty);
+ *   erasing is refused (painting with such a color is erasing too), and so
+ *   is an undo or redo that would add or remove paint;
  * - `"full"`: no change to its pixels at all, undo and redo included.
  *
  * Refusals throw with a message for the user ("can't erase, selected layer

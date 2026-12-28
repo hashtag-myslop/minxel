@@ -98,14 +98,19 @@ A document has several independent history **chains**:
     (recoloring at most: every stroke made under the lock does), and
     refused when it would add or remove paint; that's checked against the
     step's stored tiles before taking it, and the undo / redo buttons grey
-    out the same way. The answer never changes for a given step (when it's
-    next, the layer is always in the state on its other side), so each
-    history entry works it out once and keeps it: the buttons ask on every
-    redraw. Only the next step can be checked, so the undo / redo counts
-    there are at most 1.
-    "Paint" is any palette index but 0: a color replaced by transparency
-    keeps its index, so its pixels still count as paint, though they show
-    nothing (open question for the owner, 2026-12-28).
+    out the same way. The answer never changes for a given step and
+    palette (when it's next, the layer is always in the state on its other
+    side), so each history entry works it out once and keeps it, with the
+    palette mask it was worked out under: the buttons ask on every redraw.
+    Only the next step can be checked, so the undo / redo counts there are
+    at most 1.
+    **"Paint" is what shows (owner, 2026-12-28):** a pixel of a color
+    replaced by transparency keeps its index but shows nothing, so it
+    counts as empty. Drawing doesn't recolor it, painting with such a color
+    is erasing, and undo may add or remove it freely. The palette gives
+    each edit, and each check, a `PaintMask` (which indices show). The
+    pixels become really empty (index 0) only when culled ("Culling",
+    under "Open" below).
 
   As with hidden layers, the layer list (rename, move, delete, and their
   undo) still works on a locked layer, and palette changes still show on
@@ -201,6 +206,17 @@ still works. This is the tool for shrinking large working files.
   Saving without history (`to_bytes_without_history`) is a natural moment to
   reclaim unlisted slots: with no history left, only pixels can reference
   them. Today it keeps them all.
+  **Fold replaced colors in while culling (owner, 2026-12-28).** Wherever
+  history is given up on purpose to save resources (saving without
+  history, flattening a layer, a memory budget), rewrite replaced pixels to
+  what they show: a color replaced by transparency becomes index 0 (really
+  empty, its tiles freed when all-empty), and one replaced by another color
+  takes that color's index. Then the removed slots are free to reclaim.
+  Not before: rewriting pixels outside a layer's own history would break
+  its undo (its entries' tiles would bring the old index back, in patches)
+  and the palette's (undoing the removal couldn't restore them). Strokes
+  painted in such a color are not culled: they covered what was under
+  them, so they act as erasures.
 - Layer IDs are currently counters local to a document. Syncing across devices
   (see the note-taker brief) will need globally unique IDs. Decide when sync
   design starts.
