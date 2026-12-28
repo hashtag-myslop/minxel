@@ -4,7 +4,7 @@
  * The generated binding speaks in plain numbers and typed arrays, because
  * that's what crosses the JS↔WASM boundary cheaply. This class assembles them
  * into shapes that are pleasant to use (arrays of objects, a discriminated
- * union for the active chain), and documents the rules in one place.
+ * union naming a history chain), and documents the rules in one place.
  *
  * Errors: any engine call that fails throws a JS `Error` whose message comes
  * from minxel-core (e.g. "can't delete the last layer").

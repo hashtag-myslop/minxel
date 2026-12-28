@@ -109,9 +109,11 @@ struct Manifest {
     /// No longer used (2026-12-28): undo and redo name the chain they act
     /// on, so the document has no active chain to save. Still written,
     /// always as the active layer's chain, so version 3 readers from before
-    /// that (which require it) can open the file; ignored when reading, and
-    /// may be absent. Drop it at the next format version.
-    #[serde(default)]
+    /// that (which require it) can open the file. Never read: like a field
+    /// this reader doesn't know, it's skipped whatever it holds (or if
+    /// absent), so not even a malformed one can stop a file opening. Drop it
+    /// at the next format version.
+    #[serde(default, skip_deserializing)]
     active_chain: Option<ManifestChain>,
     next_layer_id: u32,
 }
@@ -167,14 +169,10 @@ impl ManifestLock {
     }
 }
 
-/// The manifest's old `activeChain` (see `Manifest::active_chain`):
-/// `{"kind": "layer", "layer": 3}`, `{"kind": "palette"}` or `{"kind": "layers"}`.
-///
-/// A plain struct rather than serde's "internally tagged" enum: to find the
-/// tag, serde would buffer the *whole* object first, unknown fields included,
-/// letting a crafted manifest balloon in memory. A struct skips unknown
-/// fields as it reads.
-#[derive(Serialize, Deserialize)]
+/// The manifest's old `activeChain` (see `Manifest::active_chain`), only
+/// ever written now: `{"kind": "layer", "layer": 3}`. (Older files may also
+/// say `{"kind": "palette"}` or `{"kind": "layers"}`.)
+#[derive(Serialize)]
 struct ManifestChain {
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

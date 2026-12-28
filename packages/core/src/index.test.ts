@@ -26,11 +26,11 @@ import {
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
+const wasmBytes = readFileSync(new URL("../wasm/minxel_wasm_bg.wasm", import.meta.url));
+
 /** The history chains the tests undo: the first layer's, and the palette's. */
 const LAYER_1 = { kind: "layer", layerId: 1 } as const;
 const PALETTE = { kind: "palette" } as const;
-
-const wasmBytes = readFileSync(new URL("../wasm/minxel_wasm_bg.wasm", import.meta.url));
 
 const INK = 0x222034;
 const RED = 0xbe3228;
@@ -80,6 +80,17 @@ describe("MinxelDocument", () => {
     expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 1, redo: 0 });
     expect(doc.historyDepth({ kind: "layers" })).toEqual({ undo: 0, redo: 0 });
     expect(doc.undo(LAYER_1)).toBe(true); // and now the line
+
+    // The layers chain, by itself: adding a layer, undone and redone.
+    const added = doc.addLayer();
+    expect(doc.undo({ kind: "layers" })).toBe(true);
+    expect(doc.layers().map((l) => l.id)).toEqual([1]);
+    expect(doc.redo({ kind: "layers" })).toBe(true);
+    expect(doc.layers().map((l) => l.id)).toEqual([1, added]);
+    // A layer that doesn't exist has no chain: undoing it is an error, and
+    // it reports no steps (so a button for it would just be greyed out).
+    expect(() => doc.undo({ kind: "layer", layerId: 99 })).toThrow("no layer with id 99");
+    expect(doc.historyDepth({ kind: "layer", layerId: 99 })).toEqual({ undo: 0, redo: 0 });
     doc.dispose();
   });
 

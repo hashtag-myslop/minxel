@@ -469,10 +469,9 @@ export function createInterface(host: InterfaceHost): Interface {
     const { id } = (e as CustomEvent<{ id: string }>).detail;
     if (id === UNDO_REDO) showUndoButtons(true);
     else addShortcut(id);
-    // Nothing left to add, or no room: the panel has done its job.
-    if (settings.hotbar.length >= HOTBAR_MAX || hotbarMenu.items.length === 0) {
-      panels.hotbarAdd.open = false;
-    }
+    // Nothing left that can be added (render() has just refreshed the
+    // list): the panel has done its job.
+    if (hotbarMenu.items.length === 0) panels.hotbarAdd.open = false;
   });
 
   // From the brushes panel: put the selected brush on the bar.
@@ -487,10 +486,11 @@ export function createInterface(host: InterfaceHost): Interface {
     ["layers-undo", "layers-redo", () => LAYERS_HISTORY],
   ];
   for (const [undo, redo, chain] of historyButtons) {
-    // (The side bar's pair rests while the hotbar is arranged, as the
-    // shortcuts do: there, only its × counts.)
-    el(undo).onclick = () => hotbar.editing || act(() => doc.undo(chain()));
-    el(redo).onclick = () => hotbar.editing || act(() => doc.redo(chain()));
+    // The side bar's pair rests while the hotbar is arranged, as the
+    // shortcuts do: there, only its × counts. (The panels' pairs don't.)
+    const rests = () => undo === "undo" && hotbar.editing;
+    el(undo).onclick = () => rests() || act(() => doc.undo(chain()));
+    el(redo).onclick = () => rests() || act(() => doc.redo(chain()));
   }
   // The side bar pair's ×, shown while arranging the hotbar: hides it.
   const undoRedoRemove = el<HTMLButtonElement>("undo-redo-remove");
@@ -820,12 +820,16 @@ export function createInterface(host: InterfaceHost): Interface {
       shownSlotsKey = slotsKey;
       hotbar.slots = slots;
     }
-    hotbar.full = settings.hotbar.length >= HOTBAR_MAX;
+    // No room for another slot. "Undo / redo" takes none, so "+" stays
+    // until that's shown too.
+    const slotsFull = settings.hotbar.length >= HOTBAR_MAX;
+    hotbar.full = slotsFull && settings.undoButtons;
     if (
       settings.hotbar !== shownHotbarList ||
       library.version !== shownMenuVersion ||
       settings.undoButtons !== shownUndoButtons
     ) {
+      // (slotsFull follows settings.hotbar, which is in the key.)
       shownHotbarList = settings.hotbar;
       shownMenuVersion = library.version;
       shownUndoButtons = settings.undoButtons;
@@ -833,8 +837,9 @@ export function createInterface(host: InterfaceHost): Interface {
       // tools (with "undo / redo" if hidden), then the brushes
       // (`allShortcuts` lists tools first). (Palette colors are to come:
       // owner, 2026-12-28.)
+      // A full bar offers only what takes no slot.
       const items: MenuItem[] = allShortcuts()
-        .filter((id) => !settings.hotbar.includes(id))
+        .filter((id) => !slotsFull && !settings.hotbar.includes(id))
         .map((id) => {
           const slot = slotFor(id);
           const section = shortcutBrush(id) === null ? "tools" : "brushes";
@@ -854,10 +859,10 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     const brushOnBar = settings.hotbar.includes(brushShortcut(brushId));
     const brushName = library.brush(brushId)?.name ?? "";
-    brushToHotbar.toggleAttribute("disabled", brushOnBar || hotbar.full);
+    brushToHotbar.toggleAttribute("disabled", brushOnBar || slotsFull);
     brushToHotbar.label = brushOnBar
       ? "on the hotbar"
-      : hotbar.full
+      : slotsFull
         ? "the hotbar is full"
         : `add ${brushName} to the hotbar`;
 

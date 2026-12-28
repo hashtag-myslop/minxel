@@ -313,7 +313,9 @@ impl Document {
     /// Undo the latest entry in `chain`. Returns whether anything was
     /// undone (false when there's nothing to undo). Refused while an edit is
     /// open, and on a hidden or locked layer's chain (`step_refusal`);
-    /// `NoSuchLayer` for a layer that doesn't exist.
+    /// `NoSuchLayer` for a layer that doesn't exist. (The refusals' messages
+    /// say "selected layer": the app only undoes the selected layer's chain.
+    /// A host undoing others would want them reworded.)
     pub fn undo(&mut self, chain: Chain) -> Result<bool, Error> {
         self.step(chain, true)
     }
@@ -1020,8 +1022,8 @@ impl Document {
     /// Refuse `action` if the active layer can't take it: hidden or fully
     /// locked (no changes at all), or alpha-locked and erasing. For pixel
     /// edits, which always go to the active layer; undo and redo check the
-    /// active chain's layer instead (`step_refusal`), which may not be a
-    /// layer at all.
+    /// layer of the chain they name instead (`step_refusal`), which may not
+    /// be a layer at all.
     fn ensure_editable(&self, action: LayerAction) -> Result<(), Error> {
         let layer = self.active();
         if !layer.visible() {

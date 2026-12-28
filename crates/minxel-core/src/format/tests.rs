@@ -302,6 +302,9 @@ fn the_old_active_chain_is_written_for_older_readers_and_ignored() {
         serde_json::json!({"kind": "palette"}),
         serde_json::json!({"kind": "layers"}),
         serde_json::json!({"kind": "layer", "layer": 999}),
+        // Not even something malformed stops it: the field isn't read.
+        serde_json::json!("junk"),
+        serde_json::json!({"kind": 3, "layer": -1}),
     ];
     for old in olds {
         let file = with_manifest(&bytes, |m| m["activeChain"] = old.clone());
@@ -927,7 +930,7 @@ fn budget_test_inputs() -> Vec<(&'static str, Vec<u8>)> {
     inputs.push((
         "manifest: huge unknown field",
         with_manifest(&small, |m| {
-            m["activeChain"]["x"] = serde_json::Value::Array(vec![0.into(); 500_000]);
+            m["unknown"] = serde_json::json!({ "x": vec![0; 500_000] });
         }),
     ));
     inputs.push((

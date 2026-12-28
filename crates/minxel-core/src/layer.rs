@@ -118,7 +118,7 @@ pub(crate) struct TileEdit {
     /// the palette can change it, by changing which colors show nothing:
     /// hence the mask, kept to compare.
     ///
-    /// Asked on every check of what undo and redo can do (`active_history_lens`,
+    /// Asked on every check of what undo and redo can do (`available_steps`,
     /// read by the app whenever it redraws its buttons), which without this
     /// would compare every pixel of every tile the entry touched, each time.
     keeps_paint: Cell<Option<(PaintMask, bool)>>,

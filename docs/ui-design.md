@@ -272,13 +272,14 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   hotbar", but it isn't a slot: it shows the side bar's undo and redo
   pair below the rotation slider, the same pair the setting shows (both
   ways stay, and agree). While arranging, the pair gets a × like a slot's,
-  which hides it, and its buttons rest as the slots do.
+  which hides it, and its buttons rest as the slots do. Taking no slot, it
+  can be added to a full bar: "+" stays until there's nothing left to add.
 - **Arranging:** long-press a shortcut (or right-click, or settings → "edit
   hotbar", which works even when the bar is empty). Each shortcut gets a ×;
   dragging reorders (a long press then a drag does it in one gesture); "+"
   opens "add to hotbar", listing what isn't on the bar, in sections
-  (owner, 2026-12-28): **tools**, then **brushes**; layers and palette
-  colors get sections of their own when they can be shortcuts. ✓, or a tap on the
+  (owner, 2026-12-28): **tools**, then **brushes**; palette
+  colors get a section of their own when they can be shortcuts. ✓, or a tap on the
   drawing, finishes. The tap that finishes draws nothing, and neither do
   fingers that join it (they pan and zoom). The ×, + and ✓ only count when
   pressed after editing began, so the opening long press can't hit them.
