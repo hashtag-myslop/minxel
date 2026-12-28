@@ -288,6 +288,18 @@ fn deleted_locked_layer() -> (Vec<u8>, usize) {
 }
 
 #[test]
+fn live_layers_keep_their_lock() {
+    // The messy document's live lock is an alpha one (a full lock there
+    // would stop other tests drawing on it): each kind, in the manifest.
+    for lock in [Lock::Alpha, Lock::Full] {
+        let mut d = Document::new(20, 20, &[INK]).unwrap();
+        let id = d.active_layer();
+        d.set_layer_lock(id, lock).unwrap();
+        assert_eq!(round_trip(&d).layer(id).unwrap().lock(), lock);
+    }
+}
+
+#[test]
 fn deleted_layers_keep_their_lock() {
     let (bytes, _) = deleted_locked_layer();
     let mut d = Document::from_bytes(&bytes).unwrap();
@@ -1072,12 +1084,7 @@ fn tile_padding_past_the_canvas_is_zeroed() {
     let mut d = Document::new(100, 64, &[INK]).unwrap();
     let layer = d.layers.remove(0);
     let full = Some(Box::new([1u8; TILE_AREA])); // padding included
-    let history = History::from_stacks(
-        vec![TileEdit {
-            tiles: vec![(1, full)],
-        }],
-        vec![],
-    );
+    let history = History::from_stacks(vec![TileEdit::new(vec![(1, full)])], vec![]);
     d.layers.push(Layer::restore(
         layer.id(),
         "x".into(),
@@ -1101,12 +1108,7 @@ fn rejects_pixels_outside_the_palette() {
     let mut d = Document::new(64, 64, &[INK, RED]).unwrap();
     let layer = d.layers.remove(0);
     let bad_tile = Some(Box::new([200u8; TILE_AREA]));
-    let history = History::from_stacks(
-        vec![TileEdit {
-            tiles: vec![(0, bad_tile)],
-        }],
-        vec![],
-    );
+    let history = History::from_stacks(vec![TileEdit::new(vec![(0, bad_tile)])], vec![]);
     d.layers.push(Layer::restore(
         layer.id(),
         "x".into(),

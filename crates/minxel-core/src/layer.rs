@@ -23,6 +23,7 @@
 //! transparency, so whatever draws on the layer (a brush, a line, a pixel)
 //! can only recolor it.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use crate::error::Error;
@@ -54,10 +55,37 @@ pub enum Lock {
     /// is any undo or redo that would add or remove paint (owner,
     /// 2026-12-28). Steps that only recolor (every stroke made under the
     /// lock, for one) still undo and redo.
+    ///
+    /// "Paint" is any pixel whose palette index isn't 0 (transparent),
+    /// whatever color its swatch shows. So a color replaced by transparency
+    /// (`Document::remove_color_replacing`), whose pixels keep their index
+    /// but show nothing, still counts as paint here.
     Alpha,
     /// **Full lock:** the pixels can't change at all: no drawing, no
     /// erasing, no undo or redo, as on a hidden layer (owner, 2026-12-27).
     Full,
+}
+
+impl Lock {
+    /// The lock as one byte, the same everywhere it crosses a boundary (the
+    /// file format's layer blobs, the wasm bridge): 0 none, 1 alpha, 2 full.
+    pub fn code(self) -> u8 {
+        match self {
+            Lock::None => 0,
+            Lock::Alpha => 1,
+            Lock::Full => 2,
+        }
+    }
+
+    /// The lock a byte from `code` stands for; `None` for any other byte.
+    pub fn from_code(code: u8) -> Option<Lock> {
+        match code {
+            0 => Some(Lock::None),
+            1 => Some(Lock::Alpha),
+            2 => Some(Lock::Full),
+            _ => None,
+        }
+    }
 }
 
 /// A layer-chain history entry: the earlier contents of each tile one edit
@@ -66,16 +94,43 @@ pub enum Lock {
 #[derive(Debug)]
 pub(crate) struct TileEdit {
     pub(crate) tiles: Vec<(usize, TileSlot)>,
+    /// Whether applying this entry leaves the layer's paint where it is
+    /// (`keeps_paint`), worked out the first time it's asked, then kept.
+    ///
+    /// Keeping it is safe because the answer never changes. When asked,
+    /// the entry is next in line (undo's or redo's), and the layer's tiles
+    /// are then always exactly the entry's other side: the state it was
+    /// made from, or undone from. (Between edits, a layer's pixels change
+    /// only through its own history, and a pending edit is either ended,
+    /// becoming the newest entry, or cancelled, putting the tiles back.)
+    /// Applying the entry swaps the two sides, and comparing paint is the
+    /// same either way round, so the answer is the same for its undo and
+    /// its redo, every time.
+    ///
+    /// Asked on every check of what undo and redo can do (`active_history_lens`,
+    /// read by the app whenever it redraws its buttons), which without this
+    /// would compare every pixel of every tile the entry touched, each time.
+    keeps_paint: OnceCell<bool>,
 }
 
 impl TileEdit {
-    /// Whether applying this entry to `raster` would leave its paint where
-    /// it is (recoloring at most): every stored tile has paint in exactly
-    /// the pixels the raster's tile has.
+    pub(crate) fn new(tiles: Vec<(usize, TileSlot)>) -> TileEdit {
+        TileEdit {
+            tiles,
+            keeps_paint: OnceCell::new(),
+        }
+    }
+
+    /// Whether applying this entry to `raster` (the layer's own, with this
+    /// entry next in line) would leave its paint where it is (recoloring at
+    /// most): every stored tile has paint in exactly the pixels the
+    /// raster's tile has. Computed once (see the field).
     fn keeps_paint(&self, raster: &Raster) -> bool {
-        self.tiles
-            .iter()
-            .all(|(index, slot)| Raster::same_paint(slot, raster.tile_slot(*index)))
+        *self.keeps_paint.get_or_init(|| {
+            self.tiles
+                .iter()
+                .all(|(index, slot)| Raster::same_paint(slot, raster.tile_slot(*index)))
+        })
     }
 }
 
@@ -314,7 +369,7 @@ impl Layer {
         if tiles.is_empty() {
             return Ok(false);
         }
-        self.history.push(TileEdit { tiles });
+        self.history.push(TileEdit::new(tiles));
         Ok(true)
     }
 

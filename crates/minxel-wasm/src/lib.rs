@@ -371,29 +371,21 @@ impl WasmDocument {
             .collect()
     }
 
-    /// Each layer's lock: 0 none, 1 alpha, 2 full (see `minxel_core::layer::Lock`).
+    /// Each layer's lock: 0 none, 1 alpha, 2 full (`Lock::code`).
     #[wasm_bindgen(js_name = layerLocks)]
     pub fn layer_locks(&self) -> Vec<u8> {
         self.inner
             .layers()
             .iter()
-            .map(|l| match l.lock() {
-                Lock::None => 0,
-                Lock::Alpha => 1,
-                Lock::Full => 2,
-            })
+            .map(|l| l.lock().code())
             .collect()
     }
 
-    /// Lock a layer: `lock` 0 none, 1 alpha, 2 full.
+    /// Lock a layer: `lock` 0 none, 1 alpha, 2 full (`Lock::from_code`).
     #[wasm_bindgen(js_name = setLayerLock)]
     pub fn set_layer_lock(&mut self, id: f64, lock: u8) -> Result<(), JsError> {
-        let lock = match lock {
-            0 => Lock::None,
-            1 => Lock::Alpha,
-            2 => Lock::Full,
-            _ => return Err(JsError::new(&format!("invalid layer lock {lock}"))),
-        };
+        let lock = Lock::from_code(lock)
+            .ok_or_else(|| JsError::new(&format!("invalid layer lock {lock}")))?;
         self.inner.set_layer_lock(layer_id(id)?, lock).map_err(js)
     }
 
@@ -561,8 +553,8 @@ impl WasmDocument {
     }
 
     /// `[undoCount, redoCount]` the active chain can take right now (none
-    /// when its next step would be refused, as on a hidden or locked layer:
-    /// `active_history_lens`).
+    /// when its next step would be refused, as on a hidden or locked layer;
+    /// at most 1 each on an alpha-locked layer: `active_history_lens`).
     #[wasm_bindgen(js_name = activeChainLengths)]
     pub fn active_chain_lengths(&self) -> Vec<u32> {
         let (undo, redo) = self.inner.active_history_lens();

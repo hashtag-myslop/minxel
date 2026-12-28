@@ -66,8 +66,9 @@
            never wider than the room between the bars (its minimum is 0):
            a long message wraps there instead of running under a bar.
        (When one bar is wider than half of what's left, its column keeps its
-       own width and the middle shifts toward the other side: it never
-       overlaps.) */
+       own width and the middle shifts toward the other side. A word too
+       long for the middle breaks rather than spill under a bar: #status's
+       overflow-wrap.) */
     #top {
       position: fixed;
       top: max(6px, env(safe-area-inset-top));
@@ -83,6 +84,11 @@
       /* The row spans the window, but only its bars take taps: the gaps
          between them pass through to the canvas, as before. */
       pointer-events: none;
+      /* Over the panels (z-index 2), which open just under the bars: a
+         message wrapped taller than the bars shows over a panel's top edge
+         rather than hide under it. (The bars themselves never reach a
+         panel.) */
+      z-index: 3;
     }
     .bar {
       display: flex;
@@ -114,8 +120,9 @@
     }
     /* The drawing's name, on one line: a long one ends in "…" rather than
        push the top right's buttons off the screen. At most 30% of the
-       window wide; on narrow screens, as wide as the left bar's column
-       allows (min-width: 0 lets it shrink below its text's width there). */
+       window wide; on narrow screens, also no wider than the left bar's
+       column leaves it (min-width: 0 lets it shrink below its text's width
+       there). */
     #doc-name {
       padding: 0 8px;
       font-size: 14px;
@@ -191,6 +198,16 @@
     /* Wider by a lock button (and its gap), so layer names keep their room.
        (Still fits beside the side bar on a 360 px phone.) */
     #layers-panel { width: 304px; }
+    /* Narrow screens put the status line in a row under the bars (#top):
+       panels open below it, by one line (17px) and the gap, so they don't
+       sit under it, or a problem shown there. (A longer, wrapped message
+       shows over a panel's top edge: #top is above the panels.) */
+    @media (max-width: 560px) {
+      mx-panel {
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px + 17px + 6px);
+        max-height: calc(100vh - 113px);
+      }
+    }
 
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
@@ -198,6 +215,12 @@
       justify-self: center; /* as wide as its text, centered in the column */
       align-self: center; /* on the bars' height (or setting it, if taller) */
       text-align: center; /* a wrapped message stays centered too */
+      /* Break even inside a word (a long file name in "couldn't import
+         …") if that's what it takes to stay in its column. */
+      overflow-wrap: anywhere;
+      /* One line is exactly 17px tall (13 + the padding): narrow screens
+         leave that much room for it above the panels (mx-panel below). */
+      line-height: 13px;
       padding: 2px 6px;
       font-family: var(--mx-font-small);
       font-size: 11px;

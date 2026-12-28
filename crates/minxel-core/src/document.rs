@@ -269,15 +269,25 @@ impl Document {
     /// How many steps undo and redo can take right now, on the active
     /// chain: none if its next step would be refused (a hidden layer's, a
     /// locked one's: `step_refusal`) or it's a layer that doesn't exist.
-    /// (On an alpha-locked layer, the steps past the next aren't checked:
-    /// whether they'd be refused depends on what's there when they come.)
+    ///
+    /// On an alpha-locked layer, at most 1 each way: whether the next step
+    /// is allowed. Each step there is allowed or not by what it changes
+    /// (whether it keeps the paint), and only the next one can be checked
+    /// against the layer as it is: the ones past it were made from states
+    /// the layer isn't in now. (So the count doesn't promise more steps
+    /// than undo will take; nothing needs more than "is there one".)
     pub fn active_history_lens(&self) -> (usize, usize) {
         let (undo, redo) = self.history_lens(self.active_chain).unwrap_or((0, 0));
-        let allowed = |undo| self.step_refusal(undo).is_none();
-        (
-            if allowed(true) { undo } else { 0 },
-            if allowed(false) { redo } else { 0 },
-        )
+        let alpha_locked = match self.active_chain {
+            Chain::Layer(id) => self.layer(id).is_some_and(|l| l.lock() == Lock::Alpha),
+            _ => false,
+        };
+        let count = |len: usize, undo| match self.step_refusal(undo) {
+            Some(_) => 0,
+            None if alpha_locked => len.min(1),
+            None => len,
+        };
+        (count(undo, true), count(redo, false))
     }
 
     pub fn can_undo(&self) -> bool {
@@ -435,18 +445,34 @@ impl Document {
     ///
     /// Not during a brush stroke: a stroke's pixels must come only from its
     /// samples, so that a recorded stroke replays to exactly the same edit.
+    /// Erasing is refused on an alpha-locked layer, as an erasing stroke is.
     pub fn set_pixel(&mut self, x: i32, y: i32, color: u8) -> Result<(), Error> {
         self.check_no_stroke()?;
         self.check_pixel_color(color)?;
+        self.check_erase(color)?;
         self.active_mut().set_pixel(x, y, color)
     }
 
     /// Draw a one-pixel line, both endpoints included. Not during a brush
-    /// stroke (see `set_pixel`).
+    /// stroke (see `set_pixel`); erasing is refused on an alpha-locked layer.
     pub fn draw_line(&mut self, from: (i32, i32), to: (i32, i32), color: u8) -> Result<(), Error> {
         self.check_no_stroke()?;
         self.check_pixel_color(color)?;
+        self.check_erase(color)?;
         self.active_mut().draw_line(from, to, color)
+    }
+
+    /// A pixel write of transparency is erasing: refuse it where erasing is
+    /// refused (`ensure_editable`). Strokes are checked once, at
+    /// `begin_stroke`; single pixels and lines only learn their color here,
+    /// inside an edit that `begin_edit` allowed as drawing. (The layer's
+    /// alpha mask would skip the write anyway; this makes it an error the
+    /// caller hears about, rather than a silent no-op.)
+    fn check_erase(&self, color: u8) -> Result<(), Error> {
+        if color == TRANSPARENT {
+            self.ensure_editable(LayerAction::Erase)?;
+        }
+        Ok(())
     }
 
     fn check_no_stroke(&self) -> Result<(), Error> {
@@ -1578,7 +1604,8 @@ mod tests {
             "can't erase, selected layer is alpha-locked"
         );
         // The recolor undoes and redoes; the first dot still can't be undone.
-        assert_eq!(d.active_history_lens(), (2, 0));
+        // (Under an alpha lock, only the next step is counted.)
+        assert_eq!(d.active_history_lens(), (1, 0));
         assert!(d.undo().unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 1);
         assert_eq!(d.active_history_lens(), (0, 1));
@@ -1588,6 +1615,90 @@ mod tests {
         );
         assert!(d.redo().unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 2);
+    }
+
+    #[test]
+    fn an_alpha_lock_refuses_redoing_paint_and_erasing_pixels() {
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        d.undo().unwrap(); // the dot, waiting to be redone
+        d.set_layer_lock(id, Lock::Alpha).unwrap();
+        // Redoing it would add paint: refused, and so shown as none.
+        assert_eq!(d.active_history_lens(), (0, 0));
+        assert_eq!(
+            d.redo(),
+            Err(Error::LayerLocked(LayerAction::Redo, Lock::Alpha))
+        );
+        assert_eq!(pixel(&d, id, 1, 1), 0);
+        // With the dot back, single pixels and lines can't erase it either,
+        // but can still recolor it.
+        d.set_layer_lock(id, Lock::None).unwrap();
+        d.redo().unwrap();
+        d.set_layer_lock(id, Lock::Alpha).unwrap();
+        d.begin_edit().unwrap();
+        let erase = || Err(Error::LayerLocked(LayerAction::Erase, Lock::Alpha));
+        assert_eq!(d.set_pixel(1, 1, TRANSPARENT), erase());
+        assert_eq!(d.draw_line((0, 1), (3, 1), TRANSPARENT), erase());
+        d.set_pixel(1, 1, 2).unwrap();
+        assert!(d.end_edit().unwrap());
+        assert_eq!(pixel(&d, id, 1, 1), 2);
+    }
+
+    #[test]
+    fn alpha_locked_pixel_perfect_strokes_recolor_just_what_they_would_unlocked() {
+        // A pixel-perfect stroke takes back the corner pixels of its path
+        // by writing what was there before. Under an alpha lock, that must
+        // still only recolor: inside the paint the stroke ends up exactly as
+        // it would unlocked, and outside it nothing is painted, corners
+        // included.
+        let block = |d: &mut Document| {
+            d.begin_edit().unwrap();
+            for y in 5..15 {
+                d.draw_line((0, y), (19, y), 1).unwrap();
+            }
+            d.end_edit().unwrap();
+        };
+        let stroke = |d: &mut Document| {
+            let brush = round_brush(1.0);
+            assert!(brush.pixel_perfect);
+            d.begin_stroke(&brush, 2).unwrap();
+            d.add_samples(&[pen(3.5, 3.5), pen(30.5, 20.5)]).unwrap();
+            d.end_stroke().unwrap();
+        };
+        let (mut free, mut locked) = (doc(), doc());
+        block(&mut free);
+        block(&mut locked);
+        locked
+            .set_layer_lock(locked.active_layer(), Lock::Alpha)
+            .unwrap();
+        stroke(&mut free);
+        stroke(&mut locked);
+        let (f, l) = (free.active_layer(), locked.active_layer());
+        let mut recolored = 0;
+        for y in 0..30 {
+            for x in 0..40 {
+                let in_block = x < 20 && (5..15).contains(&y);
+                let expected = if in_block { pixel(&free, f, x, y) } else { 0 };
+                assert_eq!(pixel(&locked, l, x, y), expected, "({x}, {y})");
+                recolored += (in_block && expected == 2) as usize;
+            }
+        }
+        assert!(recolored > 0, "the stroke should cross the block");
+        assert_ne!(pixel(&free, f, 30, 20), 0, "and leave it, unlocked");
+    }
+
+    #[test]
+    fn a_hidden_locked_layer_says_it_is_hidden() {
+        // Hidden is checked first: it's what the user can't see, so it's
+        // the reason worth giving.
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 1, 1, 1);
+        d.set_layer_lock(id, Lock::Full).unwrap();
+        d.set_layer_visible(id, false).unwrap();
+        assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
+        assert_eq!(d.undo(), Err(Error::LayerHidden(LayerAction::Undo)));
     }
 
     #[test]

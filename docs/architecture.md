@@ -93,11 +93,19 @@ A document has several independent history **chains**:
   - **alpha:** where the layer has paint can't change. Drawing recolors
     only pixels that have paint: the layer's own pixel writes skip the
     others and never write transparency, so every way of drawing obeys it.
-    Erasing is refused. Undo and redo are allowed when the step keeps the
-    paint where it is (recoloring at most: every stroke made under the
-    lock does), and refused when it would add or remove paint; that's
-    checked against the step's stored tiles before taking it, and the
-    undo / redo buttons grey out the same way.
+    Erasing is refused (a stroke, a pixel or a line in transparency).
+    Undo and redo are allowed when the step keeps the paint where it is
+    (recoloring at most: every stroke made under the lock does), and
+    refused when it would add or remove paint; that's checked against the
+    step's stored tiles before taking it, and the undo / redo buttons grey
+    out the same way. The answer never changes for a given step (when it's
+    next, the layer is always in the state on its other side), so each
+    history entry works it out once and keeps it: the buttons ask on every
+    redraw. Only the next step can be checked, so the undo / redo counts
+    there are at most 1.
+    "Paint" is any palette index but 0: a color replaced by transparency
+    keeps its index, so its pixels still count as paint, though they show
+    nothing (open question for the owner, 2026-12-28).
 
   As with hidden layers, the layer list (rename, move, delete, and their
   undo) still works on a locked layer, and palette changes still show on

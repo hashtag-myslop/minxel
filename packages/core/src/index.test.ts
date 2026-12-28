@@ -110,12 +110,14 @@ describe("MinxelDocument", () => {
     // The dot added paint, so undoing it is refused; drawing only recolors.
     expect(() => doc.undo()).toThrow("would add or remove paint");
     doc.beginEdit();
+    expect(() => doc.setPixel(0, 0, 0)).toThrow("can't erase, selected layer is alpha-locked");
     doc.drawLine(0, 0, 3, 0, 2);
     doc.endEdit();
     expect(Array.from(doc.compositeRgba().subarray(0, 8))).toEqual([
       0xbe, 0x32, 0x28, 255, 0, 0, 0, 0,
     ]);
-    expect(doc.historyDepth).toEqual({ undo: 2, redo: 0 });
+    // Under an alpha lock only the next step is counted (it's allowed).
+    expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
     expect(doc.undo()).toBe(true);
 
     // Locks are saved.

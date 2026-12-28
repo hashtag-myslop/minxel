@@ -190,7 +190,7 @@ fn write_layer_blob<W: Write>(w: &mut Writer<W>, layer: &Layer) {
     w.varint(layer.id().0 as u64);
     w.str(layer.name());
     w.bool(layer.visible());
-    w.u8(lock_byte(layer.lock()));
+    w.u8(layer.lock().code());
     let raster = layer.raster();
     let painted: Vec<usize> = (0..raster.tile_count())
         .filter(|&i| raster.tile(i).is_some())
@@ -361,7 +361,7 @@ fn read_tile_edit(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resul
         };
         push_charged(&mut tiles, (index, slot), budget)?;
     }
-    Ok(TileEdit { tiles })
+    Ok(TileEdit::new(tiles))
 }
 
 /// A tile index: below the tile count, and above the previous one. The
@@ -410,26 +410,13 @@ fn read_tile(
     Ok(tile)
 }
 
-/// A layer's lock as stored in a layer blob.
-fn lock_byte(lock: Lock) -> u8 {
-    match lock {
-        Lock::None => 0,
-        Lock::Alpha => 1,
-        Lock::Full => 2,
-    }
-}
-
 fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result<Layer, Error> {
     let id = r.len(u32::MAX as usize)? as u32;
     let name = read_name(r, budget)?;
     let visible = r.bool()?;
     let lock = if bounds.version >= 3 {
-        match r.u8()? {
-            0 => Lock::None,
-            1 => Lock::Alpha,
-            2 => Lock::Full,
-            _ => return Err(Error::InvalidFile("history: invalid layer lock".into())),
-        }
+        Lock::from_code(r.u8()?)
+            .ok_or_else(|| Error::InvalidFile("history: invalid layer lock".into()))?
     } else {
         Lock::None
     };
