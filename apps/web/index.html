@@ -140,6 +140,9 @@
       z-index: 2;
     }
     #actions-panel, #settings-panel { left: max(6px, env(safe-area-inset-left)); right: auto; width: 290px; }
+    /* Wider by a lock button (and its gap), so layer names keep their room.
+       (Still fits beside the side bar on a 360 px phone.) */
+    #layers-panel { width: 304px; }
 
     /* ----- status: small, bottom left ----- */
     #status {

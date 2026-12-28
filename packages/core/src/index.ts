@@ -26,7 +26,14 @@ export type {
   TipPoint,
 } from "./brush";
 export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
-export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
+export type {
+  Chain,
+  DirtyTile,
+  HistoryDepth,
+  LayerInfo,
+  LayerLock,
+  PaletteColor,
+} from "./document";
 export { MAX_BRUSH_SIZE, MAX_TIP_BOX_PX, MinxelDocument, TILE_SIZE } from "./document";
 
 export interface NewDocumentOptions {

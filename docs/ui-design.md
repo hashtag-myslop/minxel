@@ -284,6 +284,12 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Renaming:** tap the selected layer's name and type in place (Return
   keeps, Escape cancels). Tapping another layer's name selects it, so most
   of each row stays a target for selecting.
+- **Locking (2026-12-28):** a lock button before the eye, tapped to go
+  from unlocked (an open lock, faint, so ordinary rows stay quiet) to
+  alpha-locked (a lock with a transparency checker in its body) to locked
+  (a closed lock) and back to unlocked. What each lock refuses is in
+  architecture.md, "Locked layers"; a refusal shows its reason like any
+  engine error.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.

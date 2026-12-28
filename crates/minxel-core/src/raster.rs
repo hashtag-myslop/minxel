@@ -254,6 +254,38 @@ impl Raster {
         self.mark_dirty(tile);
     }
 
+    /// Like `fill_run`, but only over pixels that already hold paint (not
+    /// 0): the run recolors, never adds or removes paint. For alpha-locked
+    /// layers. An empty tile has nothing to recolor.
+    pub(crate) fn recolor_run(&mut self, tile: usize, offset: usize, len: usize, value: u8) {
+        let Some(t) = &mut self.tiles[tile] else {
+            return;
+        };
+        let mut changed = false;
+        for v in &mut t[offset..offset + len] {
+            if *v != 0 && *v != value {
+                *v = value;
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark_dirty(tile);
+        }
+    }
+
+    /// Whether tile slots `a` and `b` have paint (any value but 0) in
+    /// exactly the same pixels, whatever its colors. An empty slot has none.
+    pub(crate) fn same_paint(a: &TileSlot, b: &TileSlot) -> bool {
+        let painted = |slot: &TileSlot, i: usize| slot.as_ref().is_some_and(|t| t[i] != 0);
+        match (a, b) {
+            (None, None) => true,
+            // Compared pixel by pixel; `zip` walks both tiles together.
+            (Some(a), Some(b)) => a.iter().zip(b.iter()).all(|(x, y)| (*x != 0) == (*y != 0)),
+            // One empty: the other must have no paint either.
+            _ => (0..TILE_AREA).all(|i| !painted(a, i) && !painted(b, i)),
+        }
+    }
+
     /// Exchange a tile with `other`. Undo and redo are built on this.
     pub(crate) fn swap_tile(&mut self, index: usize, other: &mut TileSlot) {
         self.mark_dirty(index);

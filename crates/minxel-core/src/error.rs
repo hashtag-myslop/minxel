@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::document::{MAX_LAYERS, MAX_NAME_BYTES};
 use crate::format::{MAX_EXPORT_PIXELS, MAX_EXPORT_SCALE};
-use crate::layer::LayerId;
+use crate::layer::{LayerId, Lock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -58,6 +58,12 @@ pub enum Error {
     /// Says which action was refused, for the message. (Hiding the layer
     /// mid-stroke is refused with `EditInProgress`.)
     LayerHidden(LayerAction),
+    /// The active layer's lock refuses the action: anything that changes
+    /// its pixels, for a full lock; erasing, or an undo or redo that would
+    /// add or remove paint, for an alpha lock (`Lock`). Says which action
+    /// and which lock, for the message. (Changing the lock of the layer
+    /// being drawn on is refused with `EditInProgress`.)
+    LayerLocked(LayerAction, Lock),
     /// `end_edit`, `set_pixel` or `draw_line` was called while a brush
     /// stroke is in progress. End it with `end_stroke`, which paints the
     /// rest of the stroke first; a stroke's pixels come only from its samples.
@@ -111,6 +117,18 @@ impl fmt::Display for Error {
             Error::LayerHidden(action) => {
                 write!(f, "can't {}, selected layer is hidden", action.verb())
             }
+            // Users see these too, in the same form.
+            Error::LayerLocked(action, Lock::Alpha) => match action {
+                LayerAction::Undo | LayerAction::Redo => write!(
+                    f,
+                    "can't {}, it would add or remove paint on an alpha-locked layer",
+                    action.verb()
+                ),
+                _ => write!(f, "can't {}, selected layer is alpha-locked", action.verb()),
+            },
+            Error::LayerLocked(action, _) => {
+                write!(f, "can't {}, selected layer is locked", action.verb())
+            }
             Error::StrokeInProgress => {
                 write!(
                     f,
@@ -129,7 +147,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// What was refused on a hidden layer (`Error::LayerHidden`), named as the
+/// What was refused on a hidden or locked layer (`Error::LayerHidden`,
+/// `Error::LayerLocked`), named as the
 /// user would: the tool or command they tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerAction {

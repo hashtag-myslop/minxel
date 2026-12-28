@@ -34,7 +34,7 @@ export type { Curve, CurveValues } from "./curve";
 export type { Hotbar, HotbarSlot } from "./hotbar";
 export type { IconButton } from "./icon-button";
 export { ICONS, type IconName, setIcon } from "./icons";
-export type { LayerRow, Layers } from "./layers";
+export type { LayerLockState, LayerRow, Layers } from "./layers";
 export type { Menu, MenuItem } from "./menu";
 export type { Palette, Swatch } from "./palette";
 export type { Panel } from "./panel";

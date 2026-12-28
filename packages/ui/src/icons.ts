@@ -8,7 +8,9 @@
  * `.ionicon-fill-none { fill: none }`, `.ionicon-stroke-width { stroke-width: 32px }`.
  * Then CSS `color` sets an icon's color.
  *
- * Ionicons has no eraser, so `eraser` is drawn here in the same style.
+ * Ionicons has no eraser, so `eraser` is drawn here in the same style, and
+ * no alpha lock, so `alphaLock` is: Ionicons' closed lock with the
+ * transparency checker cut into its body.
  */
 import {
   addSharp,
@@ -30,6 +32,8 @@ import {
   folderSharp,
   imagesSharp,
   layersSharp,
+  lockClosedSharp,
+  lockOpenSharp,
   removeSharp,
   reorderThreeSharp,
   saveSharp,
@@ -49,7 +53,18 @@ const eraser = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" cl
 <path d="M296 424H472V464H256Z"/>
 </svg>`;
 
+/**
+ * An alpha lock: Ionicons' `lock-closed-sharp` (its path, unchanged), and
+ * two squares of a 2 × 2 checker cut out of the body (the even-odd rule
+ * makes the inner shapes holes): "the transparency is locked".
+ */
+const alphaLock = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" class="ionicon">
+<path fill-rule="evenodd" d="M420 192h-68v-80a96 96 0 1 0-192 0v80H92a12 12 0 0 0-12 12v280a12 12 0 0 0 12 12h328a12 12 0 0 0 12-12V204a12 12 0 0 0-12-12m-106 0H198v-80.75a58 58 0 1 1 116 0ZM124 236H256V344H124ZM256 344H388V452H256Z"/>
+</svg>`;
+
 export const ICONS = {
+  /** A layer's locks (see `<mx-layers>`). */
+  alphaLock,
   add: svg(addSharp),
   brush: svg(brushSharp),
   close: svg(closeSharp),
@@ -66,6 +81,7 @@ export const ICONS = {
   layers: svg(layersSharp),
   minus: svg(removeSharp),
   library: svg(imagesSharp),
+  locked: svg(lockClosedSharp),
   more: svg(ellipsisHorizontalSharp),
   open: svg(folderOpenSharp),
   redo: svg(arrowRedoSharp),
@@ -74,6 +90,7 @@ export const ICONS = {
   settings: svg(cogSharp),
   trash: svg(trashSharp),
   undo: svg(arrowUndoSharp),
+  unlocked: svg(lockOpenSharp),
   visible: svg(eyeSharp),
 } as const;
 

@@ -52,7 +52,7 @@ describe("MinxelDocument", () => {
   it("starts with one layer and the given palette", () => {
     const doc = newDoc();
     expect(doc.width).toBe(16);
-    expect(doc.layers()).toEqual([{ id: 1, name: "Layer 1", visible: true }]);
+    expect(doc.layers()).toEqual([{ id: 1, name: "Layer 1", visible: true, lock: "none" }]);
     expect(doc.palette()).toEqual([
       { index: 1, color: INK },
       { index: 2, color: RED },
@@ -90,6 +90,39 @@ describe("MinxelDocument", () => {
     doc.setLayerVisible(1, true);
     expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
     expect(doc.undo()).toBe(true);
+    doc.dispose();
+  });
+
+  it("locks layers: full refuses every change, alpha only recolors", () => {
+    const doc = newDoc();
+    doc.beginEdit();
+    doc.setPixel(0, 0, 1);
+    doc.endEdit();
+    expect(doc.layers()[0]?.lock).toBe("none");
+
+    doc.setLayerLock(1, "full");
+    expect(doc.layers()[0]?.lock).toBe("full");
+    expect(doc.historyDepth).toEqual({ undo: 0, redo: 0 });
+    expect(() => doc.undo()).toThrow("can't undo, selected layer is locked");
+    expect(() => doc.beginEdit()).toThrow("can't draw, selected layer is locked");
+
+    doc.setLayerLock(1, "alpha");
+    // The dot added paint, so undoing it is refused; drawing only recolors.
+    expect(() => doc.undo()).toThrow("would add or remove paint");
+    doc.beginEdit();
+    doc.drawLine(0, 0, 3, 0, 2);
+    doc.endEdit();
+    expect(Array.from(doc.compositeRgba().subarray(0, 8))).toEqual([
+      0xbe, 0x32, 0x28, 255, 0, 0, 0, 0,
+    ]);
+    expect(doc.historyDepth).toEqual({ undo: 2, redo: 0 });
+    expect(doc.undo()).toBe(true);
+
+    // Locks are saved.
+    const again = core.openDocument(doc.save());
+    expect(again.layers()[0]?.lock).toBe("alpha");
+    expect(() => doc.setLayerLock(1, "half" as never)).toThrow("invalid layer lock");
+    again.dispose();
     doc.dispose();
   });
 

@@ -72,8 +72,9 @@ A document has several independent history **chains**:
 - **Edits that leave no trace don't claim a chain (owner, 2026-12-24).** A
   cancelled edit, or one that changed no pixels (a no-op tap), restores
   whichever chain was active before it, so it can't redirect the next undo.
-- **Not recorded in any chain:** view state such as layer visibility, the
-  selected layer and the selected color.
+- **Not recorded in any chain:** view state such as layer visibility and
+  locks, the selected layer and the selected color. (Visibility and locks
+  are saved in the file all the same.)
 - **Hidden layers can't change (owner, 2026-12-27).** "We don't want a
   user to be able to accidentally act on something they can't see." The
   engine refuses, with `Error::LayerHidden` (whose message the app shows
@@ -84,6 +85,26 @@ A document has several independent history **chains**:
   layer mid-stroke is refused (`EditInProgress`). Structural operations
   (delete, rename, move, and undoing them) and palette changes still
   work: they act on rows and swatches the user can see.
+- **Locked layers (owner, 2026-12-27/28).** Each layer has a lock
+  (`layer::Lock`), shown in the layers panel:
+  - **full:** no change to its pixels at all, undo and redo included, by
+    the hidden-layer rule above (`Error::LayerLocked`, with the same kind
+    of message);
+  - **alpha:** where the layer has paint can't change. Drawing recolors
+    only pixels that have paint: the layer's own pixel writes skip the
+    others and never write transparency, so every way of drawing obeys it.
+    Erasing is refused. Undo and redo are allowed when the step keeps the
+    paint where it is (recoloring at most: every stroke made under the
+    lock does), and refused when it would add or remove paint; that's
+    checked against the step's stored tiles before taking it, and the
+    undo / redo buttons grey out the same way.
+
+  As with hidden layers, the layer list (rename, move, delete, and their
+  undo) still works on a locked layer, and palette changes still show on
+  it: the palette is the whole document's. A lock isn't history (undo
+  never unlocks), but it's saved: in the manifest, and in a deleted
+  layer's blob, so undoing a delete brings the lock back (format version
+  3). The layer being drawn on can't change lock mid-stroke.
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
@@ -448,13 +469,15 @@ freely (only the golden hashes need updating).
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
     corners, as in Aseprite. `docs/brush-engine.md` §10b.
-- **Layer locking (owner, 2026-12-27).** Two locks per layer: a **full
-  lock** (no pixel changes at all) and an **alpha lock** (paint only where
-  the layer already has paint: strokes recolor existing pixels, never add
-  or erase coverage). They follow the hidden-layer rule (owner): a locked
-  layer refuses every action on it, undo and redo included, "much like if
-  it was invisible", with a message saying why; unlocking re-enables them.
-  Whether locks are saved in the file is to decide when it's built.
+- **Layer locking (owner, 2026-12-27; built 2026-12-28).** Two locks per
+  layer: a **full lock** (no pixel changes at all) and an **alpha lock**
+  (paint only where the layer already has paint: strokes recolor existing
+  pixels, never add or erase coverage). They follow the hidden-layer rule
+  (owner): a locked layer refuses every action on it, undo and redo
+  included, "much like if it was invisible", with a message saying why;
+  unlocking re-enables them. On an alpha lock, undo and redo still work
+  when they don't change where the paint is (owner, 2026-12-28). Saved in
+  the file. Details in §2 ("Locked layers").
 - **Brush textures stored apart (2026-12-27).** The brush library's record
   (brushes, tips, settings) stays in localStorage, but textures go to an
   IndexedDB database of their own, one record each
