@@ -94,3 +94,17 @@ export function noTapZoom(e: Event) {
 export function emit<T>(from: HTMLElement, name: string, detail?: T) {
   from.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
 }
+
+/**
+ * The nearest ancestor of `el` that scrolls vertically (and has more to
+ * show than fits), if any: what a drag near the edge should scroll along.
+ */
+export function scrollParent(el: Element): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && p.scrollHeight > p.clientHeight) {
+      return p;
+    }
+  }
+  return null;
+}

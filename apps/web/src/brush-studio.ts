@@ -38,6 +38,15 @@
  * Each list has a "+" and a trash can on a bar at its top; deleting asks
  * on that bar (`<mx-ask>`), as deleting a layer does (owner).
  *
+ * **Organizing** (owner, 2026-12-27): each list can be put in order by
+ * dragging (a long press picks a tile up) and sorted into groups, one level
+ * deep, that fold shut: the bar's folder button makes a new group (at the
+ * top, its name ready to type); tapping a group's name renames it, and an
+ * empty group can be deleted. The tips and textures bars also count what no brush
+ * uses ("3 unused"): tapping that picks them out, for clean-ups. The
+ * library keeps the order and groups (arrangement.ts); the brushes panel
+ * and the brush editor's tip and texture choices show the same groups.
+ *
  * The tip editor's undo history lasts while a tip is open; picking another
  * tip, another tab, or closing the studio forgets it (owner). The texture
  * editor's likewise.
@@ -66,12 +75,14 @@ import type {
   Panel,
   Range,
   TextureEditor,
+  Tile,
   Tiles,
   TipEditor,
   Toggle,
 } from "@minxel/ui";
-import { noTapZoom } from "@minxel/ui";
-import { type BrushLibrary, type BrushSettings, laidOn } from "./brush-library";
+import { isTileGroup, noTapZoom, setIcon } from "@minxel/ui";
+import { present } from "./arrangement";
+import { type BrushLibrary, type BrushSettings, type LibraryKind, laidOn } from "./brush-library";
 import type { BrushPictures } from "./brush-pictures";
 
 export interface StudioHost {
@@ -86,6 +97,9 @@ export interface StudioHost {
   ink(): number;
   /** The rotation slider's angle, degrees (the pad isn't turned). */
   rotation(): number;
+  /** The brush editor's folded sections (their `data-section` names), and where to keep them. */
+  foldedSections(): readonly string[];
+  setFoldedSections(names: readonly string[]): void;
 }
 
 export interface Studio {
@@ -174,6 +188,115 @@ export function createStudio(host: StudioHost): Studio {
       problem.textContent = "";
     }, 5000);
     render(); // put the controls back to what the library holds
+  }
+
+  // ----- organizing the lists ---------------------------------------------------------
+  // Each tab's list is arranged by dragging; groups are made from the bar
+  // and renamed or deleted from their headers. The brush editor's tip and
+  // texture choices show the same groups and can fold them, but not
+  // rearrange them (they're for choosing).
+
+  /** Each tab's list, its new-group button and the bar a delete asks on. */
+  const ARRANGED: { kind: LibraryKind; list: string; addGroup: string }[] = [
+    { kind: "brushes", list: "studio-brushes", addGroup: "studio-brush-group" },
+    { kind: "tips", list: "studio-tips", addGroup: "studio-tip-group" },
+    { kind: "textures", list: "studio-textures", addGroup: "studio-texture-group" },
+  ];
+  type Detail<T> = CustomEvent<T>;
+  for (const { kind, list: listId, addGroup } of ARRANGED) {
+    const list = el<Tiles>(listId);
+    list.addEventListener("tile-move", (e) => {
+      const { id, group, before } = (
+        e as Detail<{ id: string; group: string | null; before: string | null }>
+      ).detail;
+      library.moveEntry(kind, id, { group, before });
+    });
+    list.addEventListener("group-rename", (e) => {
+      const { id, name } = (e as Detail<{ id: string; name: string }>).detail;
+      library.renameGroup(kind, id, name);
+    });
+    // Only empty groups offer delete (owner), so there's nothing to ask.
+    list.addEventListener("group-delete", (e) => {
+      library.deleteGroup(kind, (e as Detail<{ id: string }>).detail.id);
+    });
+    // A new group goes at the top of the list (scrolled to), named for typing.
+    el(addGroup).onclick = () => {
+      dismissAsks();
+      commitTyping();
+      const id = library.addGroup(kind);
+      list.closest("section")?.scrollTo({ top: 0 });
+      list.renameGroup(id);
+    };
+  }
+  // Folding and unfolding, from any list showing a library's groups.
+  const FOLDING: [string, LibraryKind][] = [
+    ...ARRANGED.map((a): [string, LibraryKind] => [a.list, a.kind]),
+    ["studio-brush-tip", "tips"],
+    ["studio-brush-texture", "textures"],
+  ];
+  for (const [listId, kind] of FOLDING) {
+    el(listId).addEventListener("group-open", (e) => {
+      const { id, open } = (e as Detail<{ id: string; open: boolean }>).detail;
+      library.setGroupOpen(kind, id, open);
+    });
+  }
+
+  /**
+   * Whether the tips (or textures) list is picking out the unused ones.
+   * View state only: not saved, and forgotten when the studio closes.
+   */
+  const pickOut = { tips: false, textures: false };
+  const UNUSED_SWITCHES = [
+    ["studio-tip-unused", "tips"],
+    ["studio-texture-unused", "textures"],
+  ] as const;
+  for (const [id, kind] of UNUSED_SWITCHES) {
+    el(id).onclick = () => {
+      pickOut[kind] = !pickOut[kind];
+      render();
+    };
+  }
+  /**
+   * How a tile shows whether brushes use it, while unused ones are picked
+   * out: those in use fade and the rest are tagged. Otherwise, plainly.
+   */
+  const usage = (on: boolean, used: boolean): Partial<Tile> =>
+    on ? (used ? { dim: true } : { tag: "unused" }) : {};
+  /**
+   * Update the "3 unused" switch `id` for `count` unused (none: it says so,
+   * and switches off).
+   */
+  function showUnusedSwitch(id: string, kind: "tips" | "textures", count: number) {
+    if (count === 0) pickOut[kind] = false;
+    const button = el<HTMLButtonElement>(id);
+    button.textContent = count === 0 ? "all in use" : `${count} unused`;
+    button.disabled = count === 0;
+    button.setAttribute("aria-pressed", String(pickOut[kind]));
+  }
+
+  // ----- the brush editor's sections --------------------------------------------------
+  // Each section (tip, texture, shape, …) folds shut by tapping its header
+  // (owner: the editor got busy). Which are folded is kept between visits.
+
+  const folded = new Set(host.foldedSections());
+  for (const section of panel.querySelectorAll<HTMLElement>(".studio-section")) {
+    const name = section.dataset.section ?? "";
+    const button = section.querySelector<HTMLButtonElement>(".studio-fold");
+    const icon = button?.querySelector<HTMLElement>(".studio-fold-icon");
+    const body = section.querySelector<HTMLElement>(".studio-section-body");
+    if (!button || !icon || !body) continue;
+    const show = () => {
+      const open = !folded.has(name);
+      body.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+      setIcon(icon, open ? "expanded" : "collapsed");
+    };
+    button.onclick = () => {
+      if (!folded.delete(name)) folded.add(name);
+      host.setFoldedSections([...folded]);
+      show();
+    };
+    show();
   }
 
   // ----- brushes tab: the list ------------------------------------------------------
@@ -335,7 +458,7 @@ export function createStudio(host: StudioHost): Studio {
   // "+": a copy of the selected tip.
   el("studio-tip-copy").onclick = () => {
     const tip = library.tip(tipId);
-    const copy = tip && library.addTip(`${tip.name} copy`, tip.points);
+    const copy = tip && library.addTip(`${tip.name} copy`, tip.points, tip.id);
     if (copy) openTip(copy);
   };
   // The trash can is off while brushes use the tip (a note says so).
@@ -424,7 +547,7 @@ export function createStudio(host: StudioHost): Studio {
   el("studio-texture-copy").onclick = () => {
     const texture = library.texture(textureId);
     const copy = texture
-      ? library.addTexture(`${texture.name} copy`, texture)
+      ? library.addTexture(`${texture.name} copy`, texture, texture.id)
       : library.addTexture("texture", {
           width: BLANK_SIDE,
           height: BLANK_SIDE,
@@ -603,6 +726,8 @@ export function createStudio(host: StudioHost): Studio {
     tipEditor.resetHistory();
     textureEditor.resetHistory();
     dismissAsks();
+    pickOut.tips = false;
+    pickOut.textures = false;
     // The pad's document goes with the studio (opening makes a new one).
     padDoc?.dispose();
     padDoc = null;
@@ -630,18 +755,24 @@ export function createStudio(host: StudioHost): Studio {
     if (!library.texture(textureId)) {
       setTexture(library.texture(b.texture)?.id ?? library.textures[0]?.id ?? "");
     }
-    const tipTiles = (size: number) =>
-      library.tips.map((t) => ({
-        id: t.id,
-        label: t.name,
-        image: pictures.tip(t.points, size, 1.2),
-      }));
+    /** The tips as tiles, in their groups (`extra`: anything more for each tile). */
+    const tipTiles = (size: number, extra: (id: string) => Partial<Tile> = () => ({})) =>
+      present(library.arrangement("tips"), (id): Tile | undefined => {
+        const t = library.tip(id);
+        return t && { id, label: t.name, image: pictures.tip(t.points, size, 1.2), ...extra(id) };
+      });
+    const textureTiles = (extra: (id: string) => Partial<Tile> = () => ({})) =>
+      present(library.arrangement("textures"), (id): Tile | undefined => {
+        const t = library.texture(id);
+        return t && { id, label: t.name, image: pictures.texture(t), ...extra(id) };
+      });
 
     if (tab === "brushes") {
       const list = el<Tiles>("studio-brushes");
-      list.tiles = library.brushes.map((x) => {
-        const brush = library.resolve(x.id);
-        return { id: x.id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
+      list.tiles = present(library.arrangement("brushes"), (id): Tile | undefined => {
+        const x = library.brush(id);
+        const brush = library.resolve(id);
+        return x && { id, label: x.name, image: brush ? pictures.sample(brush) : undefined };
       });
       list.active = b.id;
       el("studio-delete").toggleAttribute("disabled", library.brushes.length <= 1);
@@ -661,9 +792,15 @@ export function createStudio(host: StudioHost): Studio {
       el<Toggle>("studio-pixel-perfect").on = s.pixelPerfect;
 
       const textureChoice = el<Tiles>("studio-brush-texture");
+      // "solid" first, then the ungrouped textures beside it, then the
+      // groups (owner): here, for choosing, the loose textures shouldn't
+      // start a row of their own below the groups. (The textures tab keeps
+      // the order as arranged.)
+      const textures = textureTiles();
       textureChoice.tiles = [
         { id: "", label: "solid", image: pictures.texture(SOLID) },
-        ...library.textures.map((t) => ({ id: t.id, label: t.name, image: pictures.texture(t) })),
+        ...textures.filter((e) => !isTileGroup(e)),
+        ...textures.filter(isTileGroup),
       ];
       // A brush whose texture is missing paints solid; it shows as solid.
       const texture = library.texture(b.texture);
@@ -714,7 +851,9 @@ export function createStudio(host: StudioHost): Studio {
     if (tab === "tips") {
       const tip = library.tip(tipId);
       const list = el<Tiles>("studio-tips");
-      list.tiles = tipTiles(48);
+      const unused = library.tips.filter((t) => library.usersOf(t.id).length === 0).length;
+      showUnusedSwitch("studio-tip-unused", "tips", unused);
+      list.tiles = tipTiles(48, (id) => usage(pickOut.tips, library.usersOf(id).length > 0));
       list.active = tipId;
       if (tip) {
         if (document.activeElement !== tipName) tipName.value = tip.name;
@@ -735,11 +874,11 @@ export function createStudio(host: StudioHost): Studio {
     if (tab === "textures") {
       const texture = library.texture(textureId);
       const list = el<Tiles>("studio-textures");
-      list.tiles = library.textures.map((t) => ({
-        id: t.id,
-        label: t.name,
-        image: pictures.texture(t),
-      }));
+      const unused = library.textures.filter((t) => library.textureUsers(t.id).length === 0).length;
+      showUnusedSwitch("studio-texture-unused", "textures", unused);
+      list.tiles = textureTiles((id) =>
+        usage(pickOut.textures, library.textureUsers(id).length > 0),
+      );
       list.active = textureId;
       el("studio-texture-name").hidden = !texture;
       textureEditor.hidden = !texture;

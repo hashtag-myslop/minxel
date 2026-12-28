@@ -26,7 +26,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import "./icon-button";
 import { ICONS } from "./icons";
-import { base, emit } from "./shared";
+import { base, emit, scrollParent } from "./shared";
 
 export interface LayerRow {
   readonly id: number;
@@ -317,17 +317,6 @@ export class Layers extends LitElement {
       </div>
     `;
   }
-}
-
-/** The nearest ancestor of `el` that scrolls vertically, if any. */
-function scrollParent(el: Element): HTMLElement | null {
-  for (let p = el.parentElement; p; p = p.parentElement) {
-    const overflow = getComputedStyle(p).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && p.scrollHeight > p.clientHeight) {
-      return p;
-    }
-  }
-  return null;
 }
 
 customElements.get("mx-layers") ?? customElements.define("mx-layers", Layers);

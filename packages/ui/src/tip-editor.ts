@@ -25,6 +25,9 @@
  * `grid` (snap grid divisions across the tip box, 2 to 64), `preview` (an
  * image URL of the engine's rendering, covering −1 to 1 units each way).
  *
+ * Style: `--mx-tip-area-max` caps the editing area's width (it's square,
+ * so its height too), for a host short on height.
+ *
  * Events: `tip-input` `{ points }` while a drag or slider moves (for live
  * previews), `tip-change` `{ points }` when an edit is done (drop, add,
  * delete, slider released).
@@ -161,6 +164,10 @@ export class TipEditor extends LitElement {
          must stay as sharp as everything else. */
       .area {
         position: relative;
+        /* Square, as wide as the editor unless the host caps it (a short
+           column: the controls below must still show). */
+        width: min(100%, var(--mx-tip-area-max, 100%));
+        margin: 0 auto;
         aspect-ratio: 1;
         overflow: hidden;
         background: repeating-conic-gradient(#e6e6e6 0 25%, #f7f7f7 0 50%) 0 0 / 16px 16px;

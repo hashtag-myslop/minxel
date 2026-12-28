@@ -203,7 +203,30 @@
       z-index: 1;
       box-shadow: var(--mx-raise);
     }
-    .studio h3 { margin-top: 8px; }
+    .studio h3 { margin-top: 8px; padding: 0 8px 0 0; }
+    /* A section's header folds it: the whole bar but its own buttons. */
+    .studio-fold {
+      flex: 1;
+      align-self: stretch;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      font: inherit;
+      color: inherit;
+      text-align: left;
+      border: none;
+      background: none;
+      cursor: pointer;
+    }
+    .studio-fold-icon { display: flex; width: 12px; height: 12px; }
+    .studio-fold-icon svg { width: 100%; height: 100%; }
+    /* Ionicons' styling hooks, as shared.ts gives components: the chevrons
+       are stroked lines, not filled shapes. */
+    .studio-fold-icon .ionicon { fill: currentColor; stroke: currentColor; }
+    .studio-fold-icon .ionicon-fill-none { fill: none; }
+    .studio-fold-icon .ionicon-stroke-width { stroke-width: 32px; }
+    .studio-section-body[hidden] { display: none; }
     /* A section's settings: opaque, rolling out from under its header (no
        space above), the glass showing at the sides and below. Text and
        sliders carry information, so the workspace mustn't show behind them;
@@ -261,6 +284,21 @@
       box-shadow: var(--mx-raise);
       --mx-tap: 30px;
     }
+    /* "3 unused": a quiet text switch at the toolbar's left (tips and
+       textures). On, it picks the unused ones out in the list below: those
+       in use fade, the rest get an "unused" tag (owner: for clean-ups). */
+    .studio-unused {
+      margin-right: auto;
+      font: inherit;
+      font-size: 12px;
+      border: none;
+      padding: 0 8px;
+      background: none;
+      color: var(--mx-text);
+      cursor: pointer;
+    }
+    .studio-unused[aria-pressed="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    .studio-unused[disabled] { opacity: 0.5; cursor: default; }
     .studio-note { margin: 0; padding: 2px 8px 4px; font-size: 12px; font-family: var(--mx-font-small); font-weight: 500; }
     .studio-problem { padding: 0 8px; font-size: 12px; color: #b3261e; min-height: 1em; }
     /* Tabs: the open one joins the pane below it. */
@@ -339,6 +377,15 @@
          --studio-pad-top and --studio-pad-height; the bar is fixed-position
          and outside the studio, so it can't take part in the grid). */
       .studio-pad-column { grid-column: 1 / -1; margin-right: var(--mx-tap); }
+      /* The tip editor's square area, as wide as the column, would push its
+         controls ("snap to grid") under the pad here, in the column's
+         shorter top two thirds. So the column is a size container (its size
+         is the grid's, never its contents'), and the area is capped at its
+         height (100cqh) less what's above and below the area: the tip's name
+         (about 54 px) and the editor's controls (76 px, and 40 more for the
+         grid slider while snap is on), so 180 px. */
+      .studio-settings { container-type: size; }
+      #studio-tip-editor { --mx-tip-area-max: calc(100cqh - 180px); }
       body.studio-open #sidebar {
         top: var(--studio-pad-top, auto);
         bottom: auto;
@@ -534,31 +581,36 @@
           <!-- + and trash, like a panel's title bar; a delete asks on this row. -->
           <mx-ask id="studio-brush-ask">
             <div class="studio-toolbar">
+              <mx-icon-button id="studio-brush-group" icon="group" quiet label="new group"></mx-icon-button>
               <mx-icon-button id="studio-new" icon="add" quiet label="new brush: a copy of the selected one"></mx-icon-button>
               <mx-icon-button id="studio-delete" icon="trash" quiet label="delete brush"></mx-icon-button>
             </div>
           </mx-ask>
-          <mx-tiles id="studio-brushes" columns="1" class="samples"></mx-tiles>
+          <mx-tiles id="studio-brushes" columns="1" class="samples" arrange></mx-tiles>
         </div>
         <div data-pane="tips">
           <mx-ask id="studio-tip-ask">
             <div class="studio-toolbar">
+              <button id="studio-tip-unused" class="studio-unused" aria-pressed="false" title="pick out the tips no brush uses"></button>
+              <mx-icon-button id="studio-tip-group" icon="group" quiet label="new group"></mx-icon-button>
               <mx-icon-button id="studio-tip-copy" icon="add" quiet label="new tip: a copy of the selected one"></mx-icon-button>
               <mx-icon-button id="studio-tip-delete" icon="trash" quiet label="delete tip"></mx-icon-button>
             </div>
           </mx-ask>
           <p id="studio-tip-locked" class="studio-note">tips currently used by brushes cannot be deleted</p>
-          <mx-tiles id="studio-tips" columns="3"></mx-tiles>
+          <mx-tiles id="studio-tips" columns="3" arrange></mx-tiles>
         </div>
         <div data-pane="textures">
           <mx-ask id="studio-texture-ask">
             <div class="studio-toolbar">
+              <button id="studio-texture-unused" class="studio-unused" aria-pressed="false" title="pick out the textures no brush uses"></button>
+              <mx-icon-button id="studio-texture-group" icon="group" quiet label="new group"></mx-icon-button>
               <mx-icon-button id="studio-texture-copy" icon="add" quiet label="new texture: a copy of the selected one"></mx-icon-button>
               <mx-icon-button id="studio-texture-delete" icon="trash" quiet label="delete texture"></mx-icon-button>
             </div>
           </mx-ask>
           <p id="studio-texture-locked" class="studio-note">textures currently used by brushes cannot be deleted</p>
-          <mx-tiles id="studio-textures" columns="3"></mx-tiles>
+          <mx-tiles id="studio-textures" columns="3" arrange></mx-tiles>
         </div>
       </section>
 
@@ -570,63 +622,80 @@
           <input id="studio-name" class="studio-name" aria-label="brush name" spellcheck="false" enterkeyhint="done">
           <!-- A big stamp and stroke, kept in view while the settings scroll. -->
           <div class="studio-preview"><img id="studio-preview" alt="the brush: one stamp, and a stroke"></div>
-          <h3>tip <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
-          <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
-          <h3>texture <span class="studio-buttons"><button id="studio-edit-texture">edit this texture</button></span></h3>
-          <!-- "solid" first, then the texture library. -->
-          <mx-tiles id="studio-brush-texture" columns="5"></mx-tiles>
-          <!-- How the texture is laid on; folded away for a solid brush. -->
-          <div id="studio-texture-body" class="studio-group">
-            <div id="studio-texture-mode" class="studio-segments" role="radiogroup" aria-label="texture mode">
-              <button role="radio" data-mode="distort">distort</button>
-              <button role="radio" data-mode="trim">trim</button>
-              <button role="radio" data-mode="tile">tile</button>
-            </div>
-            <p id="studio-texture-mode-note" class="studio-note"></p>
-            <!-- A quarter turn more each tap, in every mode. -->
-            <div class="studio-turn">
-              <span id="studio-texture-turned" class="studio-note"></span>
-              <span class="studio-buttons"><button id="studio-texture-turn">rotate 90°</button></span>
-            </div>
-            <!-- max: the engine's limit (brush-studio.ts sets it). -->
-            <mx-range id="studio-texture-scale" label="texel size" min="1" step="1" unit="px" log></mx-range>
-            <!-- Tile mode only: where the pattern starts. -->
-            <div id="studio-texture-offsets">
-              <!-- In texels; brush-studio.ts sets the range to the texture's size. -->
-              <mx-range id="studio-texture-offset-x" label="x offset" step="1" ticks></mx-range>
-              <mx-range id="studio-texture-offset-y" label="y offset" step="1" ticks></mx-range>
+          <!-- Each section is a header and a body; tapping the header (but
+               not its own buttons) folds the body away (brush-studio.ts). -->
+          <div class="studio-section" data-section="tip">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>tip</button> <span class="studio-buttons"><button id="studio-edit-tip">edit this tip</button></span></h3>
+            <div class="studio-section-body">
+              <mx-tiles id="studio-brush-tip" columns="5"></mx-tiles>
             </div>
           </div>
 
-          <h3>shape</h3>
-          <div class="studio-group">
-            <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
-            <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
-            <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
-          </div>
-
-          <h3>stroke</h3>
-          <div class="studio-group">
-            <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
-            <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
-            <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
-          </div>
-
-          <h3>pressure</h3>
-          <div class="studio-group">
-            <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
-            <div id="studio-psize-body">
-              <mx-curve id="studio-psize-curve"></mx-curve>
-              <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-              <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-              <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          <div class="studio-section" data-section="texture">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>texture</button> <span class="studio-buttons"><button id="studio-edit-texture">edit this texture</button></span></h3>
+            <div class="studio-section-body">
+              <!-- "solid" first, then the texture library. -->
+              <mx-tiles id="studio-brush-texture" columns="5"></mx-tiles>
+              <!-- How the texture is laid on; folded away for a solid brush. -->
+              <div id="studio-texture-body" class="studio-group">
+                <div id="studio-texture-mode" class="studio-segments" role="radiogroup" aria-label="texture mode">
+                  <button role="radio" data-mode="distort">distort</button>
+                  <button role="radio" data-mode="trim">trim</button>
+                  <button role="radio" data-mode="tile">tile</button>
+                </div>
+                <p id="studio-texture-mode-note" class="studio-note"></p>
+                <!-- A quarter turn more each tap, in every mode. -->
+                <div class="studio-turn">
+                  <span id="studio-texture-turned" class="studio-note"></span>
+                  <span class="studio-buttons"><button id="studio-texture-turn">rotate 90°</button></span>
+                </div>
+                <!-- max: the engine's limit (brush-studio.ts sets it). -->
+                <mx-range id="studio-texture-scale" label="texel size" min="1" step="1" unit="px" log></mx-range>
+                <!-- Tile mode only: where the pattern starts. -->
+                <div id="studio-texture-offsets">
+                  <!-- In texels; brush-studio.ts sets the range to the texture's size. -->
+                  <mx-range id="studio-texture-offset-x" label="x offset" step="1" ticks></mx-range>
+                  <mx-range id="studio-texture-offset-y" label="y offset" step="1" ticks></mx-range>
+                </div>
+              </div>
             </div>
-            <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
-            <div id="studio-pdensity-body">
-              <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
-              <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-              <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-              <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+          </div>
+
+          <div class="studio-section" data-section="shape">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>shape</button></h3>
+            <div class="studio-section-body studio-group">
+              <mx-range id="studio-inner" label="tip rotation" min="-180" max="180" step="1" unit="°"></mx-range>
+              <mx-range id="studio-squash-x" label="width" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+              <mx-range id="studio-squash-y" label="height" min="0.05" max="4" step="0.01" digits="2" unit="×" log></mx-range>
+            </div>
+          </div>
+
+          <div class="studio-section" data-section="stroke">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>stroke</button></h3>
+            <div class="studio-section-body studio-group">
+              <mx-range id="studio-size" label="size" min="1" max="1024" step="1" unit="px" log></mx-range>
+              <mx-range id="studio-spacing" label="spacing" min="0.01" max="10" step="0.01" digits="2" log></mx-range>
+              <mx-toggle id="studio-pixel-perfect" label="pixel perfect"></mx-toggle>
+            </div>
+          </div>
+
+          <div class="studio-section" data-section="pressure">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>pressure</button></h3>
+            <div class="studio-section-body studio-group">
+              <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+              <div id="studio-psize-body">
+                <mx-curve id="studio-psize-curve"></mx-curve>
+                <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+              </div>
+              <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
+              <div id="studio-pdensity-body">
+                <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
+                <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+                <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
+                <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+              </div>
             </div>
           </div>
         </div>

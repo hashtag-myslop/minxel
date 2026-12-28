@@ -43,7 +43,7 @@ export type { Range } from "./range";
 export { noTapZoom } from "./shared";
 export type { TextureEditor } from "./texture-editor";
 export { applyTheme, LIGHT_THEME } from "./theme";
-export type { Tile, Tiles } from "./tiles";
+export { isTileGroup, type Tile, type TileEntry, type TileGroup, type Tiles } from "./tiles";
 export type { EditablePoint, TipEditor } from "./tip-editor";
 export type { Toggle } from "./toggle";
 export type { VSlider } from "./vslider";
