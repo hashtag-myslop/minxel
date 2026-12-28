@@ -21,8 +21,9 @@
  * Dragging near the top or bottom of the scrolling box the list is in
  * scrolls it. Tapping a group's name renames it (its ▸ / ▾ and count still
  * fold it); an empty group gets a delete button (only empty ones: a full
- * group is emptied first) and, open, a space to drop into. From the keyboard, Alt + arrow keys move the
- * focused tile or group one place within its group (or the top level).
+ * group is emptied first) and, open, a space to drop into. From the
+ * keyboard, Alt + arrow keys move the focused tile or group one place
+ * within its group (or the top level).
  *
  * Properties: `tiles` (`Tile`s and `TileGroup`s, in order), `active` (the
  * selected id), `columns` (default 3), `arrange` (dragging and group
@@ -40,8 +41,7 @@
  * before }` (entry `id`, a tile or a group, goes into `group`, null for
  * ungrouped, just before entry `before` there, null for at the end),
  * `group-rename` `{ id, name }` and `group-delete` `{ id }` (an empty
- * group); and always
- * `group-open` `{ id, open }`.
+ * group); and always `group-open` `{ id, open }`.
  */
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
@@ -56,7 +56,11 @@ export interface Tile {
   readonly image?: string;
   /** Shown faded, to set others apart (e.g. what's in use, while unused things are picked out). */
   readonly dim?: boolean;
-  /** A word or two on the tile's corner (e.g. "unused"). A folded group counts its tiles' tags. */
+  /**
+   * A word or two on the tile's corner (e.g. "unused"). A folded group
+   * shows how many of its tiles are tagged, under the first one's tag: a
+   * list's tags are expected to all say the same thing.
+   */
   readonly tag?: string;
 }
 
@@ -721,8 +725,9 @@ export class Tiles extends LitElement {
     // Earlier: before the one it passes. Later: before the one after that.
     const before = step < 0 ? (siblings[to] ?? null) : (siblings[to + 1] ?? null);
     emit(this, "tile-move", { id, group, before });
-    // It moves in the page, which drops keyboard focus: put it back, so
-    // repeated presses keep moving the same one.
+    // Focus doesn't follow it: tiles are drawn by position, so the focused
+    // button now shows a neighbour (or, crossing a group, is gone). Put
+    // focus back on it, so repeated presses keep moving the same one.
     const selector = this.#isGroup(id)
       ? `[data-head="${CSS.escape(id)}"] .fold`
       : `[data-tile="${CSS.escape(id)}"]`;
@@ -838,6 +843,8 @@ export class Tiles extends LitElement {
     return html`<div
       class="group ${g.id === this.lifted ? "lifted" : ""} ${this.#mark(g.id)}"
       data-group=${g.id}
+      role="group"
+      aria-label=${g.label}
     >
       <div class="head ${holdsActive ? "holds-active" : ""}" data-head=${g.id}>${head}</div>
       ${body}
@@ -880,15 +887,21 @@ export class Tiles extends LitElement {
         },
         capture: true,
       }}
-      @touchmove=${{
+      @touchmove=${
         // A long press that then drags: the touch began when the list
         // still scrolled (touch-action is fixed when a finger lands), so
-        // stop the browser scrolling, which would cancel the drag.
-        handleEvent: (e: TouchEvent) => {
-          if (this.#drag) e.preventDefault();
-        },
-        passive: false,
-      }}
+        // stop the browser scrolling, which would cancel the drag. Only
+        // while arranging: a listener that can cancel scrolling makes the
+        // browser wait on the page before every scroll that starts here.
+        this.arrange
+          ? {
+              handleEvent: (e: TouchEvent) => {
+                if (this.#drag) e.preventDefault();
+              },
+              passive: false,
+            }
+          : nothing
+      }
       @contextmenu=${(e: Event) => {
         // A long press mustn't open the browser's menu while arranging.
         if (this.arrange) e.preventDefault();

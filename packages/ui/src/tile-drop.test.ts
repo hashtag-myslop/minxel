@@ -73,6 +73,23 @@ describe("findDrop: a tile", () => {
     expect(findDrop(scene, "d", false, 300, 15)).toBeNull(); // 200 px to the right of a
   });
 
+  it("goes at a group's end from a gap inside it, far from its tiles", () => {
+    // Side by side, a group holding one tile: the empty cells beside it
+    // are inside the group's box, but out of reach of the tile.
+    const grid: DropScene = {
+      tiles: [{ id: "b", group: "g", box: { left: 0, top: 34, right: 80, bottom: 114 } }],
+      groups: [{ id: "g", head: row(0, 30), whole: { left: 0, top: 0, right: 300, bottom: 114 } }],
+      top: ["g", "a"],
+      members: new Map([["g", ["b"]]]),
+      across: true,
+      bottom: 200,
+    };
+    expect(findDrop(grid, "a", false, 250, 70)).toEqual({
+      place: { group: "g", before: null },
+      mark: { id: "g", side: "into" },
+    });
+  });
+
   it("goes into an open group with no tiles yet", () => {
     const empty: DropScene = {
       ...scene,

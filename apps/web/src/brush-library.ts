@@ -165,6 +165,14 @@ export class BrushLibrary {
    */
   #textureWrites = new Map<string, TextureAsset | null>();
   /**
+   * On a visit where the textures couldn't be loaded (IndexedDB
+   * unavailable), their order and arrangement as the record had them, to
+   * be written back unchanged. This visit's own texture list is empty, so
+   * saving *it* would ungroup every texture for good, though the textures
+   * themselves are safe in IndexedDB. Null when the textures loaded.
+   */
+  readonly #texturesKept: { order: readonly string[]; arrangement: unknown } | null;
+  /**
    * Whether this library has been given the starter textures (saved in the
    * record). A library from before textures existed gets them once; after
    * that, textures the user deleted stay deleted.
@@ -255,6 +263,10 @@ export class BrushLibrary {
     this.#tips = loaded.tips;
     this.#brushes = loaded.brushes;
     this.#texturesSeeded = loaded.texturesSeeded;
+    this.#texturesKept =
+      textures.stored === null
+        ? { order: loaded.textureOrder, arrangement: loaded.arrangements.textures }
+        : null;
     // IndexedDB hands textures back in id order; the record keeps the
     // library's own order (ones it doesn't know go last, as they came).
     const rank = (id: string) => {
@@ -743,9 +755,12 @@ export class BrushLibrary {
       texturesSeeded: this.#texturesSeeded,
       // The textures themselves are in IndexedDB; only their order is here.
       // (The arrangement has it too, and wins on loading: this is for
-      // builds from before arrangements, which read only this.)
-      textureOrder: this.#textures.map((t) => t.id),
-      arrangements: this.#arrangements,
+      // builds from before arrangements, which read only this.) Both are
+      // kept as they were if the textures didn't load (`#texturesKept`).
+      textureOrder: this.#texturesKept?.order ?? this.#textures.map((t) => t.id),
+      arrangements: this.#texturesKept
+        ? { ...this.#arrangements, textures: this.#texturesKept.arrangement }
+        : this.#arrangements,
     };
     try {
       this.#storage.setItem(STORAGE_KEY, JSON.stringify(record));

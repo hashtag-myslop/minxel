@@ -9,8 +9,9 @@
  *   top third means "just before this group, ungrouped" (otherwise there'd
  *   be no way to drop between two groups that sit next to each other);
  * - inside an open group's area: beside the nearest of its tiles (before
- *   or after it, by which half of it the pointer is over); into the group,
- *   if it has none;
+ *   or after it, by which half of it the pointer is over) if one is close;
+ *   otherwise (the group has none, or the pointer is in a gap, like the
+ *   empty cells beside a short last row) into the group, at its end;
  * - elsewhere: beside the nearest ungrouped tile, if one is close;
  * - below everything: at the very end, ungrouped.
  *
@@ -102,9 +103,6 @@ export function findDrop(
   // ungrouped one.
   const group = over?.id ?? null;
   const candidates = scene.tiles.filter((t) => t.group === group);
-  if (over && candidates.length === 0) {
-    return { place: { group: over.id, before: null }, mark: { id: over.id, side: "into" } };
-  }
   let nearest: (typeof candidates)[number] | undefined;
   let nearestDistance = Infinity;
   for (const t of candidates) {
@@ -114,7 +112,14 @@ export function findDrop(
       nearestDistance = d;
     }
   }
-  if (!nearest || nearestDistance > REACH || nearest.id === dragged) return null;
+  if (!nearest || nearestDistance > REACH) {
+    // Nothing close. Inside a group, that's still the group (its end); out
+    // in the top level's gaps, it's nowhere.
+    return over
+      ? { place: { group: over.id, before: null }, mark: { id: over.id, side: "into" } }
+      : null;
+  }
+  if (nearest.id === dragged) return null;
   const b = nearest.box;
   const first = scene.across ? x < (b.left + b.right) / 2 : y < (b.top + b.bottom) / 2;
   const container = group === null ? scene.top : (scene.members.get(group) ?? []);

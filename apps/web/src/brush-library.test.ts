@@ -429,6 +429,26 @@ describe("BrushLibrary", () => {
     expect(again.textures[0]?.id).toBe("grain");
   });
 
+  it("keeps the textures' groups through a visit where they couldn't load", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    const g = lib.addGroup("textures", "lines");
+    lib.moveEntry("textures", "grain", { group: g, before: null });
+    lib.save();
+    await settled();
+    // IndexedDB fails this visit; something unrelated is changed and saved.
+    const broken = { ...textures, load: () => Promise.reject(new Error("no IndexedDB")) };
+    const blind = await BrushLibrary.open(core, store, broken);
+    expect(blind.textures).toEqual([]);
+    blind.setGroupOpen("brushes", blind.addGroup("brushes"), false);
+    blind.save();
+    // Back to normal: the group still holds its texture, in its place.
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.arrangement("textures")[0]).toMatchObject({ id: g, items: ["grain"] });
+    expect(again.textures.map((t) => t.id)).toEqual(lib.textures.map((t) => t.id));
+  });
+
   it("gives the starter textured brushes only with their tip", async () => {
     // A library from before textures, its "round" tip deleted.
     const store = memory();

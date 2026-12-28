@@ -383,9 +383,11 @@
          is the grid's, never its contents'), and the area is capped at its
          height (100cqh) less what's above and below the area: the tip's name
          (about 54 px) and the editor's controls (76 px, and 40 more for the
-         grid slider while snap is on), so 180 px. */
+         grid slider while snap is on), so 180 px. Never under 160 px, though:
+         in a very short window (a phone on its side) it would shrink to
+         nothing, and the column scrolls anyway. */
       .studio-settings { container-type: size; }
-      #studio-tip-editor { --mx-tip-area-max: calc(100cqh - 180px); }
+      #studio-tip-editor { --mx-tip-area-max: max(160px, calc(100cqh - 180px)); }
       body.studio-open #sidebar {
         top: var(--studio-pad-top, auto);
         bottom: auto;

@@ -196,28 +196,27 @@ export function createStudio(host: StudioHost): Studio {
   // texture choices show the same groups and can fold them, but not
   // rearrange them (they're for choosing).
 
-  /** Each tab's list, its new-group button and the bar a delete asks on. */
+  /** Each tab's library, its list and its new-group button. */
   const ARRANGED: { kind: LibraryKind; list: string; addGroup: string }[] = [
     { kind: "brushes", list: "studio-brushes", addGroup: "studio-brush-group" },
     { kind: "tips", list: "studio-tips", addGroup: "studio-tip-group" },
     { kind: "textures", list: "studio-textures", addGroup: "studio-texture-group" },
   ];
-  type Detail<T> = CustomEvent<T>;
   for (const { kind, list: listId, addGroup } of ARRANGED) {
     const list = el<Tiles>(listId);
     list.addEventListener("tile-move", (e) => {
       const { id, group, before } = (
-        e as Detail<{ id: string; group: string | null; before: string | null }>
+        e as CustomEvent<{ id: string; group: string | null; before: string | null }>
       ).detail;
       library.moveEntry(kind, id, { group, before });
     });
     list.addEventListener("group-rename", (e) => {
-      const { id, name } = (e as Detail<{ id: string; name: string }>).detail;
+      const { id, name } = (e as CustomEvent<{ id: string; name: string }>).detail;
       library.renameGroup(kind, id, name);
     });
     // Only empty groups offer delete (owner), so there's nothing to ask.
     list.addEventListener("group-delete", (e) => {
-      library.deleteGroup(kind, (e as Detail<{ id: string }>).detail.id);
+      library.deleteGroup(kind, (e as CustomEvent<{ id: string }>).detail.id);
     });
     // A new group goes at the top of the list (scrolled to), named for typing.
     el(addGroup).onclick = () => {
@@ -236,7 +235,7 @@ export function createStudio(host: StudioHost): Studio {
   ];
   for (const [listId, kind] of FOLDING) {
     el(listId).addEventListener("group-open", (e) => {
-      const { id, open } = (e as Detail<{ id: string; open: boolean }>).detail;
+      const { id, open } = (e as CustomEvent<{ id: string; open: boolean }>).detail;
       library.setGroupOpen(kind, id, open);
     });
   }

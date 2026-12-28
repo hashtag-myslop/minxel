@@ -436,7 +436,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     − / + zoom today, no pan);
   - **two-finger tap undo, three-finger tap redo** in both editors, as on
     the canvas.
-- **Later:** favorites, undo inside the studio, sharing brushes.
+- **Later:** favorites, undo inside the studio, sharing brushes; moving
+  items into and out of groups from the keyboard (Alt + arrows only
+  reorder within a group today; Alt + ← / → already mean earlier / later).
 
 - **Not yet:** the customization screen and profiles, themes beyond light,
   a phone layout, hotkeys beyond undo.
