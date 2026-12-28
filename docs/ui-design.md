@@ -173,6 +173,13 @@ reach. (Procreate has the same option as "right-hand interface".)
 - **Top right:** what you draw with: **layers**, **brushes**, and the
   **current color** as a swatch that opens the **palette** (brushes sit
   next to the color: owner, 2026-12-26).
+- **Top middle (the status line):** the view's zoom and turn, when it last
+  saved, and problems (a refused edit, a failed save), small, on the bars'
+  row (owner, 2026-12-28; it was bottom left). It's centered in the window
+  when the bars leave it room, and a long message wraps between them
+  rather than run under one. On narrow screens (phones held upright, under
+  560 px) it takes its own row just under the bars, and the drawing's name
+  ends in "…" so both bars fit.
 - **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
