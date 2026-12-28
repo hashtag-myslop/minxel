@@ -354,6 +354,24 @@ describe("MinxelDocument", () => {
     expect(core.brushProblem({ tip: [{ x: 0, y: 0 }], size: 5000 })).toContain("size");
   });
 
+  it("outlines tips as the engine fills them", () => {
+    const square = [
+      { x: -0.5, y: -0.5 },
+      { x: 0.5, y: -0.5 },
+      { x: 0.5, y: 0.5 },
+      { x: -0.5, y: 0.5 },
+    ];
+    expect(Array.from(core.tipOutline(square, 100))).toEqual([
+      -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5,
+    ]);
+    // A rounded corner becomes many points, more for a bigger tip box.
+    const rounded = square.map((p, i) => (i === 0 ? { ...p, radius: 0.3 } : p));
+    expect(core.tipOutline(rounded, 1000).length).toBeGreaterThan(
+      core.tipOutline(rounded, 10).length,
+    );
+    expect(() => core.tipOutline([], 100)).toThrow("1 to 256 points");
+  });
+
   it("throws engine errors as exceptions", () => {
     const doc = newDoc();
     expect(() => doc.deleteLayer(doc.activeLayer)).toThrow("can't delete the last layer");

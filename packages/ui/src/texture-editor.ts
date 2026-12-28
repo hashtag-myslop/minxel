@@ -13,11 +13,18 @@
  * - **Rotate 90°** (clockwise), **invert**, **clear**: the whole texture.
  * - **Width, height**: resize, from the top-left corner (new texels empty).
  * - **Zoom**: fits the width to start; − and + halve and double it, and
- *   the canvas scrolls when bigger than its box: with two fingers (a
- *   second finger cancels the first one's stroke), or a mouse wheel.
- * - **Undo / redo** (buttons, or `undo()` / `redo()`): every edit above,
- *   for as long as this texture is open. The host calls `resetHistory()`
- *   when it shows a different one, which forgets them.
+ *   two fingers pinch it (smoothly while they're down, keeping the texel
+ *   under them there; when they lift it settles on a whole number of
+ *   screen pixels a texel, so texels stay crisp). The box keeps its size
+ *   at the fitted zoom (owner: growing pushed the rest of the editor down).
+ *   Inside it, two fingers move the texture (a second finger cancels the
+ *   first one's stroke), as does a mouse wheel when it's bigger than the
+ *   box. It's placed, not scrolled, so it can go past its own edges: a
+ *   corner can come as far as the box's middle, to be zoomed in on (owner).
+ * - **Undo / redo** (buttons, `undo()` / `redo()`, or tap with two fingers
+ *   to undo, three to redo, as on the canvas): every edit above, for as
+ *   long as this texture is open. The host calls `resetHistory()` when it
+ *   shows a different one, which forgets them.
  *
  * Properties: `width`, `height`, `texels` (one byte a texel, row by row
  * from the top-left: 0 none, 1 paint), `maxSide` (the largest width or
@@ -28,11 +35,12 @@
  * Event: `texture-change` `{ width, height, texels }` when an edit is done
  * (a stroke lifted, an operation applied, an undo). `texels` is a copy.
  */
-import { css, html, LitElement } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import "./icon-button";
 import "./range";
 import { base, emit, noTapZoom } from "./shared";
 import { type Bitmap, cleared, invert, paintLine, resized, rotateQuarter } from "./texture-ops";
+import { type Pinch, TouchGesture } from "./touch-gesture";
 
 /** Zoom limits, in screen (device) pixels a texel. */
 const ZOOM_MIN = 1;
@@ -41,6 +49,10 @@ const ZOOM_MAX = 128;
 const FIT_MAX_PX = 32;
 /** Fitting keeps the texture within this share of the window's height. */
 const FIT_HEIGHT = 0.45;
+/** The box is never shorter than this (CSS px): two fingers must fit to pinch a tiny texture. */
+const BOX_MIN = 160;
+/** ...nor taller than this share of the window's height (a very short window). */
+const BOX_MAX = 0.6;
 /** The texel grid shows from this many CSS pixels a texel. */
 const GRID_FROM_PX = 6;
 /** The most undo steps kept (each a whole bitmap, up to 256 KB). */
@@ -57,6 +69,7 @@ export class TextureEditor extends LitElement {
     tool: { state: true },
     pen: { state: true },
     zoom: { state: true },
+    pan: { state: true },
     fit: { state: true },
     history: { state: true },
   };
@@ -68,19 +81,41 @@ export class TextureEditor extends LitElement {
   declare tool: Tool;
   /** Pen width in texels. */
   declare pen: number;
-  /** Zoom chosen with − / + (device pixels a texel); null: fit the width. */
+  /**
+   * Zoom chosen with − / + or a pinch (device pixels a texel; a whole
+   * number, except during a pinch); null: fit the width.
+   */
   declare zoom: number | null;
+  /**
+   * Where the texture sits in its box: its top-left corner, in CSS px from
+   * the box's (kept within `#keep`'s limits); null: in the middle.
+   */
+  declare pan: { x: number; y: number } | null;
   /** The zoom that fits the texture's width in the editor (device px a texel). */
   declare fit: number;
   /** Earlier bitmaps to go back to, and undone ones to go forward to. */
   declare history: { undo: readonly Bitmap[]; redo: readonly Bitmap[] };
 
-  /** The stroke being drawn: its pointer, last texel, and the bitmap before it. */
-  #stroke: { pointerId: number; last: { x: number; y: number }; before: Bitmap } | null = null;
-  /** Fingers on the canvas (screen positions), to tell a two-finger scroll. */
-  #fingers = new Map<number, { x: number; y: number }>();
-  /** A two-finger scroll in progress: the fingers' last midpoint. */
-  #pan: { x: number; y: number } | null = null;
+  /**
+   * The stroke being drawn: its pointer (and whether that's a finger), last
+   * texel, and the bitmap before it.
+   */
+  #stroke: {
+    pointerId: number;
+    touch: boolean;
+    last: { x: number; y: number };
+    before: Bitmap;
+  } | null = null;
+  /** The fingers on the box: pinches, pans and undo / redo taps. */
+  #gesture = new TouchGesture();
+  /**
+   * The pinch under way: the zoom it began at, the point of the texture
+   * under its start (as shares of the texture across and down), and where
+   * the fingers are now (to settle the zoom there when they lift).
+   */
+  #pinchFrom: { zoom: number; u: number; v: number; to: { x: number; y: number } } | null = null;
+  /** The grid's path, and the texture size it's for (#gridPath). */
+  #grid = { width: 0, height: 0, path: "" };
   /** A redraw is waiting for the next frame (#requestDraw). */
   #drawFrame = 0;
   #resize = new ResizeObserver(() => this.#measure());
@@ -94,6 +129,7 @@ export class TextureEditor extends LitElement {
     this.tool = "pencil";
     this.pen = 1;
     this.zoom = null;
+    this.pan = null;
     this.fit = 8;
     this.history = { undo: [], redo: [] };
   }
@@ -114,6 +150,7 @@ export class TextureEditor extends LitElement {
   resetHistory() {
     this.history = { undo: [], redo: [] };
     this.zoom = null;
+    this.pan = null;
   }
 
   undo() {
@@ -174,28 +211,15 @@ export class TextureEditor extends LitElement {
     };
   }
 
-  /** The fingers' midpoint, on screen. */
-  #midpoint(): { x: number; y: number } {
-    const all = [...this.#fingers.values()];
-    const sum = all.reduce((s, p) => ({ x: s.x + p.x, y: s.y + p.y }), { x: 0, y: 0 });
-    return { x: sum.x / all.length, y: sum.y / all.length };
-  }
-
   #down(e: PointerEvent) {
     if (e.pointerType === "touch") {
-      // The first finger down (no other touches): whatever was recorded of
-      // earlier fingers is stale (a lift the page never heard of), so a
-      // stuck "finger" can't keep the editor scrolling forever.
-      if (e.isPrimary) {
-        this.#fingers.clear();
-        this.#pan = null;
-      }
-      this.#fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      // Two fingers scroll (the canvas covers its box when zoomed in, so
-      // nothing else could), taking back a stroke the first finger began;
-      // but not while the Pencil draws: touches then are a resting hand.
-      const penDrawing = this.#stroke !== null && !this.#fingers.has(this.#stroke.pointerId);
-      if (this.#fingers.size >= 2 && !penDrawing) {
+      // While the Pencil draws, touches are a resting hand: nothing at all.
+      if (this.#stroke && !this.#stroke.touch) return;
+      this.#gesture.down(e);
+      // Two fingers pinch and move it (the canvas covers its box when zoomed
+      // in, so nothing else could), or tap; either way, a stroke the first
+      // finger began is taken back.
+      if (this.#gesture.navigating) {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         const stroke = this.#stroke;
         if (stroke) {
@@ -203,30 +227,26 @@ export class TextureEditor extends LitElement {
           this.texels = stroke.before.texels;
           this.#requestDraw();
         }
-        this.#pan = this.#midpoint();
         return;
       }
     }
-    if (!e.isPrimary || this.#stroke || this.#pan) return;
+    // Strokes start on the texture only, not in the margins around it.
+    if (!e.isPrimary || this.#stroke || (e.target as Element).localName !== "canvas") return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const at = this.#texelAt(e);
     // The bitmap before the stroke, for undo; the stroke paints a copy.
     const before = this.#bitmap();
     this.texels = before.texels.slice();
-    this.#stroke = { pointerId: e.pointerId, last: at, before };
+    this.#stroke = { pointerId: e.pointerId, touch: e.pointerType === "touch", last: at, before };
     this.#paint(at, at);
   }
 
   #move(e: PointerEvent) {
-    if (this.#fingers.has(e.pointerId)) {
-      this.#fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    }
-    if (this.#pan) {
-      const now = this.#midpoint();
-      const area = this.renderRoot.querySelector(".area");
-      area?.scrollBy(this.#pan.x - now.x, this.#pan.y - now.y);
-      this.#pan = now;
-      return;
+    if (e.pointerType === "touch") {
+      const pinch = this.#gesture.move(e);
+      if (pinch) this.#navigate(pinch);
+      // (A finger left after a pinch only moves it: no stroke from it.)
+      if (this.#gesture.navigating) return;
     }
     const stroke = this.#stroke;
     if (stroke?.pointerId !== e.pointerId) return;
@@ -240,13 +260,13 @@ export class TextureEditor extends LitElement {
   }
 
   #up(e: PointerEvent) {
-    this.#fingers.delete(e.pointerId);
-    if (this.#pan) {
-      // The scroll lasts until the last finger lifts (no stroke from the
-      // one left behind).
-      if (this.#fingers.size === 0) this.#pan = null;
-      else this.#pan = this.#midpoint();
-      return;
+    if (e.pointerType === "touch") {
+      const navigating = this.#gesture.navigating;
+      const tap = this.#gesture.up(e);
+      if (this.#gesture.count === 0) this.#settle(); // the pinch is over
+      if (tap === "undo") this.undo();
+      else if (tap === "redo") this.redo();
+      if (navigating) return;
     }
     const stroke = this.#stroke;
     if (stroke?.pointerId !== e.pointerId) return;
@@ -298,17 +318,140 @@ export class TextureEditor extends LitElement {
     this.fit = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, fit));
   }
 
+  /**
+   * A pinch so far: zoom by its scale from where it began (exactly, for
+   * now: rounding each move made it jump), with the texture's point that
+   * was under the fingers then under them now.
+   */
+  #navigate(pinch: Pinch) {
+    const canvas = this.renderRoot.querySelector("canvas");
+    if (!canvas) return;
+    if (pinch.fresh || !this.#pinchFrom) {
+      const box = canvas.getBoundingClientRect();
+      if (box.width === 0) return;
+      this.#pinchFrom = {
+        zoom: this.#zoomNow,
+        u: (pinch.start.x - box.left) / box.width,
+        v: (pinch.start.y - box.top) / box.height,
+        to: pinch.to,
+      };
+    }
+    const from = this.#pinchFrom;
+    from.to = pinch.to;
+    const zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, from.zoom * pinch.scale));
+    this.#zoomAround(zoom, from.u, from.v, pinch.to);
+  }
+
+  /** The fingers lifted: settle a pinch's zoom on the nearest whole one, where they let go. */
+  #settle() {
+    const from = this.#pinchFrom;
+    this.#pinchFrom = null;
+    if (from) this.#zoomAround(Math.round(this.#zoomNow), from.u, from.v, from.to);
+  }
+
+  /**
+   * Show `zoom`, with the texture's point (`u`, `v`) (shares of it across
+   * and down) at screen point `to`, as near as `#keep` allows.
+   */
+  #zoomAround(zoom: number, u: number, v: number, to: { x: number; y: number }) {
+    const box = this.renderRoot.querySelector(".area")?.getBoundingClientRect();
+    if (!box) return;
+    const cell = zoom / (window.devicePixelRatio || 1);
+    this.zoom = zoom;
+    this.pan = this.#keep(
+      {
+        x: to.x - box.left - u * this.width * cell,
+        y: to.y - box.top - v * this.height * cell,
+      },
+      cell,
+    );
+  }
+
+  /** The − / + buttons: halve or double the zoom, about the box's middle. */
   #zoomBy(factor: number) {
-    const next = Math.round(this.#zoomNow * factor);
-    this.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+    const box = this.renderRoot.querySelector(".area")?.getBoundingClientRect();
+    const sheet = this.renderRoot.querySelector("canvas")?.getBoundingClientRect();
+    if (!box || !sheet || sheet.width === 0) return;
+    const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(this.#zoomNow * factor)));
+    this.#zoomAround(
+      next,
+      (middle.x - sheet.left) / sheet.width,
+      (middle.y - sheet.top) / sheet.height,
+      middle,
+    );
+  }
+
+  /**
+   * The wheel moves the texture when it's bigger than its box (as
+   * scrolling did); otherwise it's the page's, to scroll past the editor.
+   */
+  #wheel = (e: WheelEvent) => {
+    const cell = this.#zoomNow / (window.devicePixelRatio || 1);
+    const box = this.#box;
+    if (this.width * cell <= box.width && this.height * cell <= box.height) return;
+    e.preventDefault();
+    const px = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1; // lines, from some mice
+    const at = this.#placement(cell);
+    this.pan = this.#keep({ x: at.x - e.deltaX * px, y: at.y - e.deltaY * px }, cell);
+  };
+
+  /**
+   * The texel grid as one SVG path, in texel units: a line at each edge
+   * between texels (not around the outside). Kept until the size changes:
+   * a pinch renders on every move, and a 512 × 512 grid is 1,000 lines.
+   */
+  #gridPath(): string {
+    const { width, height } = this;
+    if (this.#grid.width !== width || this.#grid.height !== height) {
+      const lines: string[] = [];
+      for (let x = 1; x < width; x++) lines.push(`M${x} 0V${height}`);
+      for (let y = 1; y < height; y++) lines.push(`M0 ${y}H${width}`);
+      this.#grid = { width, height, path: lines.join("") };
+    }
+    return this.#grid.path;
+  }
+
+  /** The box's size (CSS px): the editor's width, and the fitted texture's height, within limits. */
+  get #box(): { width: number; height: number } {
+    const fitted = (this.height * this.fit) / (window.devicePixelRatio || 1);
+    const height = Math.min(Math.max(BOX_MIN, fitted), window.innerHeight * BOX_MAX);
+    return { width: this.clientWidth, height };
+  }
+
+  /**
+   * `pan` (the texture's top-left in the box, CSS px), at `cell` CSS px a
+   * texel, kept so the texture always reaches the box's middle: it can be
+   * moved until a corner is there, no further, so it's never lost.
+   */
+  #keep(pan: { x: number; y: number }, cell: number): { x: number; y: number } {
+    const box = this.#box;
+    const limit = (at: number, size: number, room: number) =>
+      Math.min(room / 2, Math.max(room / 2 - size, at));
+    return {
+      x: limit(pan.x, this.width * cell, box.width),
+      y: limit(pan.y, this.height * cell, box.height),
+    };
+  }
+
+  /** Where the texture's top-left is in the box now: `pan`, or the middle. */
+  #placement(cell: number): { x: number; y: number } {
+    if (this.pan) return this.#keep(this.pan, cell);
+    const box = this.#box;
+    return {
+      x: (box.width - this.width * cell) / 2,
+      y: (box.height - this.height * cell) / 2,
+    };
   }
 
   override willUpdate(changed: Map<string, unknown>) {
     if (changed.has("width") || changed.has("height")) this.#measure();
   }
 
-  override updated() {
-    this.#draw();
+  override updated(changed: Map<string, unknown>) {
+    // Only when the texture itself changed: the canvas is one pixel a
+    // texel, so zooming (every move of a pinch) just scales it on screen.
+    if (changed.has("texels") || changed.has("width") || changed.has("height")) this.#draw();
   }
 
   /**
@@ -345,16 +488,20 @@ export class TextureEditor extends LitElement {
         display: block;
         --mx-texture-ink: var(--mx-ink);
       }
-      /* The canvas's box: scrolls when the zoomed texture is bigger. */
+      /* The canvas's box: a window onto the texture, which is placed in it
+         (render; height set there too). It takes every touch, margins too:
+         two fingers landing partly beside a small texture still pinch it
+         (not the page). */
       .area {
-        max-height: 60vh;
-        overflow: auto;
-        display: grid;
-        place-items: center;
+        position: relative;
+        overflow: hidden;
+        touch-action: none;
         background: repeating-conic-gradient(#e6e6e6 0 25%, #f7f7f7 0 50%) 0 0 / 16px 16px;
       }
       .sheet {
-        position: relative;
+        position: absolute;
+        left: 0;
+        top: 0;
         background: var(--mx-paper);
       }
       canvas {
@@ -362,18 +509,27 @@ export class TextureEditor extends LitElement {
         width: 100%;
         height: 100%;
         image-rendering: pixelated;
-        touch-action: none; /* drags draw, never scroll */
         cursor: crosshair;
       }
-      /* The texel grid: lines between texels, drawn over the canvas. */
+      /* The texel grid: lines between texels, drawn over the canvas as one
+         SVG path in texel units (#gridPath), stretched with the canvas. (A
+         repeating CSS background, one tile a texel, drifted from the texels
+         mid-pinch: each tile's size is rounded to whole pixels, and the
+         errors add up across the texture.) Lines stay 1 px at any zoom, on
+         whole pixels, like the canvas's texel edges. */
       .grid {
         position: absolute;
         inset: 0;
+        width: 100%;
+        height: 100%;
         pointer-events: none;
-        background-image:
-          linear-gradient(to right, rgba(60, 60, 80, 0.18) 1px, transparent 1px),
-          linear-gradient(to bottom, rgba(60, 60, 80, 0.18) 1px, transparent 1px);
-        background-size: var(--cell) var(--cell);
+      }
+      .grid path {
+        fill: none;
+        stroke: rgba(60, 60, 80, 0.18);
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+        shape-rendering: crispEdges;
       }
       .bar {
         display: flex;
@@ -420,6 +576,11 @@ export class TextureEditor extends LitElement {
   override render() {
     const dpr = window.devicePixelRatio || 1;
     const cell = this.#zoomNow / dpr; // CSS pixels a texel
+    // The box stays as tall as the texture at the fitted zoom, whatever the
+    // zoom now, so zooming in doesn't grow it (pushing the rest of the
+    // editor down); the texture is placed in it with a transform.
+    const box = this.#box;
+    const at = this.#placement(cell);
     const size = (n: number) => (e: Event) => {
       const value = Math.round((e as CustomEvent<{ value: number }>).detail.value);
       const width = n === 0 ? value : this.width;
@@ -429,20 +590,33 @@ export class TextureEditor extends LitElement {
       }
     };
     return html`
-      <div class="area">
+      <div
+        class="area"
+        style="height: ${box.height}px"
+        @pointerdown=${this.#down}
+        @pointermove=${this.#move}
+        @pointerup=${this.#up}
+        @pointercancel=${this.#up}
+        @lostpointercapture=${this.#up}
+        @touchend=${noTapZoom}
+        @wheel=${{ handleEvent: this.#wheel, passive: false }}
+      >
         <div
           class="sheet"
-          style="width: ${this.width * cell}px; height: ${this.height * cell}px; --cell: ${cell}px"
+          style="width: ${this.width * cell}px; height: ${this.height * cell}px; transform: translate(${at.x}px, ${at.y}px)"
         >
-          <canvas
-            @pointerdown=${this.#down}
-            @pointermove=${this.#move}
-            @pointerup=${this.#up}
-            @pointercancel=${this.#up}
-            @lostpointercapture=${this.#up}
-            @touchend=${noTapZoom}
-          ></canvas>
-          <div class="grid" ?hidden=${cell < GRID_FROM_PX}></div>
+          <canvas></canvas>
+          ${
+            cell >= GRID_FROM_PX
+              ? html`<svg
+                  class="grid"
+                  viewBox="0 0 ${this.width} ${this.height}"
+                  preserveAspectRatio="none"
+                >
+                  <path d=${this.#gridPath()}></path>
+                </svg>`
+              : nothing
+          }
         </div>
       </div>
       <div class="bar">
