@@ -560,10 +560,20 @@ Things noticed while building and reviewing brush textures (PR #15) that
 aren't covered elsewhere. None blocks anything; each is worth a look when
 its area is next touched.
 
-- **Next up: library organization (owner).** The engine now makes enough
-  kinds of brushes, tips and textures that the studio's flat lists need
-  organizing. Ask the owner what shape it takes (folders, tags, favorites,
-  sorting, search) before designing it.
+- **Library organization (owner; started 2026-12-27).** The engine now
+  makes enough kinds of brushes, tips and textures that the studio's flat
+  lists needed organizing. The owner's first round: drag-and-drop
+  reordering, groups one level deep (foldable; items move in and out or
+  sit ungrouped), and picking out unused tips and textures. Built as an
+  **arrangement** per list (`apps/web/src/arrangement.ts`): ids and groups
+  only, kept apart from the items, saved in the brush library's record
+  (`arrangements`), and fitted to the items really there on every load
+  (unknown ids dropped, new ones added at the end), so it can't disagree
+  with them for long. The record's version stays 1: the field is new, and
+  a record without it lays out flat in its stored order. UI: ui-design.md,
+  "Organizing the libraries". Layer groups (roadmap) would reuse the
+  interface, but not the storage: layers live in the document and their
+  grouping would be a layers-chain operation, with undo.
 - **No way to back up or move the brush library.** Brushes and tips live in
   localStorage and textures in IndexedDB, in this browser only. Clearing
   site data loses them, and there's no export/import (ui-design.md's

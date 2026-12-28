@@ -26,10 +26,12 @@ import {
   type Palette,
   type Panel,
   PanelGroup,
+  type Tile,
   type Tiles,
   type Toggle,
   type VSlider,
 } from "@minxel/ui";
+import { present } from "./arrangement";
 import type { BrushLibrary } from "./brush-library";
 import { BrushPictures } from "./brush-pictures";
 import { createStudio, PAD_ZOOM } from "./brush-studio";
@@ -118,10 +120,17 @@ interface Settings {
   undoButtons: boolean;
   /** Hotbar shortcut ids, top first (hotbar.ts). Cleaned before use. */
   hotbar: string[];
+  /** The brush studio's folded editor sections (brush-studio.ts). */
+  studioFolded: string[];
 }
 const SETTINGS_KEY = "minxel-harness-settings";
 function loadSettings(): Settings {
-  const defaults: Settings = { grid: true, undoButtons: false, hotbar: [...DEFAULT_HOTBAR] };
+  const defaults: Settings = {
+    grid: true,
+    undoButtons: false,
+    hotbar: [...DEFAULT_HOTBAR],
+    studioFolded: [],
+  };
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
   } catch {
@@ -212,6 +221,11 @@ export function createInterface(host: InterfaceHost): Interface {
   brushes.addEventListener("tile-select", (e) =>
     chooseBrush((e as CustomEvent<{ id: string }>).detail.id),
   );
+  // The brushes' groups fold here too; arranging them is the studio's job.
+  brushes.addEventListener("group-open", (e) => {
+    const { id, open } = (e as CustomEvent<{ id: string; open: boolean }>).detail;
+    library.setGroupOpen("brushes", id, open);
+  });
 
   // The brush studio (brush-studio.ts): the full-screen brush editor.
   const studio = createStudio({
@@ -222,6 +236,15 @@ export function createInterface(host: InterfaceHost): Interface {
     penBrush: () => currentBrush(),
     ink: () => colorOf(color || pencilColor),
     rotation: () => rotation,
+    // Stored settings aren't checked on loading (loadSettings): names only.
+    foldedSections: () =>
+      Array.isArray(settings.studioFolded)
+        ? settings.studioFolded.filter((x) => typeof x === "string")
+        : [],
+    setFoldedSections: (names) => {
+      settings.studioFolded = [...names];
+      saveSettings();
+    },
   });
   el("edit-brush").onclick = () => {
     group.closeAll();
@@ -713,9 +736,11 @@ export function createInterface(host: InterfaceHost): Interface {
     if (library.version !== shownLibraryVersion) {
       shownLibraryVersion = library.version;
       // Each brush as a stamp and a stroke (the hotbar keeps the short stroke).
-      brushes.tiles = library.brushes.map((b) => {
-        const brush = library.resolve(b.id);
-        return { id: b.id, label: b.name, image: brush ? pictures.sample(brush) : undefined };
+      // In the studio's order and groups (folding here folds them there too).
+      brushes.tiles = present(library.arrangement("brushes"), (id): Tile | undefined => {
+        const b = library.brush(id);
+        const brush = library.resolve(id);
+        return b && { id, label: b.name, image: brush ? pictures.sample(brush) : undefined };
       });
     }
     brushes.active = brushId;

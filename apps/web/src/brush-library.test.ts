@@ -363,6 +363,92 @@ describe("BrushLibrary", () => {
     expect(store.data["minxel-brush-library-backup"]).toBeUndefined();
   });
 
+  it("keeps each list in its arrangement's order, groups saved and loaded", () => {
+    const store = memory();
+    const lib = new BrushLibrary(core, store);
+    const seeded = SEED_TIPS.map((t) => t.id);
+    expect(lib.arrangement("tips")).toEqual(seeded); // flat, in the seed order
+    const g = lib.addGroup("tips", "shapes");
+    lib.moveEntry("tips", "star", { group: g, before: null });
+    lib.moveEntry("tips", "square", { group: g, before: "star" });
+    lib.setGroupOpen("tips", g, false);
+    // The group comes first (new groups go at the top), holding its two.
+    expect(lib.tips.map((t) => t.id).slice(0, 2)).toEqual(["square", "star"]);
+    lib.save();
+    const again = new BrushLibrary(core, store);
+    expect(again.arrangement("tips")[0]).toEqual({
+      id: g,
+      name: "shapes",
+      open: false,
+      items: ["square", "star"],
+    });
+    expect(again.tips.map((t) => t.id)).toEqual(lib.tips.map((t) => t.id));
+  });
+
+  it("puts copies beside their originals, in their group", () => {
+    const lib = new BrushLibrary(core, null);
+    const g = lib.addGroup("brushes", "inks");
+    lib.moveEntry("brushes", "nib", { group: g, before: null });
+    const copy = lib.duplicateBrush("nib") ?? "";
+    expect(lib.arrangement("brushes")[0]).toMatchObject({ items: ["nib", copy] });
+    const tip = lib.addTip("round copy", lib.tip("round")?.points ?? [], "round") ?? "";
+    const tips = lib.tips.map((t) => t.id);
+    expect(tips[tips.indexOf("round") + 1]).toBe(tip);
+  });
+
+  it("forgets deleted items, and a deleted group keeps its items", () => {
+    const lib = new BrushLibrary(core, null);
+    const g = lib.addGroup("brushes", "mine");
+    lib.moveEntry("brushes", "nib", { group: g, before: null });
+    lib.moveEntry("brushes", "round", { group: g, before: null });
+    lib.deleteBrush("nib");
+    expect(lib.arrangement("brushes")[0]).toMatchObject({ items: ["round"] });
+    const before = lib.brushes.map((b) => b.id);
+    lib.deleteGroup("brushes", g);
+    expect(lib.arrangement("brushes").every((e) => typeof e === "string")).toBe(true);
+    expect(lib.brushes.map((b) => b.id)).toEqual(before); // same order, ungrouped
+  });
+
+  it("doesn't count a move that goes nowhere as a change", () => {
+    const lib = new BrushLibrary(core, null);
+    const version = lib.version;
+    const [first, second] = lib.brushes.map((b) => b.id);
+    lib.moveEntry("brushes", first ?? "", { group: null, before: second ?? null });
+    lib.renameGroup("brushes", "no-such-group", "x");
+    expect(lib.version).toBe(version);
+  });
+
+  it("orders textures by their arrangement, over the older texture order", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    lib.moveEntry("textures", "grain", { group: null, before: lib.textures[0]?.id ?? null });
+    lib.save();
+    await settled();
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.textures[0]?.id).toBe("grain");
+  });
+
+  it("keeps the textures' groups through a visit where they couldn't load", async () => {
+    const store = memory();
+    const textures = textureMemory();
+    const lib = await BrushLibrary.open(core, store, textures);
+    const g = lib.addGroup("textures", "lines");
+    lib.moveEntry("textures", "grain", { group: g, before: null });
+    lib.save();
+    await settled();
+    // IndexedDB fails this visit; something unrelated is changed and saved.
+    const broken = { ...textures, load: () => Promise.reject(new Error("no IndexedDB")) };
+    const blind = await BrushLibrary.open(core, store, broken);
+    expect(blind.textures).toEqual([]);
+    blind.setGroupOpen("brushes", blind.addGroup("brushes"), false);
+    blind.save();
+    // Back to normal: the group still holds its texture, in its place.
+    const again = await BrushLibrary.open(core, store, textures);
+    expect(again.arrangement("textures")[0]).toMatchObject({ id: g, items: ["grain"] });
+    expect(again.textures.map((t) => t.id)).toEqual(lib.textures.map((t) => t.id));
+  });
+
   it("gives the starter textured brushes only with their tip", async () => {
     // A library from before textures, its "round" tip deleted.
     const store = memory();

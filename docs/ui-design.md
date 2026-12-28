@@ -385,7 +385,60 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   to a library from before textures (owner: "deleting the ones you don't
   use is faster than creating the ones you will"). Image import comes
   later, specified then.
-- **Later:** favorites, undo inside the studio, sharing brushes.
+- **Organizing the libraries (2026-12-27, owner):** each tab's list
+  (brushes, tips, textures) can be put in order by dragging, and sorted
+  into **groups**, one level deep (owner: "groups of groups is too much
+  for this"). `<mx-tiles arrange>`; the order and groups are the library's
+  (`apps/web/src/arrangement.ts`).
+  - **Dragging:** a long press (touch and pen; with a mouse, a press and a
+    drag) picks a tile up, the same press as the hotbar's. It follows the
+    pointer and a slate bar shows where it will land. A quick swipe still
+    scrolls the list. Dropping on a group's header puts it in the group,
+    except on the header's top third, which means "just before this
+    group" (the only way between two groups next to each other); below
+    everything means "at the end, ungrouped". A group is moved by its
+    header, folded while it moves. Near the column's top or bottom the
+    list scrolls along. Alt + arrow keys move the focused tile or group
+    one place.
+  - **Groups:** the list bar's folder button makes an empty group at the
+    top, its name ready to type. A header folds or unfolds its group (▸ /
+    ▾) and shows how many it holds. While arranging, tapping the name
+    renames it, as a layer's does (owner), and the ▸ / ▾ and the count
+    still fold it, so a long name never hides the way to fold. Only an
+    **empty** group shows a delete button (owner: one on every group was
+    confusing); a full one is emptied by dragging first, so nothing needs
+    asking. A folded group holding the selected item lights its header
+    instead. Copies ("+") go beside their original, in its group.
+  - **Everywhere the library shows:** the brushes panel and the brush
+    editor's tip and texture choices show the same groups and can fold
+    them (one fold state per group, saved), but only the studio's tabs
+    rearrange. The texture choice puts the ungrouped textures beside
+    "solid", before the groups (owner), rather than in a row of their own
+    after them. Lists that are flat (the hotbar's "add" list, the pad's
+    "brushes that use this tip") follow the same order.
+  - **Unused tips and textures:** the tips and textures bars say how many
+    no brush uses ("3 unused", or "all in use"). Tapping it picks them out
+    for a clean-up: those in use fade, the unused get an "unused" tag, and
+    a folded group counts its unused ones on its header. It's view state,
+    off again when the studio closes.
+  - **Later:** the same interface for layer groups (roadmap); favorites
+    could be a group pinned to the top.
+- **Folding the brush editor's sections (2026-12-27, owner: "the brush
+  editor has gotten busy"):** tapping a section's header (tip, texture,
+  shape, stroke, pressure) folds it, ▸ / ▾ as for groups; the header's own
+  buttons ("edit this tip") still do their job. Which sections are folded
+  is kept with the interface settings, between visits.
+- **Next for the editors (owner notes, 2026-12-27), planned as their own
+  branch:**
+  - **zoom and pan in the tip editor**, for points very close together
+    (long, narrow shapes need them);
+  - **zoom (and pan) in the texture editor** for detailed textures (it has
+    − / + zoom today, no pan);
+  - **two-finger tap undo, three-finger tap redo** in both editors, as on
+    the canvas.
+- **Later:** favorites, undo inside the studio, sharing brushes; moving
+  items into and out of groups from the keyboard (Alt + arrows only
+  reorder within a group today; Alt + ← / → already mean earlier / later).
 
 - **Not yet:** the customization screen and profiles, themes beyond light,
   a phone layout, hotkeys beyond undo.

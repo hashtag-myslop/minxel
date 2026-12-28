@@ -14,10 +14,17 @@
  * (`core.brushProblem`), so the library never holds a brush that can't
  * paint; a refused change returns the engine's reason.
  *
- * Storage: brushes and tips are one JSON record in localStorage (a few
- * KB). Textures, being bitmaps, are kept apart (`TextureStorage`: IndexedDB
- * in the browser, texture-store.ts), one record each, and loaded first
- * (`BrushLibrary.open`), since checking a brush needs its texture.
+ * Each of the three lists has an **arrangement** (arrangement.ts): its
+ * order, and groups one level deep that the user sorts items into (owner,
+ * 2026-12-27). The lists (`brushes`, `tips`, `textures`) are always kept in
+ * their arrangement's reading order, so anything that lists them flat (the
+ * hotbar's "add" list, say) follows the user's order too.
+ *
+ * Storage: brushes, tips and the arrangements are one JSON record in
+ * localStorage (a few KB). Textures, being bitmaps, are kept apart
+ * (`TextureStorage`: IndexedDB in the browser, texture-store.ts), one
+ * record each, and loaded first (`BrushLibrary.open`), since checking a
+ * brush needs its texture.
  */
 import {
   type Brush,
@@ -28,7 +35,13 @@ import {
   type TextureMode,
   type TipPoint,
 } from "@minxel/core";
+import type { Arrangement, Place } from "./arrangement";
+import * as arranging from "./arrangement";
 import { DEFAULT_TEXTURE, FLAT_CURVE, SEED_BRUSHES, SEED_TEXTURES, SEED_TIPS } from "./brushes";
+
+/** The library's three lists, each with its own arrangement. */
+export type LibraryKind = "brushes" | "tips" | "textures";
+const KINDS: readonly LibraryKind[] = ["brushes", "tips", "textures"];
 
 export interface TipAsset {
   readonly id: string;
@@ -144,11 +157,21 @@ export class BrushLibrary {
   #tips: TipAsset[];
   #brushes: BrushAsset[];
   #textures: TextureAsset[];
+  /** Each list's order and groups; the lists above follow it (`#sort`). */
+  #arrangements: Record<LibraryKind, Arrangement> = { brushes: [], tips: [], textures: [] };
   /**
    * Texture records to write at the next save (null: delete it). Textures
    * are stored one record each, so only the ones that changed are written.
    */
   #textureWrites = new Map<string, TextureAsset | null>();
+  /**
+   * On a visit where the textures couldn't be loaded (IndexedDB
+   * unavailable), their order and arrangement as the record had them, to
+   * be written back unchanged. This visit's own texture list is empty, so
+   * saving *it* would ungroup every texture for good, though the textures
+   * themselves are safe in IndexedDB. Null when the textures loaded.
+   */
+  readonly #texturesKept: { order: readonly string[]; arrangement: unknown } | null;
   /**
    * Whether this library has been given the starter textures (saved in the
    * record). A library from before textures existed gets them once; after
@@ -240,6 +263,10 @@ export class BrushLibrary {
     this.#tips = loaded.tips;
     this.#brushes = loaded.brushes;
     this.#texturesSeeded = loaded.texturesSeeded;
+    this.#texturesKept =
+      textures.stored === null
+        ? { order: loaded.textureOrder, arrangement: loaded.arrangements.textures }
+        : null;
     // IndexedDB hands textures back in id order; the record keeps the
     // library's own order (ones it doesn't know go last, as they came).
     const rank = (id: string) => {
@@ -273,6 +300,14 @@ export class BrushLibrary {
         if (b.texture !== null && !this.brush(b.id) && this.tip(b.tip)) this.#brushes.push(b);
       }
       this.#texturesSeeded = true;
+    }
+    // Each list's arrangement, as stored, fitted to what's really there (a
+    // library from before groups lays out flat, in its stored order; items
+    // added above, like the starter textures, go at the end).
+    for (const kind of KINDS) {
+      const ids = this.#list(kind).map((x) => x.id);
+      this.#arrangements[kind] = arranging.reconcile(loaded.arrangements[kind], ids);
+      this.#sort(kind);
     }
     // Brushes whose texture is missing paint solid until it's back: say so,
     // when the textures did load (otherwise that's already been said).
@@ -379,6 +414,73 @@ export class BrushLibrary {
     return () => this.#listeners.delete(listener);
   }
 
+  /** How list `kind` is laid out: its order and groups (arrangement.ts). */
+  arrangement(kind: LibraryKind): Arrangement {
+    return this.#arrangements[kind];
+  }
+
+  /** List `kind`'s items (one of the three lists above). */
+  #list(kind: LibraryKind): readonly { readonly id: string }[] {
+    return kind === "brushes" ? this.#brushes : kind === "tips" ? this.#tips : this.#textures;
+  }
+
+  // ----- arranging ------------------------------------------------------------
+  // Order and groups. None of these change what an item is, so none needs
+  // the engine's approval; they're saved like any other change.
+
+  /**
+   * Move entry `id` of list `kind` (an item, or a whole group) to `place`
+   * (arrangement.ts `move`: a group never goes inside a group).
+   */
+  moveEntry(kind: LibraryKind, id: string, place: Place) {
+    this.#arrange(kind, arranging.move(this.#arrangements[kind], id, place));
+  }
+
+  /** A new, empty, open group at the top of list `kind`. Returns its id. */
+  addGroup(kind: LibraryKind, name = "new group"): string {
+    const group = { id: newId("g"), name, open: true, items: [] };
+    this.#arrange(kind, arranging.addGroup(this.#arrangements[kind], group));
+    return group.id;
+  }
+
+  /** Rename group `id` (a blank name keeps the old one, as for items). */
+  renameGroup(kind: LibraryKind, id: string, name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    this.#arrange(kind, arranging.updateGroup(this.#arrangements[kind], id, { name: trimmed }));
+  }
+
+  /** Fold group `id` shut (open false) or open it. Saved, so it stays so. */
+  setGroupOpen(kind: LibraryKind, id: string, open: boolean) {
+    this.#arrange(kind, arranging.updateGroup(this.#arrangements[kind], id, { open }));
+  }
+
+  /** Delete group `id`. Its items stay, ungrouped, where the group was. */
+  deleteGroup(kind: LibraryKind, id: string) {
+    this.#arrange(kind, arranging.ungroup(this.#arrangements[kind], id));
+  }
+
+  /** Make `next` list `kind`'s arrangement (if it's any different), reordering the list. */
+  #arrange(kind: LibraryKind, next: Arrangement) {
+    if (same(next, this.#arrangements[kind])) return; // a move that went nowhere
+    this.#arrangements[kind] = next;
+    this.#sort(kind);
+    this.#changed();
+  }
+
+  /**
+   * Put list `kind` in its arrangement's reading order. (`reconcile` and
+   * the arranging functions place every item, so none is left unranked.)
+   */
+  #sort(kind: LibraryKind) {
+    const rank = new Map(arranging.flatten(this.#arrangements[kind]).map((id, at) => [id, at]));
+    const byRank = (a: { id: string }, b: { id: string }) =>
+      (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size);
+    if (kind === "brushes") this.#brushes = [...this.#brushes].sort(byRank);
+    else if (kind === "tips") this.#tips = [...this.#tips].sort(byRank);
+    else this.#textures = [...this.#textures].sort(byRank);
+  }
+
   // ----- brushes --------------------------------------------------------------
 
   /**
@@ -406,14 +508,16 @@ export class BrushLibrary {
     return null;
   }
 
-  /** A new brush: a copy of `fromId` (named "… copy"), placed after it. Returns its id. */
+  /**
+   * A new brush: a copy of `fromId` (named "… copy"), placed just after it,
+   * in its group if it's in one. Returns its id.
+   */
   duplicateBrush(fromId: string): string | null {
     const from = this.brush(fromId);
     if (!from) return null;
     const copy: BrushAsset = { ...from, id: newId("b"), name: `${from.name} copy` };
-    const at = this.#brushes.indexOf(from) + 1;
-    this.#brushes = [...this.#brushes.slice(0, at), copy, ...this.#brushes.slice(at)];
-    this.#changed();
+    this.#brushes = [...this.#brushes, copy];
+    this.#place("brushes", fromId, copy.id);
     return copy.id;
   }
 
@@ -421,7 +525,7 @@ export class BrushLibrary {
   deleteBrush(id: string): boolean {
     if (this.#brushes.length <= 1 || !this.brush(id)) return false;
     this.#brushes = this.#brushes.filter((b) => b.id !== id);
-    this.#changed();
+    this.#unplace("brushes", id);
     return true;
   }
 
@@ -453,14 +557,15 @@ export class BrushLibrary {
   }
 
   /**
-   * A new tip with `points` (copied), named `name`. Returns its id, or null
-   * if the engine refuses the shape.
+   * A new tip with `points` (copied), named `name`, placed just after tip
+   * `after` (a copy beside its original, in its group), or at the end.
+   * Returns its id, or null if the engine refuses the shape.
    */
-  addTip(name: string, points: readonly TipPoint[]): string | null {
+  addTip(name: string, points: readonly TipPoint[], after: string | null = null): string | null {
     if (this.#tipProblem(points)) return null;
     const tip: TipAsset = { id: newId("t"), name, points: points.map((p) => ({ ...p })) };
     this.#tips = [...this.#tips, tip];
-    this.#changed();
+    this.#place("tips", after, tip.id);
     return tip.id;
   }
 
@@ -472,7 +577,7 @@ export class BrushLibrary {
     const users = this.usersOf(id);
     if (users.length === 0 && this.tip(id)) {
       this.#tips = this.#tips.filter((t) => t.id !== id);
-      this.#changed();
+      this.#unplace("tips", id);
     }
     return users;
   }
@@ -512,9 +617,14 @@ export class BrushLibrary {
 
   /**
    * A new texture named `name` with `pixels` (width, height, base64
-   * texels). Returns its id, or null if the engine refuses it.
+   * texels), placed just after texture `after` (as `addTip`), or at the
+   * end. Returns its id, or null if the engine refuses it.
    */
-  addTexture(name: string, pixels: TextureChange["pixels"] & object): string | null {
+  addTexture(
+    name: string,
+    pixels: TextureChange["pixels"] & object,
+    after: string | null = null,
+  ): string | null {
     // Only the pixels: a whole texture passed in (to copy it) mustn't bring
     // its id along, or the "copy" would be the original under a new name.
     const { width, height, texels } = pixels;
@@ -522,7 +632,7 @@ export class BrushLibrary {
     if (this.#textureProblem(texture)) return null;
     this.#textures = [...this.#textures, texture];
     this.#textureWrites.set(texture.id, texture);
-    this.#changed();
+    this.#place("textures", after, texture.id);
     return texture.id;
   }
 
@@ -535,9 +645,22 @@ export class BrushLibrary {
     if (users.length === 0 && this.texture(id)) {
       this.#textures = this.#textures.filter((t) => t.id !== id);
       this.#textureWrites.set(id, null);
-      this.#changed();
+      this.#unplace("textures", id);
     }
     return users;
+  }
+
+  /** Place new item `id` of list `kind` just after `after` (see `insertAfter`); a change. */
+  #place(kind: LibraryKind, after: string | null, id: string) {
+    this.#arrangements[kind] = arranging.insertAfter(this.#arrangements[kind], after, id);
+    this.#sort(kind);
+    this.#changed();
+  }
+
+  /** Take deleted item `id` out of list `kind`'s arrangement; a change. */
+  #unplace(kind: LibraryKind, id: string) {
+    this.#arrangements[kind] = arranging.remove(this.#arrangements[kind], id);
+    this.#changed();
   }
 
   // ----- storage ----------------------------------------------------------------
@@ -631,7 +754,13 @@ export class BrushLibrary {
       brushes: this.#brushes,
       texturesSeeded: this.#texturesSeeded,
       // The textures themselves are in IndexedDB; only their order is here.
-      textureOrder: this.#textures.map((t) => t.id),
+      // (The arrangement has it too, and wins on loading: this is for
+      // builds from before arrangements, which read only this.) Both are
+      // kept as they were if the textures didn't load (`#texturesKept`).
+      textureOrder: this.#texturesKept?.order ?? this.#textures.map((t) => t.id),
+      arrangements: this.#texturesKept
+        ? { ...this.#arrangements, textures: this.#texturesKept.arrangement }
+        : this.#arrangements,
     };
     try {
       this.#storage.setItem(STORAGE_KEY, JSON.stringify(record));
@@ -649,6 +778,8 @@ export class BrushLibrary {
     text: string | null;
     texturesSeeded: boolean;
     textureOrder: string[];
+    /** As stored, unchecked (the constructor fits them to what loaded). */
+    arrangements: Partial<Record<LibraryKind, unknown>>;
   } {
     const problems: string[] = [];
     let text: string | null = null;
@@ -665,6 +796,7 @@ export class BrushLibrary {
       text,
       texturesSeeded: false,
       textureOrder: [],
+      arrangements: {},
     };
     if (!text) return empty;
     try {
@@ -703,6 +835,7 @@ export class BrushLibrary {
       text,
       texturesSeeded: record.texturesSeeded === true,
       textureOrder: order.filter((id): id is string => typeof id === "string"),
+      arrangements: isRecord(record.arrangements) ? record.arrangements : {},
     };
   }
 }
