@@ -92,8 +92,9 @@ A document has several independent history **chains**:
     of message);
   - **alpha:** where the layer has paint can't change. Drawing recolors
     only pixels that have paint: the layer's own pixel writes skip the
-    others and never write transparency, so every way of drawing obeys it.
-    Erasing is refused (a stroke, a pixel or a line in transparency).
+    others and never write a color that shows nothing, so every way of
+    drawing obeys it. Erasing is refused (a stroke, a pixel or a line in
+    transparency, or in a color that shows nothing).
     Undo and redo are allowed when the step keeps the paint where it is
     (recoloring at most: every stroke made under the lock does), and
     refused when it would add or remove paint; that's checked against the
@@ -168,7 +169,10 @@ StrokeRecord {
 
 Samples are quantized the moment they enter the engine, before painting
 (owner decision, 2026-12-25), so recording them loses nothing: replay sees
-exactly what live drawing saw. Steps and encoding: `docs/brush-engine.md`
+exactly what live drawing saw. (To settle in the stroke-records PR: a
+stroke on an alpha-locked layer also depends on the lock, and on which
+colors showed paint then (the palette's `PaintMask`), so a record needs
+both to replay faithfully, or the palette's state at that point.) Steps and encoding: `docs/brush-engine.md`
 §10b; the exact layout is settled in the stroke-records PR.
 
 A two-second stroke at 240 Hz is about 480 samples, roughly 4 KB raw and much
@@ -214,9 +218,10 @@ still works. This is the tool for shrinking large working files.
   takes that color's index. Then the removed slots are free to reclaim.
   Not before: rewriting pixels outside a layer's own history would break
   its undo (its entries' tiles would bring the old index back, in patches)
-  and the palette's (undoing the removal couldn't restore them). Strokes
-  painted in such a color are not culled: they covered what was under
-  them, so they act as erasures.
+  and the palette's (undoing the removal couldn't restore them). The
+  history entries of strokes painted in such a color aren't dropped as if
+  they'd done nothing: they covered what was under them, so they act as
+  erasures.
 - Layer IDs are currently counters local to a document. Syncing across devices
   (see the note-taker brief) will need globally unique IDs. Decide when sync
   design starts.

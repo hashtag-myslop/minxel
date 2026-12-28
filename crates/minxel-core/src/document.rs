@@ -1711,6 +1711,26 @@ mod tests {
     }
 
     #[test]
+    fn an_alpha_lock_leaves_a_replaced_color_alone_in_a_tile_of_its_own() {
+        // The replaced-color dot alone in its tile: undoing it compares an
+        // empty tile with one that only shows nothing, and pixels and lines
+        // drawn over it must leave it alone. (The test above shares a tile
+        // with paint, and recolors with a stroke.)
+        let mut d = doc();
+        let id = d.active_layer();
+        dot(&mut d, 1, 1, 1); // ink, in a tile that was empty
+        d.set_layer_lock(id, Lock::Alpha).unwrap();
+        d.remove_color_replacing(1, TRANSPARENT).unwrap();
+        d.select_layer(id).unwrap();
+        assert_eq!(d.active_history_lens(), (1, 0));
+        d.begin_edit().unwrap();
+        d.set_pixel(1, 1, 2).unwrap();
+        d.draw_line((0, 1), (3, 1), 2).unwrap();
+        assert!(!d.end_edit().unwrap());
+        assert_eq!(pixel(&d, id, 1, 1), 1, "shows nothing: left alone");
+    }
+
+    #[test]
     fn alpha_locked_pixel_perfect_strokes_recolor_just_what_they_would_unlocked() {
         // A pixel-perfect stroke takes back the corner pixels of its path
         // by writing what was there before. Under an alpha lock, that must

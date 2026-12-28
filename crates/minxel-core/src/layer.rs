@@ -19,9 +19,9 @@
 //! A layer can be locked (`Lock`). A full lock is enforced by the document,
 //! which refuses to start edits or step the history of such a layer. An
 //! alpha lock is enforced here, in the pixel writes themselves: while it's
-//! on, a write lands only where there's already paint, and never writes
-//! transparency, so whatever draws on the layer (a brush, a line, a pixel)
-//! can only recolor it.
+//! on, a write lands only where there's already paint, and never writes a
+//! color that shows nothing, so whatever draws on the layer (a brush, a
+//! line, a pixel) can only recolor it.
 //!
 //! What shows paint depends on the palette (a color replaced by
 //! transparency shows nothing), which the layer doesn't have: the document
