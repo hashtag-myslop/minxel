@@ -18,7 +18,7 @@
  */
 import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
-import { applyTheme, LIGHT_THEME, noTapZoom } from "@minxel/ui";
+import { applyTheme, LIGHT_THEME, noTapZoom, TAP_MAX_MOVE, TAP_MAX_MS } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
 import { createInterface } from "./interface";
 import {
@@ -41,11 +41,6 @@ import { indexedDbTextures } from "./texture-store";
 
 /** Autosave this long after the document stops changing. */
 const AUTOSAVE_DELAY_MS = 1000;
-
-/** A touch gesture counts as a tap if it ends within this time... */
-const TAP_MAX_MS = 350;
-/** ...and no finger strays further than this from where it landed (CSS px). */
-const TAP_MAX_MOVE = 15;
 
 /** Paintbunny's default palette, for continuity with the old project. */
 const START_PALETTE = [
@@ -457,7 +452,9 @@ async function main() {
   // Touch: on a device where a pen has been used, fingers only navigate (one
   //   pans, two pinch-zoom-rotate). Otherwise one finger draws, and a second
   //   finger turns it into a navigation gesture, cancelling the stroke.
-  //   A quick tap with two fingers undoes; with three fingers, redoes.
+  //   A quick tap with two fingers undoes; with three fingers, redoes (the
+  //   limits, TAP_MAX_MS and TAP_MAX_MOVE, are shared with the tip and
+  //   texture editors, which tap the same way: @minxel/ui touch-gesture.ts).
 
   let penSeen = false;
   /** The pointer currently drawing, and when its stroke began. */

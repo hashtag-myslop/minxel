@@ -46,4 +46,5 @@ export { applyTheme, LIGHT_THEME } from "./theme";
 export { isTileGroup, type Tile, type TileEntry, type TileGroup, type Tiles } from "./tiles";
 export type { EditablePoint, TipEditor } from "./tip-editor";
 export type { Toggle } from "./toggle";
+export { TAP_MAX_MOVE, TAP_MAX_MS } from "./touch-gesture";
 export type { VSlider } from "./vslider";

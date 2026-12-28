@@ -4,7 +4,13 @@
 // exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { maxBrushSize, maxTextureScale, maxTextureSide, tileSize } from "../wasm/minxel_wasm.js";
+import {
+  maxBrushSize,
+  maxTextureScale,
+  maxTextureSide,
+  maxTipBoxPx,
+  tileSize,
+} from "../wasm/minxel_wasm.js";
 import {
   type Brush,
   decodeTexels,
@@ -13,6 +19,7 @@ import {
   MAX_BRUSH_SIZE,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
+  MAX_TIP_BOX_PX,
   type MinxelCore,
   TILE_SIZE,
 } from "./index";
@@ -134,6 +141,7 @@ describe("MinxelDocument", () => {
   it("reports dirty tiles and views tile bytes in place", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
+    expect(MAX_TIP_BOX_PX).toBe(maxTipBoxPx());
     expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());
     expect(MAX_TEXTURE_SCALE).toBe(maxTextureScale());
     const doc = core.createDocument({ width: 100, height: 70, colors: [INK] }); // 2×2 tiles
@@ -352,6 +360,24 @@ describe("MinxelDocument", () => {
     expect(core.brushProblem({ tip: [{ x: 0, y: 0, radius: 0.5 }], size: 10 })).toBeNull();
     expect(core.brushProblem({ tip: [], size: 10 })).toContain("1 to 256 points");
     expect(core.brushProblem({ tip: [{ x: 0, y: 0 }], size: 5000 })).toContain("size");
+  });
+
+  it("outlines tips as the engine fills them", () => {
+    const square = [
+      { x: -0.5, y: -0.5 },
+      { x: 0.5, y: -0.5 },
+      { x: 0.5, y: 0.5 },
+      { x: -0.5, y: 0.5 },
+    ];
+    expect(Array.from(core.tipOutline(square, 100))).toEqual([
+      -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5,
+    ]);
+    // A rounded corner becomes many points, more for a bigger tip box.
+    const rounded = square.map((p, i) => (i === 0 ? { ...p, radius: 0.3 } : p));
+    expect(core.tipOutline(rounded, 1000).length).toBeGreaterThan(
+      core.tipOutline(rounded, 10).length,
+    );
+    expect(() => core.tipOutline([], 100)).toThrow("1 to 256 points");
   });
 
   it("throws engine errors as exceptions", () => {

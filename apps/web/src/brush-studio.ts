@@ -62,11 +62,13 @@ import {
   encodeTexels,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
+  MAX_TIP_BOX_PX,
   type MinxelCore,
   type MinxelDocument,
   type PressureCurve,
   type StrokeSample,
   type TextureMode,
+  type TipPoint,
 } from "@minxel/core";
 import type {
   Ask,
@@ -418,6 +420,25 @@ export function createStudio(host: StudioHost): Studio {
   }
 
   // ----- tips tab --------------------------------------------------------------------
+
+  /** The last tip outline asked of the engine, and the points it's for (`tipShape`). */
+  let shapeOf: { points: readonly TipPoint[]; shape: Float64Array } | null = null;
+  /**
+   * The engine's exact outline of tip `points`, which the tip editor fills
+   * as a vector (smooth at any zoom). Its curves are fine enough for the
+   * biggest a tip gets (MAX_TIP_BOX_PX); zoomed all the way in, the editor
+   * shows more (16 × a ~500 px area over 1.6 tip units, on a 2× screen:
+   * ~10,000 device px a unit), where a curve strays about a device pixel
+   * from true at most: still smooth. Asked again only when the points
+   * change (the library hands back the same array until then), not on
+   * every render.
+   */
+  function tipShape(points: readonly TipPoint[]): Float64Array {
+    if (shapeOf?.points !== points) {
+      shapeOf = { points, shape: host.core.tipOutline(points, MAX_TIP_BOX_PX) };
+    }
+    return shapeOf.shape;
+  }
 
   /**
    * Make `id` the open tip. Every change of tip goes through here: the
@@ -857,7 +878,7 @@ export function createStudio(host: StudioHost): Studio {
       if (tip) {
         if (document.activeElement !== tipName) tipName.value = tip.name;
         tipEditor.points = tip.points;
-        tipEditor.preview = pictures.tip(tip.points, 160);
+        tipEditor.shape = tipShape(tip.points);
         const users = library.usersOf(tip.id);
         el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
         el("studio-tip-locked").hidden = users.length === 0;

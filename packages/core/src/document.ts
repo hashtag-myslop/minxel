@@ -48,6 +48,13 @@ export const TILE_SIZE = 64;
  */
 export const MAX_BRUSH_SIZE = 1024;
 
+/**
+ * The most pixels one tip unit may cover in a brush (its size, at the
+ * pressure and squash that make it biggest): also the finest `tipOutline`
+ * draws curves for. (A plain constant too; a test checks it.)
+ */
+export const MAX_TIP_BOX_PX = 2048;
+
 /** A tile whose pixels changed. See {@link MinxelDocument.takeDirtyTiles}. */
 export interface DirtyTile {
   readonly layerId: number;

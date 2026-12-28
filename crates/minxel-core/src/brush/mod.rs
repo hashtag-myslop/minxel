@@ -303,13 +303,8 @@ impl Brush {
         if !(1..=BRUSH_FORMAT_VERSION).contains(&self.version) {
             return bad("unknown brush version");
         }
-        if self.tip.is_empty() || self.tip.len() > MAX_TIP_POINTS {
-            return bad("a tip needs 1 to 256 points");
-        }
-        for p in &self.tip {
-            if !within(p.x, -1.0, 1.0) || !within(p.y, -1.0, 1.0) || !within(p.radius, 0.0, 1.0) {
-                return bad("tip points must lie within ±1, with radii from 0 to 1");
-            }
+        if let Some(problem) = tip_problem(&self.tip) {
+            return bad(problem);
         }
         if !within(self.inner_rotation, -3600.0, 3600.0) {
             return bad("inner rotation out of range");
@@ -341,6 +336,47 @@ impl Brush {
     }
 }
 
+/// Why `tip` isn't a tip the engine accepts, or None: 1 to 256 points,
+/// within ±1, radii from 0 to 1 (part of `Brush::validate`).
+fn tip_problem(tip: &[TipPoint]) -> Option<&'static str> {
+    let within = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
+    if tip.is_empty() || tip.len() > MAX_TIP_POINTS {
+        return Some("a tip needs 1 to 256 points");
+    }
+    let bad_point = |p: &TipPoint| {
+        !within(p.x, -1.0, 1.0) || !within(p.y, -1.0, 1.0) || !within(p.radius, 0.0, 1.0)
+    };
+    if tip.iter().any(bad_point) {
+        return Some("tip points must lie within ±1, with radii from 0 to 1");
+    }
+    None
+}
+
+/// The outline the engine fills for tip `points`: a polygon in tip units,
+/// as `[x0, y0, x1, y1, …]`, with rounded corners and circles drawn in
+/// segments fine enough to look smooth on a tip box `px_per_unit` pixels
+/// across (kept from 1 to `MAX_TIP_BOX_PX`). Inside is by the nonzero rule,
+/// as when painting. For editors: to show a tip's exact shape at any
+/// zoom, which a painted picture of it can't.
+///
+/// A tip of two sharp points is a zero-area line (painted one pixel wide):
+/// its polygon encloses nothing.
+pub fn tip_outline(points: &[TipPoint], px_per_unit: f64) -> Result<Vec<f64>, Error> {
+    if let Some(problem) = tip_problem(points) {
+        return Err(Error::InvalidBrush(problem.to_string()));
+    }
+    // NaN means nothing: the coarsest. (`clamp` takes ±∞ to the limits.)
+    let px = if px_per_unit.is_nan() {
+        1.0
+    } else {
+        px_per_unit.clamp(1.0, MAX_TIP_BOX_PX)
+    };
+    Ok(geometry::flatten(points, px)
+        .iter()
+        .flat_map(|p| [p.x, p.y])
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +399,35 @@ mod tests {
             pixel_perfect: true,
             texture: None,
         }
+    }
+
+    #[test]
+    fn tip_outlines_are_the_polygon_painted_finer_when_bigger_and_checked() {
+        let corner = |x, y, radius| TipPoint { x, y, radius };
+        // A sharp square: its four corners, as they are.
+        let square = [
+            corner(-0.5, -0.5, 0.0),
+            corner(0.5, -0.5, 0.0),
+            corner(0.5, 0.5, 0.0),
+            corner(-0.5, 0.5, 0.0),
+        ];
+        let o = tip_outline(&square, 100.0).unwrap();
+        assert_eq!(o, vec![-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]);
+        // A circle: every point on it, and more of them for a bigger box
+        // (the size is capped, so an absurd one costs no more).
+        let circle = [corner(0.0, 0.0, 0.5)];
+        let small = tip_outline(&circle, 10.0).unwrap();
+        let big = tip_outline(&circle, 2048.0).unwrap();
+        assert!(big.len() > small.len());
+        assert_eq!(tip_outline(&circle, 1e12).unwrap(), big);
+        assert_eq!(tip_outline(&circle, f64::INFINITY).unwrap(), big);
+        for p in big.chunks(2) {
+            assert!((p[0].hypot(p[1]) - 0.5).abs() < 1e-9);
+        }
+        // What the engine wouldn't paint, it doesn't outline.
+        assert!(tip_outline(&[], 100.0).is_err());
+        assert!(tip_outline(&[corner(2.0, 0.0, 0.0)], 100.0).is_err());
+        assert!(tip_outline(&[corner(f64::NAN, 0.0, 0.0)], 100.0).is_err());
     }
 
     #[test]

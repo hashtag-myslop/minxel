@@ -52,10 +52,40 @@ pub fn brush_problem(brush_json: &str) -> Option<String> {
     Brush::from_json(brush_json).err().map(|e| e.to_string())
 }
 
+/// The outline the engine fills for a tip, as a polygon in tip units:
+/// `[x0, y0, x1, y1, …]`, curves in segments fine enough for a tip box
+/// `px_per_unit` pixels across. Inside by the nonzero rule. `points` is
+/// the tip packed as `[x, y, radius, x, y, radius, …]` (numbers cross
+/// cheaply; the TypeScript wrapper packs them). Throws for a tip the
+/// engine wouldn't accept. For tip editors, to show the exact shape at any
+/// zoom.
+#[wasm_bindgen(js_name = tipOutline)]
+pub fn tip_outline(points: &[f64], px_per_unit: f64) -> Result<Vec<f64>, JsError> {
+    if points.len() % 3 != 0 {
+        return Err(JsError::new(
+            "a tip is packed as x, y, radius for each point",
+        ));
+    }
+    // Whole triples only (the length was checked above, so none is left over).
+    let (triples, _) = points.as_chunks::<3>();
+    let tip: Vec<minxel_core::brush::TipPoint> = triples
+        .iter()
+        .map(|&[x, y, radius]| minxel_core::brush::TipPoint { x, y, radius })
+        .collect();
+    minxel_core::brush::tip_outline(&tip, px_per_unit).map_err(js)
+}
+
 /// The largest brush `size` the engine accepts, in document pixels (1024).
 #[wasm_bindgen(js_name = maxBrushSize)]
 pub fn max_brush_size() -> f64 {
     minxel_core::brush::MAX_BRUSH_SIZE
+}
+
+/// The most pixels one tip unit may cover in a brush (2048): also the
+/// finest `tipOutline` draws curves for.
+#[wasm_bindgen(js_name = maxTipBoxPx)]
+pub fn max_tip_box_px() -> f64 {
+    minxel_core::brush::MAX_TIP_BOX_PX
 }
 
 /// The widest and tallest a brush texture may be, in texels (512).

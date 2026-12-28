@@ -345,8 +345,8 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
 - **Pixel perfect** moved from a global switch into each brush.
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
   add one, select a point for its corner radius, or its × (or the "delete
-  point" button) to delete it; the engine's own rendering shows behind the
-  outline, pixel-sharp. **Snap to
+  point" button) to delete it; the engine's own outline of the tip (the
+  shape it paints, as a vector) shows behind the handles. **Snap to
   grid** puts dragged points on a grid, its density adjustable while snap is
   on (2 to 64 divisions across the tip, 16 to start; anchored at the tip
   box's edges, so thirds work too). **Undo / redo** (buttons, or
@@ -428,14 +428,43 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   shape, stroke, pressure) folds it, ▸ / ▾ as for groups; the header's own
   buttons ("edit this tip") still do their job. Which sections are folded
   is kept with the interface settings, between visits.
-- **Next for the editors (owner notes, 2026-12-27), planned as their own
-  branch:**
-  - **zoom and pan in the tip editor**, for points very close together
-    (long, narrow shapes need them);
-  - **zoom (and pan) in the texture editor** for detailed textures (it has
-    − / + zoom today, no pan);
-  - **two-finger tap undo, three-finger tap redo** in both editors, as on
-    the canvas.
+- **Touch in the editors (owner notes, 2026-12-27):** both editors take
+  fingers as the canvas does. Shared code: `@minxel/ui` touch-gesture.ts
+  (the canvas keeps its own, which also rotates and snaps, but shares its
+  tap limits).
+  - **Tap with two fingers to undo, three to redo.**
+  - **Pinch to zoom; moving the fingers pans.** What's under the fingers
+    stays under them, measured from where the pinch began, so it catches up
+    after a stretch where the view couldn't follow, e.g. while a texture
+    still fits its box.
+  - **A second finger takes back what the first began** (a drag, a stroke,
+    a press on + or ×), unrecorded.
+  - **While the Pencil draws or drags, touches are a resting hand** and do
+    nothing.
+  - **The tip editor** zooms up to 16×, also with Ctrl / ⌘ + wheel or its
+    − / + buttons; the wheel pans while zoomed in. Handles keep their
+    on-screen size, so close points come apart (long, narrow shapes), and
+    the fine snap gets finer with the zoom. Its + and × now act when the
+    finger lifts, not when it lands, so the first finger of a pinch or tap
+    adds or deletes nothing.
+  - **The texture editor** zooms smoothly while the fingers are down and
+    settles on a whole-number zoom (crisp texels) when they lift. Its box
+    keeps the fitted texture's size (at least 160 px tall, so two fingers
+    fit), so zooming in doesn't push the rest of the editor down (owner).
+    The texture is placed in the box (a transform), not scrolled, so it can
+    go past its own edges: a corner can come as far as the box's middle, to
+    be zoomed in on (owner: scrolling snapped corners back to the box's
+    edge). The wheel moves it when it's bigger than the box; otherwise the
+    page scrolls. The whole box takes touches, margins too:
+    fingers landing beside a small texture still pinch it, not the page.
+    Strokes still start only on the texture.
+- **The tip editor's shape is a vector (owner, 2026-12-27):** the engine's
+  own outline of the tip (`tipOutline`: the polygon it fills, rounded
+  corners included), drawn as SVG, so it's smooth and exact at any zoom.
+  It used to be a picture of the tip painted 80 px across, enlarged
+  pixelated: its jagged steps were that picture's pixels, not how any brush
+  paints (each paints hard pixels at its own size), and narrow diagonal
+  parts broke up.
 - **Later:** favorites, undo inside the studio, sharing brushes; moving
   items into and out of groups from the keyboard (Alt + arrows only
   reorder within a group today; Alt + ← / → already mean earlier / later).

@@ -13,8 +13,8 @@
 
 // `init` is the generated loader. The named imports are the items marked
 // `#[wasm_bindgen]` in crates/minxel-wasm/src/lib.rs.
-import init, { brushProblem, coreVersion, WasmDocument } from "../wasm/minxel_wasm.js";
-import type { Brush } from "./brush";
+import init, { brushProblem, coreVersion, tipOutline, WasmDocument } from "../wasm/minxel_wasm.js";
+import type { Brush, TipPoint } from "./brush";
 import { MinxelDocument } from "./document";
 
 export type {
@@ -27,7 +27,7 @@ export type {
 } from "./brush";
 export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
 export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
-export { MAX_BRUSH_SIZE, MinxelDocument, TILE_SIZE } from "./document";
+export { MAX_BRUSH_SIZE, MAX_TIP_BOX_PX, MinxelDocument, TILE_SIZE } from "./document";
 
 export interface NewDocumentOptions {
   width: number;
@@ -56,6 +56,14 @@ export interface MinxelCore {
    * brushes loaded from storage or other people.
    */
   brushProblem(brush: Brush): string | null;
+  /**
+   * The outline the engine fills for tip `points`: a polygon in tip units,
+   * `[x0, y0, x1, y1, …]`, rounded corners and circles in segments fine
+   * enough to look smooth on a tip box `pxPerUnit` pixels across (at most
+   * `MAX_TIP_BOX_PX`). Inside by the nonzero rule (SVG's default). Throws for a tip the
+   * engine wouldn't accept. For tip editors: the exact shape at any zoom.
+   */
+  tipOutline(points: readonly TipPoint[], pxPerUnit: number): Float64Array;
 }
 
 /**
@@ -81,6 +89,9 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
       openDocument: (bytes, options) =>
         new MinxelDocument(WasmDocument.fromBytes(bytes, options?.maxMemory), memory),
       brushProblem: (brush) => brushProblem(JSON.stringify(brush)) ?? null,
+      // Packed as x, y, radius for each point: numbers cross to WASM cheaply.
+      tipOutline: (points, pxPerUnit) =>
+        tipOutline(Float64Array.from(points.flatMap((p) => [p.x, p.y, p.radius ?? 0])), pxPerUnit),
     }),
   );
   return loading;
