@@ -72,8 +72,9 @@ A document has several independent history **chains**:
 - **Edits that leave no trace don't claim a chain (owner, 2026-12-24).** A
   cancelled edit, or one that changed no pixels (a no-op tap), restores
   whichever chain was active before it, so it can't redirect the next undo.
-- **Not recorded in any chain:** view state such as layer visibility, the
-  selected layer and the selected color.
+- **Not recorded in any chain:** view state such as layer visibility and
+  locks, the selected layer and the selected color. (Visibility and locks
+  are saved in the file all the same.)
 - **Hidden layers can't change (owner, 2026-12-27).** "We don't want a
   user to be able to accidentally act on something they can't see." The
   engine refuses, with `Error::LayerHidden` (whose message the app shows
@@ -84,6 +85,40 @@ A document has several independent history **chains**:
   layer mid-stroke is refused (`EditInProgress`). Structural operations
   (delete, rename, move, and undoing them) and palette changes still
   work: they act on rows and swatches the user can see.
+- **Locked layers (owner, 2026-12-27/28).** Each layer has a lock
+  (`layer::Lock`), shown in the layers panel:
+  - **full:** no change to its pixels at all, undo and redo included, by
+    the hidden-layer rule above (`Error::LayerLocked`, with the same kind
+    of message);
+  - **alpha:** where the layer has paint can't change. Drawing recolors
+    only pixels that have paint: the layer's own pixel writes skip the
+    others and never write a color that shows nothing, so every way of
+    drawing obeys it. Erasing is refused (a stroke, a pixel or a line in
+    transparency, or in a color that shows nothing).
+    Undo and redo are allowed when the step keeps the paint where it is
+    (recoloring at most: every stroke made under the lock does), and
+    refused when it would add or remove paint; that's checked against the
+    step's stored tiles before taking it, and the undo / redo buttons grey
+    out the same way. The answer never changes for a given step and
+    palette (when it's next, the layer is always in the state on its other
+    side), so each history entry works it out once and keeps it, with the
+    palette mask it was worked out under: the buttons ask on every redraw.
+    Only the next step can be checked, so the undo / redo counts there are
+    at most 1.
+    **"Paint" is what shows (owner, 2026-12-28):** a pixel of a color
+    replaced by transparency keeps its index but shows nothing, so it
+    counts as empty. Drawing doesn't recolor it, painting with such a color
+    is erasing, and undo may add or remove it freely. The palette gives
+    each edit, and each check, a `PaintMask` (which indices show). The
+    pixels become really empty (index 0) only when culled ("Culling",
+    under "Open" below).
+
+  As with hidden layers, the layer list (rename, move, delete, and their
+  undo) still works on a locked layer, and palette changes still show on
+  it: the palette is the whole document's. A lock isn't history (undo
+  never unlocks), but it's saved: in the manifest, and in a deleted
+  layer's blob, so undoing a delete brings the lock back (format version
+  3). The layer being drawn on can't change lock mid-stroke.
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
@@ -134,7 +169,10 @@ StrokeRecord {
 
 Samples are quantized the moment they enter the engine, before painting
 (owner decision, 2026-12-25), so recording them loses nothing: replay sees
-exactly what live drawing saw. Steps and encoding: `docs/brush-engine.md`
+exactly what live drawing saw. (To settle in the stroke-records PR: a
+stroke on an alpha-locked layer also depends on the lock, and on which
+colors showed paint then (the palette's `PaintMask`), so a record needs
+both to replay faithfully, or the palette's state at that point.) Steps and encoding: `docs/brush-engine.md`
 §10b; the exact layout is settled in the stroke-records PR.
 
 A two-second stroke at 240 Hz is about 480 samples, roughly 4 KB raw and much
@@ -172,6 +210,18 @@ still works. This is the tool for shrinking large working files.
   Saving without history (`to_bytes_without_history`) is a natural moment to
   reclaim unlisted slots: with no history left, only pixels can reference
   them. Today it keeps them all.
+  **Fold replaced colors in while culling (owner, 2026-12-28).** Wherever
+  history is given up on purpose to save resources (saving without
+  history, flattening a layer, a memory budget), rewrite replaced pixels to
+  what they show: a color replaced by transparency becomes index 0 (really
+  empty, its tiles freed when all-empty), and one replaced by another color
+  takes that color's index. Then the removed slots are free to reclaim.
+  Not before: rewriting pixels outside a layer's own history would break
+  its undo (its entries' tiles would bring the old index back, in patches)
+  and the palette's (undoing the removal couldn't restore them). The
+  history entries of strokes painted in such a color aren't dropped as if
+  they'd done nothing: they covered what was under them, so they act as
+  erasures.
 - Layer IDs are currently counters local to a document. Syncing across devices
   (see the note-taker brief) will need globally unique IDs. Decide when sync
   design starts.
@@ -448,13 +498,15 @@ freely (only the golden hashes need updating).
     textures) could come with the texture editor.
   - **Pixel-perfect strokes** (done): one-pixel strokes without L-shaped
     corners, as in Aseprite. `docs/brush-engine.md` §10b.
-- **Layer locking (owner, 2026-12-27).** Two locks per layer: a **full
-  lock** (no pixel changes at all) and an **alpha lock** (paint only where
-  the layer already has paint: strokes recolor existing pixels, never add
-  or erase coverage). They follow the hidden-layer rule (owner): a locked
-  layer refuses every action on it, undo and redo included, "much like if
-  it was invisible", with a message saying why; unlocking re-enables them.
-  Whether locks are saved in the file is to decide when it's built.
+- **Layer locking (owner, 2026-12-27; built 2026-12-28).** Two locks per
+  layer: a **full lock** (no pixel changes at all) and an **alpha lock**
+  (paint only where the layer already has paint: strokes recolor existing
+  pixels, never add or erase coverage). They follow the hidden-layer rule
+  (owner): a locked layer refuses every action on it, undo and redo
+  included, "much like if it was invisible", with a message saying why;
+  unlocking re-enables them. On an alpha lock, undo and redo still work
+  when they don't change where the paint is (owner, 2026-12-28). Saved in
+  the file. Details in §2 ("Locked layers").
 - **Brush textures stored apart (2026-12-27).** The brush library's record
   (brushes, tips, settings) stays in localStorage, but textures go to an
   IndexedDB database of their own, one record each

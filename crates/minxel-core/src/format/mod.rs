@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
 use crate::history::History;
-use crate::layer::{Layer, LayerId};
+use crate::layer::{Layer, LayerId, Lock};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
@@ -59,7 +59,9 @@ use container::{Method, ZipReader, ZipWriter};
 /// - 2: removed palette colors can carry a replacement (`replacedBy` in the
 ///   manifest, an extra field in palette history entries). Version 1 files
 ///   still load.
-pub const FORMAT_VERSION: u32 = 2;
+/// - 3: layer locks (`lock` in the manifest's layers, a byte in history's
+///   layer blobs). Earlier files load with every layer unlocked.
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -126,6 +128,37 @@ struct ManifestLayer {
     id: u32,
     name: String,
     visible: bool,
+    /// `"alpha"` or `"full"`; left out when unlocked, and absent from
+    /// files before version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<ManifestLock>,
+}
+
+/// A layer's lock, in the manifest: the strings `"alpha"` and `"full"`.
+/// (A plain enum of names parses without buffering, unlike a tagged one.)
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ManifestLock {
+    Alpha,
+    Full,
+}
+
+impl ManifestLock {
+    fn from_lock(lock: Lock) -> Option<Self> {
+        match lock {
+            Lock::None => None,
+            Lock::Alpha => Some(Self::Alpha),
+            Lock::Full => Some(Self::Full),
+        }
+    }
+
+    fn to_lock(lock: Option<Self>) -> Lock {
+        match lock {
+            None => Lock::None,
+            Some(Self::Alpha) => Lock::Alpha,
+            Some(Self::Full) => Lock::Full,
+        }
+    }
 }
 
 /// `{"kind": "layer", "layer": 3}`, `{"kind": "palette"}` or `{"kind": "layers"}`.
@@ -296,6 +329,7 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
                 id: l.id().0,
                 name: l.name().to_string(),
                 visible: l.visible(),
+                lock: ManifestLock::from_lock(l.lock()),
             })
             .collect(),
         active_layer: doc.active_layer.0,
@@ -588,6 +622,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
             LayerId(info.id),
             info.name.clone(),
             info.visible,
+            ManifestLock::to_lock(info.lock),
             raster,
             history,
         ));

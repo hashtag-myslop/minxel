@@ -56,16 +56,58 @@
       box-shadow: var(--mx-shadow), var(--mx-glass-edge);
     }
 
-    /* ----- top bars ----- */
-    .bar {
+    /* ----- the top row: a bar at each side, the status line between -----
+       One fixed row across the window, laid out as a three-column grid:
+         - the side columns are at least as wide as their bars
+           (max-content), and share what's left equally (1fr), so the
+           middle column sits in the window's middle whenever the bars
+           leave it room to;
+         - the middle column is as wide as the status line's text, but
+           never wider than the room between the bars (its minimum is 0):
+           a long message wraps there instead of running under a bar.
+       (When one bar is wider than half of what's left, its column keeps its
+       own width and the middle shifts toward the other side. A word too
+       long for the middle breaks rather than spill under a bar: #status's
+       overflow-wrap.) */
+    #top {
       position: fixed;
+      top: max(6px, env(safe-area-inset-top));
+      left: max(6px, env(safe-area-inset-left));
+      right: max(6px, env(safe-area-inset-right));
+      display: grid;
+      grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr);
+      /* The bars stay at the top, however tall a wrapped message makes the
+         row; the status line centers itself on them (#status below). */
+      align-items: start;
+      column-gap: 6px;
+      row-gap: 6px;
+      /* The row spans the window, but only its bars take taps: the gaps
+         between them pass through to the canvas, as before. */
+      pointer-events: none;
+      /* Over the panels (z-index 2), which open just under the bars: a
+         message wrapped taller than the bars shows over a panel's top edge
+         rather than hide under it. (The bars themselves never reach a
+         panel.) */
+      z-index: 3;
+    }
+    .bar {
       display: flex;
       align-items: center;
-      top: max(6px, env(safe-area-inset-top));
+      gap: var(--mx-gap);
+      pointer-events: auto;
     }
-    .bar.left { left: max(6px, env(safe-area-inset-left)); }
-    .bar.right { right: max(6px, env(safe-area-inset-right)); }
-    .bar { gap: var(--mx-gap); }
+    .bar.left { justify-self: start; }
+    .bar.right { justify-self: end; }
+    /* Narrow screens (phones held upright) can't fit both bars and the
+       status line in one row: the bars share the row, the left one giving
+       up room by shortening the drawing's name (#doc-name), and the status
+       line takes a row of its own just under them, still centered. */
+    @media (max-width: 560px) {
+      #top { grid-template-columns: minmax(0, 1fr) max-content; }
+      /* No wider than its column, so the name inside it shrinks. */
+      .bar.left { max-width: 100%; }
+      #status { grid-row: 2; grid-column: 1 / -1; }
+    }
     /* Top right is all buttons, no glass: each stands on its own shadow. */
     .bar.right > * { box-shadow: var(--mx-shadow); }
     .wordmark {
@@ -76,7 +118,20 @@
       padding: 0 6px 2px 7px;
       letter-spacing: -0.5px;
     }
-    #doc-name { padding: 0 8px; font-size: 14px; white-space: nowrap; }
+    /* The drawing's name, on one line: a long one ends in "…" rather than
+       push the top right's buttons off the screen. At most 30% of the
+       window wide; on narrow screens, also no wider than the left bar's
+       column leaves it (min-width: 0 lets it shrink below its text's width
+       there). */
+    #doc-name {
+      padding: 0 8px;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      max-width: 30vw;
+    }
     /* The current color: a plain square, the color is the button. */
     #current-color {
       width: var(--mx-tap);
@@ -140,13 +195,32 @@
       z-index: 2;
     }
     #actions-panel, #settings-panel { left: max(6px, env(safe-area-inset-left)); right: auto; width: 290px; }
+    /* Wider by a lock button (and its gap), so layer names keep their room.
+       (Still fits beside the side bar on a 360 px phone.) */
+    #layers-panel { width: 304px; }
+    /* Narrow screens put the status line in a row under the bars (#top):
+       panels open below it, by one line (17px) and the gap, so they don't
+       sit under it, or a problem shown there. (A longer, wrapped message
+       shows over a panel's top edge: #top is above the panels.) */
+    @media (max-width: 560px) {
+      mx-panel {
+        top: calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px + 17px + 6px);
+        max-height: calc(100vh - 113px);
+      }
+    }
 
-    /* ----- status: small, bottom left ----- */
+    /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
+       left), in the top row's middle column (#top above) ----- */
     #status {
-      position: fixed;
-      left: max(6px, env(safe-area-inset-left));
-      bottom: max(6px, env(safe-area-inset-bottom));
-      max-width: calc(100vw - 80px);
+      justify-self: center; /* as wide as its text, centered in the column */
+      align-self: center; /* on the bars' height (or setting it, if taller) */
+      text-align: center; /* a wrapped message stays centered too */
+      /* Break even inside a word (a long file name in "couldn't import
+         …") if that's what it takes to stay in its column. */
+      overflow-wrap: anywhere;
+      /* One line is exactly 17px tall (13 + the padding): narrow screens
+         leave that much room for it above the panels (mx-panel below). */
+      line-height: 13px;
       padding: 2px 6px;
       font-family: var(--mx-font-small);
       font-size: 11px;
@@ -415,7 +489,7 @@
       }
     }
     body.studio-open #hotbar, body.studio-open #undo-redo,
-    body.studio-open .bar, body.studio-open #status { display: none; }
+    body.studio-open #top { display: none; }
     body.studio-open #tip-preview { z-index: 7; }
     body.studio-open #tip-outline { z-index: 6; }
     .studio-preview {
@@ -501,20 +575,27 @@
        the drawing and under every control (later elements cover it). -->
   <canvas id="tip-outline" hidden></canvas>
 
-  <!-- Top left: who and where. -->
-  <div class="bar left glass">
-    <span class="wordmark">minxel.</span>
-    <mx-icon-button id="open-library" icon="library" label="library"></mx-icon-button>
-    <mx-icon-button id="open-actions" icon="more" label="actions"></mx-icon-button>
-    <span id="doc-name"></span>
-  </div>
+  <!-- The top row (#top in the styles): the two bars, and the status line
+       centered between them. -->
+  <header id="top">
+    <!-- Top left: who and where. -->
+    <div class="bar left glass">
+      <span class="wordmark">minxel.</span>
+      <mx-icon-button id="open-library" icon="library" label="library"></mx-icon-button>
+      <mx-icon-button id="open-actions" icon="more" label="actions"></mx-icon-button>
+      <span id="doc-name"></span>
+    </div>
 
-  <!-- Top right: what you draw with. -->
-  <div class="bar right">
-    <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
-    <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
-    <button id="current-color" title="palette"></button>
-  </div>
+    <!-- Top middle: the view (zoom, turn), when it last saved, and problems. -->
+    <div id="status" class="glass"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
+
+    <!-- Top right: what you draw with. -->
+    <div class="bar right">
+      <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
+      <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
+      <button id="current-color" title="palette"></button>
+    </div>
+  </header>
 
   <!-- Right edge: size, the hotbar, rotation (and undo/redo, if turned on). -->
   <aside id="sidebar" class="glass">
@@ -742,7 +823,6 @@
     <div class="cards" id="library-cards"></div>
   </div>
 
-  <div id="status" class="glass"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

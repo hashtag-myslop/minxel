@@ -100,6 +100,17 @@ impl<E> History<E> {
         (&self.undo, &self.redo)
     }
 
+    /// The entry the next undo (or, with `undo` false, redo) would apply,
+    /// if any: for checking a step before taking it (an alpha-locked
+    /// layer's, which mustn't add or remove paint).
+    pub fn next(&self, undo: bool) -> Option<&E> {
+        if undo {
+            self.undo.last()
+        } else {
+            self.redo.last()
+        }
+    }
+
     /// (number of undo entries, number of redo entries)
     pub fn lens(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())

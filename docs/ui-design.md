@@ -173,6 +173,13 @@ reach. (Procreate has the same option as "right-hand interface".)
 - **Top right:** what you draw with: **layers**, **brushes**, and the
   **current color** as a swatch that opens the **palette** (brushes sit
   next to the color: owner, 2026-12-26).
+- **Top middle (the status line):** the view's zoom and turn, when it last
+  saved, and problems (a refused edit, a failed save), small, on the bars'
+  row (owner, 2026-12-28; it was bottom left). It's centered in the window
+  when the bars leave it room, and a long message wraps between them
+  rather than run under one. On narrow screens (phones held upright, under
+  560 px) it takes its own row just under the bars, panels open below
+  it, and the drawing's name ends in "…" so both bars fit.
 - **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
@@ -284,6 +291,12 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Renaming:** tap the selected layer's name and type in place (Return
   keeps, Escape cancels). Tapping another layer's name selects it, so most
   of each row stays a target for selecting.
+- **Locking (2026-12-28):** a lock button before the eye, tapped to go
+  from unlocked (an open lock, faint, so ordinary rows stay quiet) to
+  alpha-locked (a lock with a transparency checker in its body) to locked
+  (a closed lock) and back to unlocked. What each lock refuses is in
+  architecture.md, "Locked layers"; a refusal shows its reason like any
+  engine error.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.

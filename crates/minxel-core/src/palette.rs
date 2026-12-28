@@ -69,6 +69,25 @@ impl Slot {
     }
 }
 
+/// The set of palette indices whose pixels show paint (`Palette::paint_mask`).
+/// 256 bits, one per index: bit `i` of the whole is bit `i % 64` of word
+/// `i / 64`. Small and `Copy`, so an edit or a history entry can keep the one
+/// it was worked out with, and tell when the palette has changed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PaintMask([u64; 4]);
+
+impl PaintMask {
+    /// Every index but 0: the mask of a palette with no color replaced by
+    /// transparency. (For tests of layers, which have no palette.)
+    #[cfg(test)]
+    pub(crate) const ALL_BUT_TRANSPARENT: PaintMask = PaintMask([!1, !0, !0, !0]);
+
+    /// Whether a pixel holding `index` shows paint.
+    pub(crate) fn shows(&self, index: u8) -> bool {
+        self.0[index as usize / 64] >> (index % 64) & 1 == 1
+    }
+}
+
 /// The palette itself.
 #[derive(Clone, Debug)]
 pub struct Palette {
@@ -148,6 +167,20 @@ impl Palette {
     /// replacements each time.
     pub fn resolve_table(&self) -> [u8; MAX_SLOTS] {
         std::array::from_fn(|i| self.resolve(i as u8))
+    }
+
+    /// Which indices show paint (anything but nothing), as resolved now:
+    /// not 0, and not a color replaced by transparency (owner, 2026-12-28:
+    /// a pixel that shows nothing counts as empty). What an alpha lock
+    /// protects (`layer::Lock::Alpha`).
+    pub(crate) fn paint_mask(&self) -> PaintMask {
+        let mut bits = [0u64; 4];
+        for i in 0..MAX_SLOTS {
+            if self.resolve(i as u8) != TRANSPARENT {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        PaintMask(bits)
     }
 
     /// Whether pixels may use `index`: transparency or any existing slot.

@@ -17,6 +17,8 @@
 //! right and bottom edges can extend past the canvas. Those extra pixels exist
 //! in memory but are never written or read.
 
+use crate::palette::PaintMask;
+
 /// Width and height of one tile, in pixels.
 pub const TILE_SIZE: u32 = 64;
 /// Pixels per tile.
@@ -252,6 +254,48 @@ impl Raster {
             }
         }
         self.mark_dirty(tile);
+    }
+
+    /// Like `fill_run`, but only over pixels that already show paint (per
+    /// `paint`): the run recolors, never adds or removes paint. For
+    /// alpha-locked layers. An empty tile has nothing to recolor.
+    pub(crate) fn recolor_run(
+        &mut self,
+        tile: usize,
+        offset: usize,
+        len: usize,
+        value: u8,
+        paint: &PaintMask,
+    ) {
+        let Some(t) = &mut self.tiles[tile] else {
+            return;
+        };
+        let mut changed = false;
+        for v in &mut t[offset..offset + len] {
+            if paint.shows(*v) && *v != value {
+                *v = value;
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark_dirty(tile);
+        }
+    }
+
+    /// Whether tile slots `a` and `b` show paint (per `paint`) in exactly
+    /// the same pixels, whatever its colors. An empty slot has none.
+    pub(crate) fn same_paint(a: &TileSlot, b: &TileSlot, paint: &PaintMask) -> bool {
+        let painted = |slot: &TileSlot, i: usize| slot.as_ref().is_some_and(|t| paint.shows(t[i]));
+        match (a, b) {
+            (None, None) => true,
+            // Compared pixel by pixel; `zip` walks both tiles together.
+            (Some(a), Some(b)) => a
+                .iter()
+                .zip(b.iter())
+                .all(|(x, y)| paint.shows(*x) == paint.shows(*y)),
+            // One empty: the other must have no paint either.
+            _ => (0..TILE_AREA).all(|i| !painted(a, i) && !painted(b, i)),
+        }
     }
 
     /// Exchange a tile with `other`. Undo and redo are built on this.

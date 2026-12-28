@@ -1,9 +1,12 @@
 /**
  * `<mx-layers>`: the layer list, top of the stack first, rows butted
- * together. Each row: a thumbnail of the layer, its name, a visibility
- * toggle, and a handle (≡) to drag it up or down the stack.
+ * together. Each row: a thumbnail of the layer, its name, a lock, a
+ * visibility toggle, and a handle (≡) to drag it up or down the stack.
  *
  * - **Selecting:** tap a row.
+ * - **Locking:** tap the lock to go from unlocked (a faint open lock) to
+ *   alpha-locked (a lock with a checker: only paint already there can
+ *   change color) to locked (a closed lock: no changes) and back.
  * - **Renaming:** tap the *selected* layer's name: it's a text field. Return
  *   or tapping away keeps the new name, Escape puts the old one back.
  *   (Tapping another layer's name selects that layer, so most of a row
@@ -16,6 +19,7 @@
  * selected layer's id).
  *
  * Events: `layer-select` `{ id }`, `layer-visibility` `{ id, visible }`,
+ * `layer-lock` `{ id, lock }` (the lock it asks for: the next in turn),
  * `layer-rename` `{ id, name }`, `layer-move` `{ id, to }` (`to` counts rows
  * from the top, like `layers`).
  * (Adding and deleting layers are the panel's title-bar buttons, owned by
@@ -25,13 +29,28 @@ import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import "./icon-button";
-import { ICONS } from "./icons";
+import { ICONS, type IconName } from "./icons";
 import { base, emit, scrollParent } from "./shared";
+
+/** A layer's lock: none, alpha (only recolor its paint) or full (no changes). */
+export type LayerLockState = "none" | "alpha" | "full";
+
+/** Each lock, what it shows, and what tapping it asks for next. */
+const LOCKS = {
+  none: { icon: "unlocked", label: "unlocked (tap to alpha-lock)", next: "alpha" },
+  alpha: { icon: "alphaLock", label: "alpha-locked (tap to lock)", next: "full" },
+  full: { icon: "locked", label: "locked (tap to unlock)", next: "none" },
+} as const satisfies Record<
+  LayerLockState,
+  { icon: IconName; label: string; next: LayerLockState }
+>;
 
 export interface LayerRow {
   readonly id: number;
   readonly name: string;
   readonly visible: boolean;
+  /** Left out: unlocked. */
+  readonly lock?: LayerLockState;
   /**
    * A small picture of the layer (the host draws it and may redraw it in
    * place; the same canvas is shown, not a copy). Null: none yet.
@@ -140,6 +159,11 @@ export class Layers extends LitElement {
         background: var(--mx-paper);
         outline: 2px solid var(--mx-focus);
         outline-offset: -2px;
+      }
+      /* Unlocked is the usual state: shown faintly, so the rows stay quiet
+         and a locked layer stands out. */
+      .lock.none {
+        opacity: 0.35;
       }
       .handle {
         flex: none;
@@ -292,6 +316,19 @@ export class Layers extends LitElement {
                 @keydown=${(e: KeyboardEvent) => this.#renameKey(e, layer)}
                 @blur=${(e: FocusEvent) => this.#renameDone(e, layer)}
               />
+              <mx-icon-button
+                quiet
+                class="lock ${layer.lock ?? "none"}"
+                icon=${LOCKS[layer.lock ?? "none"].icon}
+                label=${LOCKS[layer.lock ?? "none"].label}
+                @click=${(e: Event) => {
+                  e.stopPropagation(); // not a select
+                  emit(this, "layer-lock", {
+                    id: layer.id,
+                    lock: LOCKS[layer.lock ?? "none"].next,
+                  });
+                }}
+              ></mx-icon-button>
               <mx-icon-button
                 quiet
                 icon=${layer.visible ? "visible" : "hidden"}

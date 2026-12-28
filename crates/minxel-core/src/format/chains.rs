@@ -19,7 +19,9 @@
 //!                  3 Rename: position, name
 //! tile entry   = count, (tile index, tile slot)…    (tile indices strictly increasing)
 //! tile slot    = 0 (empty)  |  1 followed by 4096 palette-index bytes
-//! layer blob   = id, name, visible, raster, tile chain
+//! layer blob   = id, name, visible, lock, raster, tile chain
+//!                (lock: a byte, 0 none, 1 alpha, 2 full. Format version 3
+//!                 on: earlier blobs have none, and are unlocked)
 //! raster       = count, (tile index, 4096 bytes)…   (non-empty tiles only, increasing)
 //! ```
 //!
@@ -42,7 +44,7 @@ use super::codec::{Reader, Writer};
 use crate::document::{Document, LayerOp, MAX_NAME_BYTES};
 use crate::error::Error;
 use crate::history::History;
-use crate::layer::{Layer, LayerId, TileEdit};
+use crate::layer::{Layer, LayerId, Lock, TileEdit};
 use crate::palette::{Rgb, Slot, SlotChange};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile, TileSlot};
 
@@ -188,6 +190,7 @@ fn write_layer_blob<W: Write>(w: &mut Writer<W>, layer: &Layer) {
     w.varint(layer.id().0 as u64);
     w.str(layer.name());
     w.bool(layer.visible());
+    w.u8(layer.lock().code());
     let raster = layer.raster();
     let painted: Vec<usize> = (0..raster.tile_count())
         .filter(|&i| raster.tile(i).is_some())
@@ -358,7 +361,7 @@ fn read_tile_edit(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resul
         };
         push_charged(&mut tiles, (index, slot), budget)?;
     }
-    Ok(TileEdit { tiles })
+    Ok(TileEdit::new(tiles))
 }
 
 /// A tile index: below the tile count, and above the previous one. The
@@ -411,6 +414,12 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     let id = r.len(u32::MAX as usize)? as u32;
     let name = read_name(r, budget)?;
     let visible = r.bool()?;
+    let lock = if bounds.version >= 3 {
+        Lock::from_code(r.u8()?)
+            .ok_or_else(|| Error::InvalidFile("history: invalid layer lock".into()))?
+    } else {
+        Lock::None
+    };
     // A deleted layer needs a full tile table, even if it's empty: charge it.
     budget.charge(bounds.tile_table_bytes(), "deleted layers")?;
     let mut raster = Raster::new(bounds.width, bounds.height);
@@ -423,5 +432,12 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     }
     raster.take_dirty();
     let history = read_chain(r, budget, |r, b| read_tile_edit(r, bounds, b))?;
-    Ok(Layer::restore(LayerId(id), name, visible, raster, history))
+    Ok(Layer::restore(
+        LayerId(id),
+        name,
+        visible,
+        lock,
+        raster,
+        history,
+    ))
 }

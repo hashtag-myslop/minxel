@@ -13,7 +13,13 @@
  * optionally undo/redo. Panels open beside the side bar and close when the
  * drawing is tapped.
  */
-import { type Brush, MAX_BRUSH_SIZE, type MinxelCore, type MinxelDocument } from "@minxel/core";
+import {
+  type Brush,
+  type LayerLock,
+  MAX_BRUSH_SIZE,
+  type MinxelCore,
+  type MinxelDocument,
+} from "@minxel/core";
 import type { Renderer } from "@minxel/render";
 import {
   cssColor,
@@ -537,13 +543,25 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- layers -------------------------------------------------------------------
 
-  type LayerEvent = CustomEvent<{ id: number; visible: boolean; to: number; name: string }>;
+  type LayerEvent = CustomEvent<{
+    id: number;
+    visible: boolean;
+    lock: LayerLock;
+    to: number;
+    name: string;
+  }>;
   layers.addEventListener("layer-select", (e) =>
     act(() => doc.selectLayer((e as LayerEvent).detail.id)),
   );
   layers.addEventListener("layer-visibility", (e) => {
     const { id, visible } = (e as LayerEvent).detail;
     act(() => doc.setLayerVisible(id, visible));
+  });
+  // A lock is saved with the drawing but isn't history (undo never unlocks);
+  // the panel asks for the next lock in turn (none → alpha → full).
+  layers.addEventListener("layer-lock", (e) => {
+    const { id, lock } = (e as LayerEvent).detail;
+    act(() => doc.setLayerLock(id, lock));
   });
   layers.addEventListener("layer-move", (e) => {
     // `to` counts rows from the top; the engine counts positions from the

@@ -22,10 +22,28 @@ export interface PaletteColor {
   readonly color: number;
 }
 
+/**
+ * What a layer's lock allows:
+ * - `"none"`: anything;
+ * - `"alpha"`: drawing only recolors pixels that already show paint (a
+ *   color replaced by transparency shows nothing, so counts as empty);
+ *   erasing is refused (painting with such a color is erasing too), and so
+ *   is an undo or redo that would add or remove paint;
+ * - `"full"`: no change to its pixels at all, undo and redo included.
+ *
+ * Refusals throw with a message for the user ("can't erase, selected layer
+ * is alpha-locked"). Layer-list actions (rename, move, delete) still work.
+ */
+export type LayerLock = "none" | "alpha" | "full";
+
+/** The engine's numbers for locks, in `LayerLock` order: 0 none, 1 alpha, 2 full. */
+const LOCKS: readonly LayerLock[] = ["none", "alpha", "full"];
+
 export interface LayerInfo {
   readonly id: number;
   readonly name: string;
   readonly visible: boolean;
+  readonly lock: LayerLock;
 }
 
 /**
@@ -186,10 +204,12 @@ export class MinxelDocument {
     const ids = this.#wasm.layerIds();
     const names = this.#wasm.layerNames();
     const visibility = this.#wasm.layerVisibility();
+    const locks = this.#wasm.layerLocks();
     return Array.from(ids, (id, i) => ({
       id,
       name: names[i] ?? "",
       visible: visibility[i] === 1,
+      lock: LOCKS[locks[i] ?? 0] ?? "none",
     }));
   }
 
@@ -209,6 +229,15 @@ export class MinxelDocument {
    */
   setLayerVisible(id: number, visible: boolean): void {
     this.#wasm.setLayerVisible(id, visible);
+  }
+
+  /**
+   * Lock or unlock a layer (see `LayerLock`). Not recorded in history (undo
+   * never unlocks), but saved with the document. The layer being drawn on
+   * can't change lock mid-stroke.
+   */
+  setLayerLock(id: number, lock: LayerLock): void {
+    this.#wasm.setLayerLock(id, LOCKS.indexOf(lock));
   }
 
   /** Add an empty layer above the active one, make it active, return its id. */
@@ -241,12 +270,18 @@ export class MinxelDocument {
   // samples (so a recorded stroke replays exactly), and it ends with
   // endStroke.
 
-  /** Start an edit on the active layer. Throws if that layer is hidden. */
+  /**
+   * Start an edit on the active layer. Throws if that layer is hidden or
+   * fully locked (with a message fit to show the user).
+   */
   beginEdit(): void {
     this.#wasm.beginEdit();
   }
 
-  /** Set one pixel to a palette index (0 = transparent, i.e. erase). */
+  /**
+   * Set one pixel to a palette index (0 = transparent, i.e. erase). Erasing
+   * throws on an alpha-locked layer; so does `drawLine`'s.
+   */
   setPixel(x: number, y: number, color: number): void {
     this.#wasm.setPixel(x, y, color);
   }
@@ -272,8 +307,9 @@ export class MinxelDocument {
 
   /**
    * Start a brush stroke on the active layer, painting palette index
-   * `color` (0 erases). Throws if that layer is hidden (with a message fit
-   * to show the user): hidden layers can't change.
+   * `color` (0 erases). Throws if that layer is hidden or fully locked, or
+   * alpha-locked and this would erase (with a message fit to show the user).
+   * An alpha-locked layer's strokes only recolor its paint.
    */
   beginStroke(brush: Brush, color: number): void {
     this.#wasm.beginStroke(JSON.stringify(brush), color);
@@ -333,7 +369,9 @@ export class MinxelDocument {
 
   /**
    * How many steps the active chain can undo and redo right now: none on a
-   * hidden layer (hidden layers can't change).
+   * hidden or fully locked layer (their pixels can't change), or when the
+   * next step would be refused. On an alpha-locked layer, at most 1 each:
+   * whether the next step keeps the paint, so it's allowed.
    */
   get historyDepth(): HistoryDepth {
     const [undo = 0, redo = 0] = this.#wasm.activeChainLengths();
@@ -344,8 +382,8 @@ export class MinxelDocument {
    * Undo on the active chain. Returns whether anything was undone. Undoing a
    * layer add follows the same selection rule as deleting: if the removed
    * layer was active, the layer below it becomes active. Throws if the
-   * chain is a hidden layer's (with a message fit to show the user); so
-   * does `redo`.
+   * chain is a hidden or locked layer's and the step is refused (see
+   * `LayerLock`), with a message fit to show the user; so does `redo`.
    */
   undo(): boolean {
     return this.#wasm.undo();
@@ -398,7 +436,10 @@ export class MinxelDocument {
     return this.#wasm.paletteVersion();
   }
 
-  /** Changes whenever layers are added, removed, moved, renamed, shown or hidden. */
+  /**
+   * Changes whenever layers are added, removed, moved, renamed, shown or
+   * hidden, or locked or unlocked.
+   */
   get layersVersion(): number {
     return this.#wasm.layersVersion();
   }

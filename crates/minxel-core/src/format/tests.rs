@@ -26,7 +26,8 @@ fn stroke(d: &mut Document, from: (i32, i32), to: (i32, i32), color: u8) {
 }
 
 /// A document exercising every kind of state the format must carry:
-/// several layers, a hidden one, a renamed and moved one, a deleted layer
+/// several layers, a hidden one, a renamed and moved one, locked ones (an
+/// alpha lock, and a full lock on the deleted one), a deleted layer
 /// with its own history (inside the layers chain), an undone add (an Insert
 /// on the redo stack), palette adds/recolors/removals (one replaced by
 /// another color), and redo entries on a
@@ -52,6 +53,7 @@ fn messy_document() -> Document {
     let doomed = d.add_layer().unwrap();
     stroke(&mut d, (70, 0), (70, 89), gold);
     stroke(&mut d, (0, 45), (149, 45), 2);
+    d.set_layer_lock(doomed, Lock::Full).unwrap();
     d.delete_layer(doomed).unwrap(); // whole layer + history now in the layers chain
 
     let ghost = d.add_layer().unwrap();
@@ -61,6 +63,7 @@ fn messy_document() -> Document {
     d.rename_layer(bottom, "sky".into()).unwrap();
     d.move_layer(middle, 0).unwrap();
     d.set_layer_visible(bottom, false).unwrap();
+    d.set_layer_lock(bottom, Lock::Alpha).unwrap();
     d.select_layer(middle).unwrap();
     d
 }
@@ -81,6 +84,7 @@ fn assert_same(a: &Document, b: &Document) {
                     l.id(),
                     l.name().to_string(),
                     l.visible(),
+                    l.lock(),
                     l.raster().to_pixels(),
                 )
             })
@@ -114,12 +118,15 @@ fn round_trip_preserves_everything() {
 fn loaded_history_replays_identically() {
     let mut a = messy_document();
     let mut b = round_trip(&a);
-    // Hidden layers can't be undone or redone: show every layer on both
-    // (visibility round-trips: round_trip_preserves_everything) to replay all.
+    // Hidden and locked layers can't be undone or redone: show and unlock
+    // every layer on both (both round-trip: round_trip_preserves_everything)
+    // to replay all.
     let ids: Vec<_> = a.layers().iter().map(|l| l.id()).collect();
     for id in ids {
-        a.set_layer_visible(id, true).unwrap();
-        b.set_layer_visible(id, true).unwrap();
+        for d in [&mut a, &mut b] {
+            d.set_layer_visible(id, true).unwrap();
+            d.set_layer_lock(id, Lock::None).unwrap();
+        }
     }
     let mut chains = vec![Chain::Palette, Chain::Layers];
     chains.extend(a.layers().iter().map(|l| Chain::Layer(l.id())));
@@ -255,6 +262,80 @@ fn version_1_files_still_load() {
     let v1 = with_manifest(&v1, |m| m["version"] = 1.into());
     let loaded = Document::from_bytes(&v1).unwrap();
     assert_same(&d, &loaded);
+}
+
+/// A file whose only history is one deleted layer, named `zz` and fully
+/// locked; and where its lock byte sits in `history.bin` (the blob: id,
+/// name length, name, visible, lock).
+fn deleted_locked_layer() -> (Vec<u8>, usize) {
+    let mut d = Document::new(8, 4, &[INK]).unwrap();
+    let doomed = d.add_layer().unwrap();
+    d.rename_layer(doomed, "zz".into()).unwrap();
+    d.set_layer_lock(doomed, Lock::Full).unwrap();
+    d.delete_layer(doomed).unwrap();
+    let bytes = d.to_bytes().unwrap();
+    // (`repack` takes a plain `Fn`, so the closure records through a `Cell`.)
+    let at = std::cell::Cell::new(None);
+    repack(&bytes, |name, data| {
+        if name == "history.bin" {
+            let name_at = data.windows(3).position(|w| w == [2, b'z', b'z']).unwrap();
+            assert_eq!(data[name_at + 4], 2, "layout as expected");
+            at.set(Some(name_at + 4));
+        }
+        Some(data)
+    });
+    (bytes, at.get().unwrap())
+}
+
+#[test]
+fn live_layers_keep_their_lock() {
+    // The messy document's live lock is an alpha one (a full lock there
+    // would stop other tests drawing on it): each kind, in the manifest.
+    for lock in [Lock::Alpha, Lock::Full] {
+        let mut d = Document::new(20, 20, &[INK]).unwrap();
+        let id = d.active_layer();
+        d.set_layer_lock(id, lock).unwrap();
+        assert_eq!(round_trip(&d).layer(id).unwrap().lock(), lock);
+    }
+}
+
+#[test]
+fn deleted_layers_keep_their_lock() {
+    let (bytes, _) = deleted_locked_layer();
+    let mut d = Document::from_bytes(&bytes).unwrap();
+    d.undo().unwrap(); // the delete
+    d.undo().unwrap(); // the rename
+    assert_eq!(d.layers()[1].lock(), Lock::Full);
+}
+
+#[test]
+fn version_2_files_load_unlocked() {
+    // Version 2 layer blobs have no lock byte, and manifests no `lock`.
+    let (v3, at) = deleted_locked_layer();
+    let v2 = repack(&v3, |name, mut data| {
+        if name == "history.bin" {
+            data.remove(at);
+        }
+        Some(data)
+    });
+    let v2 = with_manifest(&v2, |m| m["version"] = 2.into());
+    let mut d = Document::from_bytes(&v2).unwrap();
+    d.undo().unwrap();
+    assert_eq!(d.layers()[1].lock(), Lock::None);
+}
+
+#[test]
+fn rejects_unknown_locks() {
+    let (bytes, at) = deleted_locked_layer();
+    let bad = repack(&bytes, |name, mut data| {
+        if name == "history.bin" {
+            data[at] = 3;
+        }
+        Some(data)
+    });
+    assert!(load_error(&bad).contains("invalid layer lock"));
+    let bad = with_manifest(&bytes, |m| m["layers"][0]["lock"] = "half".into());
+    assert!(load_error(&bad).contains("manifest"));
 }
 
 #[test]
@@ -1003,16 +1084,12 @@ fn tile_padding_past_the_canvas_is_zeroed() {
     let mut d = Document::new(100, 64, &[INK]).unwrap();
     let layer = d.layers.remove(0);
     let full = Some(Box::new([1u8; TILE_AREA])); // padding included
-    let history = History::from_stacks(
-        vec![TileEdit {
-            tiles: vec![(1, full)],
-        }],
-        vec![],
-    );
+    let history = History::from_stacks(vec![TileEdit::new(vec![(1, full)])], vec![]);
     d.layers.push(Layer::restore(
         layer.id(),
         "x".into(),
         true,
+        Lock::None,
         Raster::new(100, 64),
         history,
     ));
@@ -1031,16 +1108,12 @@ fn rejects_pixels_outside_the_palette() {
     let mut d = Document::new(64, 64, &[INK, RED]).unwrap();
     let layer = d.layers.remove(0);
     let bad_tile = Some(Box::new([200u8; TILE_AREA]));
-    let history = History::from_stacks(
-        vec![TileEdit {
-            tiles: vec![(0, bad_tile)],
-        }],
-        vec![],
-    );
+    let history = History::from_stacks(vec![TileEdit::new(vec![(0, bad_tile)])], vec![]);
     d.layers.push(Layer::restore(
         layer.id(),
         "x".into(),
         true,
+        Lock::None,
         Raster::new(64, 64),
         history,
     ));

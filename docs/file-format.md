@@ -1,4 +1,4 @@
-# The `.minxel` file format, version 2
+# The `.minxel` file format, version 3
 
 This is the specification for minxel working files: documents saved with their
 palette, layers and full history. It's written so someone could read or write
@@ -72,7 +72,7 @@ own index, which is how undoing the removal brings them back.
 ```json
 {
   "format": "minxel",
-  "version": 2,
+  "version": 3,
   "width": 512,
   "height": 384,
   "palette": [
@@ -81,7 +81,7 @@ own index, which is how undoing the removal brings them back.
     { "color": "#5a6988", "listed": false, "replacedBy": 1 }
   ],
   "layers": [
-    { "id": 1, "name": "sky", "visible": true },
+    { "id": 1, "name": "sky", "visible": true, "lock": "alpha" },
     { "id": 3, "name": "Layer 3", "visible": false }
   ],
   "activeLayer": 3,
@@ -93,10 +93,10 @@ own index, which is how undoing the removal brings them back.
 | Field             | Meaning                                                                                                                                      |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `format`          | always `"minxel"`                                                                                                                            |
-| `version`         | format version; this document describes `2`. Readers must refuse versions they don't know.                                                   |
+| `version`         | format version; this document describes `3`. Readers must refuse versions they don't know.                                                   |
 | `width`, `height` | canvas size in pixels, 1–8192 each                                                                                                           |
 | `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`. Optional `replacedBy`: see the pixel model. |
-| `layers`          | live layers, **bottom first**. `id`s are unique positive integers.                                                                           |
+| `layers`          | live layers, **bottom first**. `id`s are unique positive integers. Optional `lock`: `"alpha"` or `"full"` (left out when unlocked).          |
 | `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                                                  |
 | `activeChain`     | which history chain undo/redo act on: `{"kind":"layer","layer":<id>}`, `{"kind":"palette"}` or `{"kind":"layers"}`                           |
 | `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history                        |
@@ -171,9 +171,11 @@ tile entry    = varint n, (varint tile_index, tile slot) × n
 tile slot     = byte 0                         (the tile was empty)
               | byte 1, tile                   (the tile's contents)
 
-layer blob    = varint id, string name, bool visible,
+layer blob    = varint id, string name, bool visible, byte lock,
                 varint n, (varint tile_index, tile) × n   (non-empty tiles, increasing)
                 chain<tile entry>              (that layer's own history)
+                (lock: 0 none, 1 alpha, 2 full. Version 1 and 2 blobs
+                 have no lock byte: those layers are unlocked)
 ```
 
 Positions count layers from 0 at the bottom of the stack.
@@ -225,6 +227,7 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
   than 256 bytes of UTF-8;
 - `activeLayer` or the `activeChain`'s layer isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
+- a layer's `lock` (manifest) or lock byte (layer blob) isn't one listed above;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
   `palette.length + 1`;
 - a palette entry's `slot_index` is 0 or out of range, or a replacement
@@ -261,3 +264,4 @@ Readers ignore unknown fields.
 | ------- | --------------------------------------------------------------------------------------------------- |
 | 1       | the first format                                                                                    |
 | 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries |
+| 3       | layer locks: `lock` in the manifest's layers, and a lock byte in layer blobs                        |
