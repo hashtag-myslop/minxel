@@ -98,8 +98,15 @@ own index, which is how undoing the removal brings them back.
 | `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`. Optional `replacedBy`: see the pixel model. |
 | `layers`          | live layers, **bottom first**. `id`s are unique positive integers. Optional `lock`: `"alpha"` or `"full"` (left out when unlocked).          |
 | `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                                                  |
-| `activeChain`     | which history chain undo/redo act on: `{"kind":"layer","layer":<id>}`, `{"kind":"palette"}` or `{"kind":"layers"}`                           |
+| `activeChain`     | no longer used; written for older readers, ignored when read (see below)                                                                     |
 | `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history                        |
+
+`activeChain` named the history chain undo and redo acted on, until undo and
+redo came to name their chain (2026-12-28). It's still written, always as
+`{"kind":"layer","layer":<activeLayer>}`, because version 3 readers from
+before then require it. Readers ignore it, and it may be absent; older files
+may also say `{"kind":"palette"}` or `{"kind":"layers"}`. It goes at the
+next format version.
 
 Readers should ignore fields they don't recognize.
 
@@ -225,7 +232,7 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
   `nextLayerId` isn't greater than every layer id (live, or in history);
 - a layer name (in the manifest, a Rename entry or a layer blob) is longer
   than 256 bytes of UTF-8;
-- `activeLayer` or the `activeChain`'s layer isn't a live layer;
+- `activeLayer` isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - a layer's `lock` (manifest) or lock byte (layer blob) isn't one listed above;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above

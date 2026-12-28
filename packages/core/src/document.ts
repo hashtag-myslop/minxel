@@ -47,9 +47,11 @@ export interface LayerInfo {
 }
 
 /**
- * Which history chain undo and redo act on. The most recent kind of action
- * decides: drawing on or selecting a layer → that layer's chain; palette
- * edits → "palette"; adding, deleting, moving or renaming layers → "layers".
+ * One of the document's history chains, named to `undo`, `redo` and
+ * `historyDepth`: a layer's own (its pixel edits); "palette" (adding,
+ * recoloring, removing and replacing colors); or "layers" (adding,
+ * deleting, moving and renaming layers). Each undoes independently: which
+ * control undoes which chain is the host's choice.
  */
 export type Chain =
   | { readonly kind: "layer"; readonly layerId: number }
@@ -80,10 +82,15 @@ export interface DirtyTile {
   readonly tile: number;
 }
 
-/** Undo and redo depth of the active chain. */
+/** How many steps a chain can undo and redo right now. */
 export interface HistoryDepth {
   readonly undo: number;
   readonly redo: number;
+}
+
+/** A chain as the engine takes it: its kind, and a layer id (0 if none). */
+function chainArgs(chain: Chain): [kind: string, layer: number] {
+  return [chain.kind, chain.kind === "layer" ? chain.layerId : 0];
 }
 
 /**
@@ -218,7 +225,7 @@ export class MinxelDocument {
     return this.#wasm.activeLayer();
   }
 
-  /** Make a layer active, and its history the active chain. */
+  /** Make a layer active: the one drawing goes to. */
   selectLayer(id: number): void {
     this.#wasm.selectLayer(id);
   }
@@ -293,8 +300,7 @@ export class MinxelDocument {
 
   /**
    * Close the edit. Returns whether any pixel actually changed. An edit that
-   * changed nothing acts like `cancelEdit`: nothing is recorded, and undo/redo
-   * go back to the chain that was active before `beginEdit`.
+   * changed nothing acts like `cancelEdit`: nothing is recorded.
    */
   endEdit(): boolean {
     return this.#wasm.endEdit();
@@ -341,8 +347,8 @@ export class MinxelDocument {
   }
 
   /**
-   * Abandon the edit: every pixel it changed goes back, nothing is recorded,
-   * and undo/redo go back to the chain that was active before `beginEdit`.
+   * Abandon the edit: every pixel it changed goes back, and nothing is
+   * recorded.
    */
   cancelEdit(): void {
     this.#wasm.cancelEdit();
@@ -354,44 +360,32 @@ export class MinxelDocument {
 
   // ----- history ------------------------------------------------------------
 
-  get activeChain(): Chain {
-    const kind = this.#wasm.activeChainKind();
-    switch (kind) {
-      case "layer":
-        return { kind, layerId: this.#wasm.activeChainLayer() ?? this.activeLayer };
-      case "palette":
-      case "layers":
-        return { kind };
-      default:
-        throw new Error(`unknown history chain kind "${kind}"`);
-    }
-  }
-
   /**
-   * How many steps the active chain can undo and redo right now: none on a
-   * hidden or fully locked layer (their pixels can't change), or when the
-   * next step would be refused. On an alpha-locked layer, at most 1 each:
-   * whether the next step keeps the paint, so it's allowed.
+   * How many steps `chain` can undo and redo right now: none on a hidden or
+   * fully locked layer (their pixels can't change), when the next step
+   * would be refused, or for a layer that doesn't exist. On an
+   * alpha-locked layer, at most 1 each: whether the next step keeps the
+   * paint, so it's allowed.
    */
-  get historyDepth(): HistoryDepth {
-    const [undo = 0, redo = 0] = this.#wasm.activeChainLengths();
+  historyDepth(chain: Chain): HistoryDepth {
+    const [undo = 0, redo = 0] = this.#wasm.availableSteps(...chainArgs(chain));
     return { undo, redo };
   }
 
   /**
-   * Undo on the active chain. Returns whether anything was undone. Undoing a
-   * layer add follows the same selection rule as deleting: if the removed
-   * layer was active, the layer below it becomes active. Throws if the
-   * chain is a hidden or locked layer's and the step is refused (see
+   * Undo on `chain`, and nothing else. Returns whether anything was undone.
+   * Undoing a layer add follows the same selection rule as deleting: if the
+   * removed layer was active, the layer below it becomes active. Throws if
+   * the chain is a hidden or locked layer's and the step is refused (see
    * `LayerLock`), with a message fit to show the user; so does `redo`.
    */
-  undo(): boolean {
-    return this.#wasm.undo();
+  undo(chain: Chain): boolean {
+    return this.#wasm.undo(...chainArgs(chain));
   }
 
-  /** Redo on the active chain. Returns whether anything was redone. */
-  redo(): boolean {
-    return this.#wasm.redo();
+  /** Redo on `chain`. Returns whether anything was redone. */
+  redo(chain: Chain): boolean {
+    return this.#wasm.redo(...chainArgs(chain));
   }
 
   // ----- saving -------------------------------------------------------------

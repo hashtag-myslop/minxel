@@ -26,6 +26,10 @@ import {
 
 // Node's fetch can't load file:// URLs, so read the .wasm bytes ourselves and
 // pass them in. (Browsers don't need this step.)
+/** The history chains the tests undo: the first layer's, and the palette's. */
+const LAYER_1 = { kind: "layer", layerId: 1 } as const;
+const PALETTE = { kind: "palette" } as const;
+
 const wasmBytes = readFileSync(new URL("../wasm/minxel_wasm_bg.wasm", import.meta.url));
 
 const INK = 0x222034;
@@ -60,21 +64,22 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
-  it("draws, composites, and undoes on the right chain", () => {
+  it("draws, composites, and undoes each chain on its own", () => {
     const doc = newDoc();
     doc.beginEdit();
     doc.drawLine(0, 0, 3, 0, 1);
     expect(doc.endEdit()).toBe(true);
-    expect(doc.activeChain).toEqual({ kind: "layer", layerId: 1 });
 
     // Recolor: the stroke changes color without touching pixel data.
     doc.setColor(1, RED);
-    expect(doc.activeChain).toEqual({ kind: "palette" });
     expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0xbe, 0x32, 0x28, 255]);
 
-    doc.undo(); // palette chain: back to ink
+    doc.undo(PALETTE); // back to ink; the line stays
     expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0x22, 0x20, 0x34, 255]);
-    expect(doc.historyDepth).toEqual({ undo: 0, redo: 1 });
+    expect(doc.historyDepth(PALETTE)).toEqual({ undo: 0, redo: 1 });
+    expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 1, redo: 0 });
+    expect(doc.historyDepth({ kind: "layers" })).toEqual({ undo: 0, redo: 0 });
+    expect(doc.undo(LAYER_1)).toBe(true); // and now the line
     doc.dispose();
   });
 
@@ -84,12 +89,12 @@ describe("MinxelDocument", () => {
     doc.setPixel(0, 0, 1);
     doc.endEdit();
     doc.setLayerVisible(1, false);
-    expect(doc.historyDepth).toEqual({ undo: 0, redo: 0 });
-    expect(() => doc.undo()).toThrow("can't undo, selected layer is hidden");
+    expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 0, redo: 0 });
+    expect(() => doc.undo(LAYER_1)).toThrow("can't undo, selected layer is hidden");
     expect(() => doc.beginEdit()).toThrow("can't draw, selected layer is hidden");
     doc.setLayerVisible(1, true);
-    expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
-    expect(doc.undo()).toBe(true);
+    expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 1, redo: 0 });
+    expect(doc.undo(LAYER_1)).toBe(true);
     doc.dispose();
   });
 
@@ -102,13 +107,13 @@ describe("MinxelDocument", () => {
 
     doc.setLayerLock(1, "full");
     expect(doc.layers()[0]?.lock).toBe("full");
-    expect(doc.historyDepth).toEqual({ undo: 0, redo: 0 });
-    expect(() => doc.undo()).toThrow("can't undo, selected layer is locked");
+    expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 0, redo: 0 });
+    expect(() => doc.undo(LAYER_1)).toThrow("can't undo, selected layer is locked");
     expect(() => doc.beginEdit()).toThrow("can't draw, selected layer is locked");
 
     doc.setLayerLock(1, "alpha");
     // The dot added paint, so undoing it is refused; drawing only recolors.
-    expect(() => doc.undo()).toThrow("would add or remove paint");
+    expect(() => doc.undo(LAYER_1)).toThrow("would add or remove paint");
     doc.beginEdit();
     expect(() => doc.setPixel(0, 0, 0)).toThrow("can't erase, selected layer is alpha-locked");
     doc.drawLine(0, 0, 3, 0, 2);
@@ -117,8 +122,8 @@ describe("MinxelDocument", () => {
       0xbe, 0x32, 0x28, 255, 0, 0, 0, 0,
     ]);
     // Under an alpha lock only the next step is counted (it's allowed).
-    expect(doc.historyDepth).toEqual({ undo: 1, redo: 0 });
-    expect(doc.undo()).toBe(true);
+    expect(doc.historyDepth(LAYER_1)).toEqual({ undo: 1, redo: 0 });
+    expect(doc.undo(LAYER_1)).toBe(true);
 
     // Locks are saved.
     const again = core.openDocument(doc.save());
@@ -210,7 +215,7 @@ describe("MinxelDocument", () => {
     doc.setPixel(0, 0, 1);
     doc.cancelEdit();
     expect(doc.isEditing).toBe(false);
-    expect(doc.historyDepth.undo).toBe(0);
+    expect(doc.historyDepth(LAYER_1).undo).toBe(0);
     expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0, 0, 0, 0]);
     doc.dispose();
   });
@@ -231,8 +236,8 @@ describe("MinxelDocument", () => {
     const copy = core.openDocument(bytes);
     expect(copy.layers()).toEqual(doc.layers());
     expect(Array.from(copy.compositeRgba())).toEqual(Array.from(doc.compositeRgba()));
-    expect(copy.activeChain).toEqual({ kind: "layer", layerId: layer2 });
-    copy.undo(); // history came along: the dot on layer 2 goes away
+    expect(copy.activeLayer).toBe(layer2);
+    copy.undo({ kind: "layer", layerId: layer2 }); // history came along: the dot goes
     expect(copy.compositeRgba()[(3 * 16 + 3) * 4 + 3]).toBe(0);
     expect(doc.revision).toBe(revision); // saving doesn't count as a change
     doc.dispose();
@@ -255,7 +260,7 @@ describe("MinxelDocument", () => {
     expect(doc.endStroke()).toBe(true);
     const alphaAt = (x: number, y: number) => doc.compositeRgba()[(y * 64 + x) * 4 + 3];
     expect(alphaAt(30, 10)).toBe(255);
-    doc.undo();
+    doc.undo(LAYER_1);
     expect(alphaAt(30, 10)).toBe(0);
     expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
     doc.dispose();
@@ -330,7 +335,8 @@ describe("MinxelDocument", () => {
     doc.setPixel(1, 1, 2);
     doc.endEdit();
     const flat = core.openDocument(doc.save({ history: false }));
-    expect(flat.historyDepth).toEqual({ undo: 0, redo: 0 });
+    expect(flat.historyDepth(LAYER_1)).toEqual({ undo: 0, redo: 0 });
+    expect(flat.historyDepth(PALETTE)).toEqual({ undo: 0, redo: 0 });
     expect(Array.from(flat.compositeRgba())).toEqual(Array.from(doc.compositeRgba()));
     const png = doc.exportPng({ scale: 2 });
     // The PNG signature, then the IHDR chunk: width and height, big-endian.
@@ -367,7 +373,7 @@ describe("MinxelDocument", () => {
     expect(Array.from(doc.compositeRgba().subarray(0, 4))).toEqual([0x22, 0x20, 0x34, 255]);
     expect(() => doc.removeColorReplacing(1, 2)).toThrow();
 
-    doc.undo(); // one step brings red and its pixels back
+    doc.undo(PALETTE); // one step brings red and its pixels back
     expect(doc.colorAt(1, 0)).toBe(2);
     expect(doc.resolveTable()[2]).toBe(2);
     doc.dispose();

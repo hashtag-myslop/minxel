@@ -9,6 +9,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::*;
+use crate::document::Chain;
 use crate::layer::TileEdit;
 use crate::raster::TILE_AREA;
 use crate::test_alloc::peak_during;
@@ -48,7 +49,7 @@ fn messy_document() -> Document {
     let middle = d.add_layer().unwrap();
     stroke(&mut d, (5, 5), (5, 80), gold);
     stroke(&mut d, (140, 5), (140, 80), 2);
-    d.undo().unwrap(); // redo entry on the middle layer's chain
+    d.undo(Chain::Layer(middle)).unwrap(); // a redo entry on its chain
 
     let doomed = d.add_layer().unwrap();
     stroke(&mut d, (70, 0), (70, 89), gold);
@@ -57,7 +58,7 @@ fn messy_document() -> Document {
     d.delete_layer(doomed).unwrap(); // whole layer + history now in the layers chain
 
     let ghost = d.add_layer().unwrap();
-    d.undo().unwrap(); // the add, undone: an Insert on the layers redo stack
+    d.undo(Chain::Layers).unwrap(); // the add, undone: an Insert on the redo stack
     assert!(d.layer(ghost).is_none());
 
     d.rename_layer(bottom, "sky".into()).unwrap();
@@ -92,7 +93,6 @@ fn assert_same(a: &Document, b: &Document) {
     };
     assert_eq!(summary(a), summary(b));
     assert_eq!(a.active_layer(), b.active_layer());
-    assert_eq!(a.active_chain(), b.active_chain());
     assert_eq!(a.composite_rgba(), b.composite_rgba());
     for chain in [Chain::Palette, Chain::Layers] {
         assert_eq!(a.history_lens(chain), b.history_lens(chain));
@@ -131,22 +131,18 @@ fn loaded_history_replays_identically() {
     let mut chains = vec![Chain::Palette, Chain::Layers];
     chains.extend(a.layers().iter().map(|l| Chain::Layer(l.id())));
     for chain in chains {
-        // Tests are inside the crate, so they can set the private field
-        // directly instead of performing an action to switch chains. (By the
-        // time the per-layer chains run, the layers chain has been walked back
-        // and forth, so the same layers exist again.)
-        a.active_chain = chain;
-        b.active_chain = chain;
-        while a.undo().unwrap() {
-            assert!(b.undo().unwrap());
+        // (By the time the per-layer chains run, the layers chain has been
+        // walked back and forth, so the same layers exist again.)
+        while a.undo(chain).unwrap() {
+            assert!(b.undo(chain).unwrap());
             assert_same(&a, &b);
         }
-        assert!(!b.undo().unwrap());
-        while a.redo().unwrap() {
-            assert!(b.redo().unwrap());
+        assert!(!b.undo(chain).unwrap());
+        while a.redo(chain).unwrap() {
+            assert!(b.redo(chain).unwrap());
             assert_same(&a, &b);
         }
-        assert!(!b.redo().unwrap());
+        assert!(!b.redo(chain).unwrap());
     }
 }
 
@@ -175,7 +171,7 @@ fn loaded_document_can_keep_working() {
     assert!(new.0 >= messy_document().next_layer_id);
     assert!(!ids_before.contains(&new.0));
     stroke(&mut d, (1, 1), (20, 20), 2);
-    assert!(d.undo().unwrap());
+    assert!(d.undo(Chain::Layer(new)).unwrap());
 }
 
 #[test]
@@ -288,6 +284,36 @@ fn deleted_locked_layer() -> (Vec<u8>, usize) {
 }
 
 #[test]
+fn the_old_active_chain_is_written_for_older_readers_and_ignored() {
+    // Undo names its chain now (2026-12-28), so there's no active chain;
+    // `activeChain` is still written, as the active layer's, for version 3
+    // readers from before that, which require it.
+    let d = messy_document();
+    let bytes = d.to_bytes().unwrap();
+    let active = d.active_layer().0;
+    with_manifest(&bytes, |m| {
+        assert_eq!(
+            m["activeChain"],
+            serde_json::json!({"kind": "layer", "layer": active})
+        );
+    });
+    // Whatever an older file says there, or nothing at all, loads the same.
+    let olds = [
+        serde_json::json!({"kind": "palette"}),
+        serde_json::json!({"kind": "layers"}),
+        serde_json::json!({"kind": "layer", "layer": 999}),
+    ];
+    for old in olds {
+        let file = with_manifest(&bytes, |m| m["activeChain"] = old.clone());
+        assert_same(&d, &Document::from_bytes(&file).unwrap());
+    }
+    let none = with_manifest(&bytes, |m| {
+        m.as_object_mut().unwrap().remove("activeChain");
+    });
+    assert_same(&d, &Document::from_bytes(&none).unwrap());
+}
+
+#[test]
 fn live_layers_keep_their_lock() {
     // The messy document's live lock is an alpha one (a full lock there
     // would stop other tests drawing on it): each kind, in the manifest.
@@ -303,8 +329,8 @@ fn live_layers_keep_their_lock() {
 fn deleted_layers_keep_their_lock() {
     let (bytes, _) = deleted_locked_layer();
     let mut d = Document::from_bytes(&bytes).unwrap();
-    d.undo().unwrap(); // the delete
-    d.undo().unwrap(); // the rename
+    d.undo(Chain::Layers).unwrap(); // the delete
+    d.undo(Chain::Layers).unwrap(); // the rename
     assert_eq!(d.layers()[1].lock(), Lock::Full);
 }
 
@@ -320,7 +346,7 @@ fn version_2_files_load_unlocked() {
     });
     let v2 = with_manifest(&v2, |m| m["version"] = 2.into());
     let mut d = Document::from_bytes(&v2).unwrap();
-    d.undo().unwrap();
+    d.undo(Chain::Layers).unwrap();
     assert_eq!(d.layers()[1].lock(), Lock::None);
 }
 
@@ -360,7 +386,6 @@ fn saving_without_history_keeps_the_picture_and_drops_the_past() {
     };
     assert_eq!(layers(&flat), layers(&original));
     // ...and no history anywhere.
-    assert!(!flat.can_undo() && !flat.can_redo());
     for chain in [Chain::Palette, Chain::Layers] {
         assert_eq!(flat.history_lens(chain), Some((0, 0)));
     }
@@ -373,7 +398,8 @@ fn saving_without_history_keeps_the_picture_and_drops_the_past() {
     );
     let mut again = flat;
     stroke(&mut again, (1, 1), (9, 1), 2);
-    assert!(again.can_undo());
+    let drawn = Chain::Layer(again.active_layer());
+    assert_eq!(again.available_steps(drawn), (1, 0));
     round_trip(&again);
 }
 
@@ -1094,8 +1120,7 @@ fn tile_padding_past_the_canvas_is_zeroed() {
         history,
     ));
     let mut loaded = round_trip(&d);
-    loaded.active_chain = Chain::Layer(layer.id());
-    loaded.undo().unwrap(); // swap the history tile into the layer
+    loaded.undo(Chain::Layer(layer.id())).unwrap(); // swap the history tile in
     let raster = loaded.layers()[0].raster();
     let tile = raster.tile(1).unwrap();
     assert_eq!(tile[35], 1); // column 99: on the canvas

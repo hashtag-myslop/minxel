@@ -15,6 +15,7 @@
  */
 import {
   type Brush,
+  type Chain,
   type LayerLock,
   MAX_BRUSH_SIZE,
   type MinxelCore,
@@ -25,10 +26,12 @@ import {
   cssColor,
   type Hotbar,
   type HotbarSlot,
+  ICONS,
   type IconButton,
   type IconName,
   type Layers,
   type Menu,
+  type MenuItem,
   type Palette,
   type Panel,
   PanelGroup,
@@ -52,6 +55,22 @@ import {
 import type { PreviewSource } from "./preview-source";
 import { fitThumbnail } from "./thumbnail-fit";
 import { TipPreview } from "./tip-preview";
+
+/**
+ * The history the drawing's own undo controls act on: the active layer's
+ * (owner, 2026-12-28). The two-finger and three-finger taps, the keyboard
+ * and the side bar's buttons all use it, so they only ever undo drawing.
+ * The palette and layers panels have undo and redo buttons for their own
+ * histories (`PALETTE_HISTORY`, `LAYERS_HISTORY`).
+ */
+export function drawingHistory(doc: MinxelDocument): Chain {
+  return { kind: "layer", layerId: doc.activeLayer };
+}
+
+/** The palette's history: colors added, edited, removed or replaced. */
+const PALETTE_HISTORY: Chain = { kind: "palette" };
+/** The layer list's history: layers added, deleted, moved or renamed. */
+const LAYERS_HISTORY: Chain = { kind: "layers" };
 
 /** What the interface needs from its page. */
 export interface InterfaceHost {
@@ -328,7 +347,8 @@ export function createInterface(host: InterfaceHost): Interface {
   /**
    * The tools a shortcut can be for, besides brushes: how each looks, when
    * it shows as in use, and what tapping it does. A new tool (fill, …) is
-   * one more entry here.
+   * one more entry here. In "add to hotbar" they're the "tools" section,
+   * with "undo / redo" (`UNDO_REDO`).
    */
   interface Tool {
     label: string;
@@ -357,6 +377,18 @@ export function createInterface(host: InterfaceHost): Interface {
       },
     },
   };
+  /**
+   * "Undo / redo" in "add to hotbar": not a slot, but the side bar's undo
+   * and redo pair, below the rotation slider (owner, 2026-12-28). Adding it
+   * shows the pair, as the setting does; while arranging, the pair gets a
+   * × like a slot's, which hides it again.
+   */
+  const UNDO_REDO = "undo-redo";
+  function showUndoButtons(on: boolean) {
+    settings.undoButtons = on;
+    saveSettings();
+    render();
+  }
   /** Every id a shortcut may have, in the order "add" offers them. */
   const allShortcuts = () => [
     ...Object.keys(TOOLS),
@@ -434,7 +466,9 @@ export function createInterface(host: InterfaceHost): Interface {
     if (!panels.hotbarAdd.open) group.toggle(panels.hotbarAdd);
   });
   hotbarMenu.addEventListener("choose", (e) => {
-    addShortcut((e as CustomEvent<{ id: string }>).detail.id);
+    const { id } = (e as CustomEvent<{ id: string }>).detail;
+    if (id === UNDO_REDO) showUndoButtons(true);
+    else addShortcut(id);
     // Nothing left to add, or no room: the panel has done its job.
     if (settings.hotbar.length >= HOTBAR_MAX || hotbarMenu.items.length === 0) {
       panels.hotbarAdd.open = false;
@@ -445,8 +479,23 @@ export function createInterface(host: InterfaceHost): Interface {
   const brushToHotbar = el<IconButton>("brush-to-hotbar");
   brushToHotbar.onclick = () => addShortcut(brushShortcut(brushId));
 
-  el("undo").onclick = () => act(() => doc.undo());
-  el("redo").onclick = () => act(() => doc.redo());
+  // Undo and redo, one pair per history: the side bar's for the drawing
+  // (as the gestures), each panel's for its own (`drawingHistory`).
+  const historyButtons: [undo: string, redo: string, chain: () => Chain][] = [
+    ["undo", "redo", () => drawingHistory(doc)],
+    ["palette-undo", "palette-redo", () => PALETTE_HISTORY],
+    ["layers-undo", "layers-redo", () => LAYERS_HISTORY],
+  ];
+  for (const [undo, redo, chain] of historyButtons) {
+    // (The side bar's pair rests while the hotbar is arranged, as the
+    // shortcuts do: there, only its × counts.)
+    el(undo).onclick = () => hotbar.editing || act(() => doc.undo(chain()));
+    el(redo).onclick = () => hotbar.editing || act(() => doc.redo(chain()));
+  }
+  // The side bar pair's ×, shown while arranging the hotbar: hides it.
+  const undoRedoRemove = el<HTMLButtonElement>("undo-redo-remove");
+  undoRedoRemove.innerHTML = `<span>${ICONS.close}</span>`;
+  undoRedoRemove.onclick = () => showUndoButtons(false);
 
   // ----- palette ------------------------------------------------------------------
 
@@ -700,11 +749,9 @@ export function createInterface(host: InterfaceHost): Interface {
     render();
   });
   const undoToggle = el<Toggle>("undo-toggle");
-  undoToggle.addEventListener("switch", (e) => {
-    settings.undoButtons = (e as CustomEvent<{ on: boolean }>).detail.on;
-    saveSettings();
-    render();
-  });
+  undoToggle.addEventListener("switch", (e) =>
+    showUndoButtons((e as CustomEvent<{ on: boolean }>).detail.on),
+  );
 
   // ----- rendering --------------------------------------------------------------
 
@@ -735,6 +782,7 @@ export function createInterface(host: InterfaceHost): Interface {
   let shownMenuVersion = -1;
   let shownSlotsKey = "";
   let shownHotbarList: readonly string[] | null = null;
+  let shownUndoButtons: boolean | null = null;
 
   function render() {
     if (doc.isEditing) return; // nothing changes mid-stroke
@@ -773,16 +821,36 @@ export function createInterface(host: InterfaceHost): Interface {
       hotbar.slots = slots;
     }
     hotbar.full = settings.hotbar.length >= HOTBAR_MAX;
-    if (settings.hotbar !== shownHotbarList || library.version !== shownMenuVersion) {
+    if (
+      settings.hotbar !== shownHotbarList ||
+      library.version !== shownMenuVersion ||
+      settings.undoButtons !== shownUndoButtons
+    ) {
       shownHotbarList = settings.hotbar;
       shownMenuVersion = library.version;
-      // The "add" panel offers what isn't on the bar.
-      hotbarMenu.items = allShortcuts()
+      shownUndoButtons = settings.undoButtons;
+      // The "add" panel offers what isn't on the bar, in sections: the
+      // tools (with "undo / redo" if hidden), then the brushes
+      // (`allShortcuts` lists tools first). (Palette colors are to come:
+      // owner, 2026-12-28.)
+      const items: MenuItem[] = allShortcuts()
         .filter((id) => !settings.hotbar.includes(id))
         .map((id) => {
           const slot = slotFor(id);
-          return { id, label: slot.label, icon: slot.icon, image: slot.image };
+          const section = shortcutBrush(id) === null ? "tools" : "brushes";
+          return { id, label: slot.label, icon: slot.icon, image: slot.image, section };
         });
+      if (!settings.undoButtons) {
+        const tools = items.filter((item) => item.section === "tools").length;
+        const undoRedo = {
+          id: UNDO_REDO,
+          label: "undo / redo",
+          icon: "undo" as const,
+          section: "tools",
+        };
+        items.splice(tools, 0, undoRedo);
+      }
+      hotbarMenu.items = items;
     }
     const brushOnBar = settings.hotbar.includes(brushShortcut(brushId));
     const brushName = library.brush(brushId)?.name ?? "";
@@ -820,9 +888,13 @@ export function createInterface(host: InterfaceHost): Interface {
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
     el("undo-redo").hidden = !settings.undoButtons;
-    const depth = doc.historyDepth;
-    el<IconButton>("undo").toggleAttribute("disabled", depth.undo === 0);
-    el<IconButton>("redo").toggleAttribute("disabled", depth.redo === 0);
+    undoRedoRemove.hidden = !hotbar.editing;
+    // Each pair greys out when its history has nothing it may undo or redo.
+    for (const [undo, redo, chain] of historyButtons) {
+      const depth = doc.historyDepth(chain());
+      el<IconButton>(undo).toggleAttribute("disabled", depth.undo === 0);
+      el<IconButton>(redo).toggleAttribute("disabled", depth.redo === 0);
+    }
   }
 
   /**

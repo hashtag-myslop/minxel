@@ -6,7 +6,7 @@
 //! | Entry               | Contents                                                   |
 //! |---------------------|------------------------------------------------------------|
 //! | `mimetype`          | `application/x-minxel` (first, uncompressed, so tools can identify the file) |
-//! | `manifest.json`     | size, palette, layer list, active layer/chain, format version |
+//! | `manifest.json`     | size, palette, layer list, active layer, format version       |
 //! | `layers/<id>.png`   | each live layer's pixels as an 8-bit **indexed PNG** carrying the palette |
 //! | `history.bin`       | every history chain, binary (see `chains`)                 |
 //!
@@ -43,7 +43,7 @@ use std::mem::size_of;
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Chain, Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
+use crate::document::{Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId, Lock};
@@ -106,7 +106,13 @@ struct Manifest {
     #[serde(deserialize_with = "layer_list")]
     layers: Vec<ManifestLayer>,
     active_layer: u32,
-    active_chain: ManifestChain,
+    /// No longer used (2026-12-28): undo and redo name the chain they act
+    /// on, so the document has no active chain to save. Still written,
+    /// always as the active layer's chain, so version 3 readers from before
+    /// that (which require it) can open the file; ignored when reading, and
+    /// may be absent. Drop it at the next format version.
+    #[serde(default)]
+    active_chain: Option<ManifestChain>,
     next_layer_id: u32,
 }
 
@@ -161,12 +167,13 @@ impl ManifestLock {
     }
 }
 
+/// The manifest's old `activeChain` (see `Manifest::active_chain`):
 /// `{"kind": "layer", "layer": 3}`, `{"kind": "palette"}` or `{"kind": "layers"}`.
 ///
 /// A plain struct rather than serde's "internally tagged" enum: to find the
 /// tag, serde would buffer the *whole* object first, unknown fields included,
 /// letting a crafted manifest balloon in memory. A struct skips unknown
-/// fields as it reads. `to_chain` / `from_chain` convert by hand.
+/// fields as it reads.
 #[derive(Serialize, Deserialize)]
 struct ManifestChain {
     kind: String,
@@ -175,30 +182,11 @@ struct ManifestChain {
 }
 
 impl ManifestChain {
-    fn from_chain(chain: Chain) -> Self {
-        let (kind, layer) = match chain {
-            Chain::Layer(id) => ("layer", Some(id.0)),
-            Chain::Palette => ("palette", None),
-            Chain::Layers => ("layers", None),
-        };
+    /// A layer's chain: the only kind written now.
+    fn layer(id: LayerId) -> Self {
         Self {
-            kind: kind.into(),
-            layer,
-        }
-    }
-
-    /// The chain, if well formed and (for a layer chain) naming a live layer.
-    fn to_chain(&self, live: &[u32]) -> Result<Chain, Error> {
-        match (self.kind.as_str(), self.layer) {
-            ("layer", Some(id)) if live.contains(&id) => Ok(Chain::Layer(LayerId(id))),
-            ("layer", _) => Err(invalid(
-                "manifest: active history chain's layer doesn't exist",
-            )),
-            ("palette", _) => Ok(Chain::Palette),
-            ("layers", _) => Ok(Chain::Layers),
-            (other, _) => Err(invalid(format!(
-                "manifest: unknown history chain kind {other:?}"
-            ))),
+            kind: "layer".into(),
+            layer: Some(id.0),
         }
     }
 }
@@ -333,7 +321,7 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
             })
             .collect(),
         active_layer: doc.active_layer.0,
-        active_chain: ManifestChain::from_chain(doc.active_chain),
+        active_chain: Some(ManifestChain::layer(doc.active_layer)),
         next_layer_id: doc.next_layer_id,
     };
 
@@ -567,7 +555,6 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if !live.contains(&manifest.active_layer) {
         return Err(invalid("manifest: active layer doesn't exist"));
     }
-    let active_chain = manifest.active_chain.to_chain(&live)?;
 
     // ---- Step 2: history (budgeted), then its structural checks.
     let bounds = chains::Bounds {
@@ -636,7 +623,6 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         layers,
         layers_history: chains.layers,
         active_layer: LayerId(manifest.active_layer),
-        active_chain,
         next_layer_id: manifest.next_layer_id,
     }))
 }
