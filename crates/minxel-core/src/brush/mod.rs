@@ -365,10 +365,11 @@ pub fn tip_outline(points: &[TipPoint], px_per_unit: f64) -> Result<Vec<f64>, Er
     if let Some(problem) = tip_problem(points) {
         return Err(Error::InvalidBrush(problem.to_string()));
     }
-    let px = if px_per_unit.is_finite() {
-        px_per_unit.clamp(1.0, MAX_TIP_BOX_PX)
-    } else {
+    // NaN means nothing: the coarsest. (`clamp` takes ±∞ to the limits.)
+    let px = if px_per_unit.is_nan() {
         1.0
+    } else {
+        px_per_unit.clamp(1.0, MAX_TIP_BOX_PX)
     };
     Ok(geometry::flatten(points, px)
         .iter()
@@ -419,6 +420,7 @@ mod tests {
         let big = tip_outline(&circle, 2048.0).unwrap();
         assert!(big.len() > small.len());
         assert_eq!(tip_outline(&circle, 1e12).unwrap(), big);
+        assert_eq!(tip_outline(&circle, f64::INFINITY).unwrap(), big);
         for p in big.chunks(2) {
             assert!((p[0].hypot(p[1]) - 0.5).abs() < 1e-9);
         }

@@ -49,6 +49,8 @@ const ZOOM_MAX = 128;
 const FIT_MAX_PX = 32;
 /** Fitting keeps the texture within this share of the window's height. */
 const FIT_HEIGHT = 0.45;
+/** Ctrl / ⌘ + wheel (a trackpad pinch): how much one pixel of wheel zooms (exponentially). */
+const WHEEL_ZOOM = 0.01;
 /** The box is never shorter than this (CSS px): two fingers must fit to pinch a tiny texture. */
 const BOX_MIN = 160;
 /** ...nor taller than this share of the window's height (a very short window). */
@@ -114,6 +116,17 @@ export class TextureEditor extends LitElement {
    * the fingers are now (to settle the zoom there when they lift).
    */
   #pinchFrom: { zoom: number; u: number; v: number; to: { x: number; y: number } } | null = null;
+  /**
+   * The view when the touch gesture's first finger landed: an undo / redo
+   * tap puts it back, undoing the nudge the fingers give it (as the canvas
+   * does).
+   */
+  #viewBefore: { zoom: number | null; pan: { x: number; y: number } | null } | null = null;
+  /**
+   * Ctrl / ⌘ + wheel zooming: the zoom it has reached, unrounded, so a
+   * trackpad's many small steps add up (the zoom shown is whole).
+   */
+  #wheelZoom: number | null = null;
   /** The grid's path, and the texture size it's for (#gridPath). */
   #grid = { width: 0, height: 0, path: "" };
   /** A redraw is waiting for the next frame (#requestDraw). */
@@ -212,10 +225,15 @@ export class TextureEditor extends LitElement {
   }
 
   #down(e: PointerEvent) {
-    if (e.pointerType === "touch") {
+    if (e.pointerType !== "touch") {
+      // The Pencil (or a mouse) is drawing: fingers already down are a
+      // resting hand, and their lifting must not read as an undo tap.
+      this.#gesture.spoil();
+    } else {
       // While the Pencil draws, touches are a resting hand: nothing at all.
       if (this.#stroke && !this.#stroke.touch) return;
       this.#gesture.down(e);
+      if (this.#gesture.count === 1) this.#viewBefore = { zoom: this.zoom, pan: this.pan };
       // Two fingers pinch and move it (the canvas covers its box when zoomed
       // in, so nothing else could), or tap; either way, a stroke the first
       // finger began is taken back.
@@ -224,8 +242,7 @@ export class TextureEditor extends LitElement {
         const stroke = this.#stroke;
         if (stroke) {
           this.#stroke = null;
-          this.texels = stroke.before.texels;
-          this.#requestDraw();
+          this.texels = stroke.before.texels; // (redrawn by `updated`)
         }
         return;
       }
@@ -263,14 +280,29 @@ export class TextureEditor extends LitElement {
     if (e.pointerType === "touch") {
       const navigating = this.#gesture.navigating;
       const tap = this.#gesture.up(e);
-      if (this.#gesture.count === 0) this.#settle(); // the pinch is over
-      if (tap === "undo") this.undo();
-      else if (tap === "redo") this.redo();
+      if (tap) {
+        // The fingers wobbled a little (within a tap's limits), moving the
+        // view: put it back as it was (fitted, still, if it was), then
+        // undo or redo.
+        this.#pinchFrom = null;
+        if (this.#viewBefore) ({ zoom: this.zoom, pan: this.pan } = this.#viewBefore);
+        if (tap === "undo") this.undo();
+        else this.redo();
+      } else if (this.#gesture.count === 0) {
+        this.#settle(); // the pinch is over
+      }
       if (navigating) return;
     }
     const stroke = this.#stroke;
     if (stroke?.pointerId !== e.pointerId) return;
     this.#stroke = null;
+    // A touch the system took away (iPad palm rejection as the Pencil
+    // lands, say) wasn't a deliberate stroke: take it back, as the canvas
+    // abandons such a stroke.
+    if (e.type === "pointercancel") {
+      this.texels = stroke.before.texels;
+      return;
+    }
     const changed = stroke.before.texels.some((t, i) => t !== this.texels[i]);
     if (!changed) {
       this.texels = stroke.before.texels; // a tap that changed nothing
@@ -387,12 +419,40 @@ export class TextureEditor extends LitElement {
    * scrolling did); otherwise it's the page's, to scroll past the editor.
    */
   #wheel = (e: WheelEvent) => {
+    const px = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1; // lines, from some mice
+    if (e.ctrlKey || e.metaKey) {
+      // Ctrl / ⌘ + wheel (also what a trackpad pinch sends): zoom at the
+      // pointer, to whole zooms, as the tip editor does (and not the page).
+      e.preventDefault();
+      const sheet = this.renderRoot.querySelector("canvas")?.getBoundingClientRect();
+      if (!sheet || sheet.width === 0) return;
+      // Carry on from the unrounded zoom, unless something else zoomed since.
+      const carry = this.#wheelZoom;
+      const exact = carry !== null && Math.round(carry) === this.#zoomNow ? carry : this.#zoomNow;
+      const next = exact * Math.exp(-e.deltaY * px * WHEEL_ZOOM);
+      this.#wheelZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next));
+      this.#zoomAround(
+        Math.round(this.#wheelZoom),
+        (e.clientX - sheet.left) / sheet.width,
+        (e.clientY - sheet.top) / sheet.height,
+        { x: e.clientX, y: e.clientY },
+      );
+      return;
+    }
+    // Moving the texture: only while some of it is out of view (zoomed in,
+    // or moved aside); with all of it in view, the page scrolls instead.
     const cell = this.#zoomNow / (window.devicePixelRatio || 1);
     const box = this.#box;
-    if (this.width * cell <= box.width && this.height * cell <= box.height) return;
-    e.preventDefault();
-    const px = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1; // lines, from some mice
     const at = this.#placement(cell);
+    const [w, h] = [this.width * cell, this.height * cell];
+    const slack = 0.5; // rounding
+    const inView =
+      at.x >= -slack &&
+      at.y >= -slack &&
+      at.x + w <= box.width + slack &&
+      at.y + h <= box.height + slack;
+    if (inView) return;
+    e.preventDefault();
     this.pan = this.#keep({ x: at.x - e.deltaX * px, y: at.y - e.deltaY * px }, cell);
   };
 
@@ -558,6 +618,10 @@ export class TextureEditor extends LitElement {
         background: var(--mx-sky);
         color: var(--mx-slate);
       }
+      button:disabled {
+        opacity: 0.4;
+        pointer-events: none;
+      }
       .ops {
         flex-wrap: wrap;
         padding: var(--mx-gap) 0;
@@ -673,8 +737,20 @@ export class TextureEditor extends LitElement {
         <button @click=${() => this.#apply(invert(this.#bitmap()))}>invert</button>
         <button @click=${() => this.#apply(cleared(this.#bitmap()))}>clear</button>
         <span class="zoom">
-          <button aria-label="zoom out" @click=${() => this.#zoomBy(0.5)}>−</button>
-          <button aria-label="zoom in" @click=${() => this.#zoomBy(2)}>+</button>
+          <button
+            aria-label="zoom out"
+            ?disabled=${this.#zoomNow <= ZOOM_MIN}
+            @click=${() => this.#zoomBy(0.5)}
+          >
+            −
+          </button>
+          <button
+            aria-label="zoom in"
+            ?disabled=${this.#zoomNow >= ZOOM_MAX}
+            @click=${() => this.#zoomBy(2)}
+          >
+            +
+          </button>
         </span>
       </div>
       <mx-range

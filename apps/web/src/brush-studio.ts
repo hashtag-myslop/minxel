@@ -62,11 +62,13 @@ import {
   encodeTexels,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
+  MAX_TIP_BOX_PX,
   type MinxelCore,
   type MinxelDocument,
   type PressureCurve,
   type StrokeSample,
   type TextureMode,
+  type TipPoint,
 } from "@minxel/core";
 import type {
   Ask,
@@ -124,15 +126,6 @@ const SOLID = { width: 1, height: 1, texels: encodeTexels(Uint8Array.of(1)) };
 
 /** A new texture with nothing to copy (the library has none): blank, this big. */
 const BLANK_SIDE = 128;
-
-/**
- * The tip editor's outline is drawn fine enough to look smooth on a tip box
- * this many pixels across: the most the engine allows (MAX_TIP_BOX_PX).
- * Zoomed all the way in, the editor shows more (16 × a ~500 px area over
- * 1.6 tip units, on a 2× screen: ~10,000 device px a unit), where a curve
- * strays at most about one device pixel from true: still smooth.
- */
-const MAX_TIP_OUTLINE_PX = 2048;
 
 /** Scratch pad pixels are shown this big (CSS px per document pixel). */
 export const PAD_ZOOM = 2;
@@ -427,6 +420,25 @@ export function createStudio(host: StudioHost): Studio {
   }
 
   // ----- tips tab --------------------------------------------------------------------
+
+  /** The last tip outline asked of the engine, and the points it's for (`tipShape`). */
+  let shapeOf: { points: readonly TipPoint[]; shape: Float64Array } | null = null;
+  /**
+   * The engine's exact outline of tip `points`, which the tip editor fills
+   * as a vector (smooth at any zoom). Its curves are fine enough for the
+   * biggest a tip gets (MAX_TIP_BOX_PX); zoomed all the way in, the editor
+   * shows more (16 × a ~500 px area over 1.6 tip units, on a 2× screen:
+   * ~10,000 device px a unit), where a curve strays about a device pixel
+   * from true at most: still smooth. Asked again only when the points
+   * change (the library hands back the same array until then), not on
+   * every render.
+   */
+  function tipShape(points: readonly TipPoint[]): Float64Array {
+    if (shapeOf?.points !== points) {
+      shapeOf = { points, shape: host.core.tipOutline(points, MAX_TIP_BOX_PX) };
+    }
+    return shapeOf.shape;
+  }
 
   /**
    * Make `id` the open tip. Every change of tip goes through here: the
@@ -866,9 +878,7 @@ export function createStudio(host: StudioHost): Studio {
       if (tip) {
         if (document.activeElement !== tipName) tipName.value = tip.name;
         tipEditor.points = tip.points;
-        // The engine's exact outline, drawn by the editor as a vector (smooth
-        // at any zoom), its curves fine enough for the biggest a tip gets.
-        tipEditor.shape = host.core.tipOutline(tip.points, MAX_TIP_OUTLINE_PX);
+        tipEditor.shape = tipShape(tip.points);
         const users = library.usersOf(tip.id);
         el("studio-tip-delete").toggleAttribute("disabled", users.length > 0);
         el("studio-tip-locked").hidden = users.length === 0;

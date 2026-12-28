@@ -27,7 +27,7 @@ export type {
 } from "./brush";
 export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
 export type { Chain, DirtyTile, HistoryDepth, LayerInfo, PaletteColor } from "./document";
-export { MAX_BRUSH_SIZE, MinxelDocument, TILE_SIZE } from "./document";
+export { MAX_BRUSH_SIZE, MAX_TIP_BOX_PX, MinxelDocument, TILE_SIZE } from "./document";
 
 export interface NewDocumentOptions {
   width: number;
@@ -60,7 +60,7 @@ export interface MinxelCore {
    * The outline the engine fills for tip `points`: a polygon in tip units,
    * `[x0, y0, x1, y1, …]`, rounded corners and circles in segments fine
    * enough to look smooth on a tip box `pxPerUnit` pixels across (at most
-   * 2048). Inside by the nonzero rule (SVG's default). Throws for a tip the
+   * `MAX_TIP_BOX_PX`). Inside by the nonzero rule (SVG's default). Throws for a tip the
    * engine wouldn't accept. For tip editors: the exact shape at any zoom.
    */
   tipOutline(points: readonly TipPoint[], pxPerUnit: number): Float64Array;

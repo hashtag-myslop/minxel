@@ -345,8 +345,8 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
 - **Pixel perfect** moved from a global switch into each brush.
 - **Tip editor** (`<mx-tip-editor>`): drag points, tap "+" on an edge to
   add one, select a point for its corner radius, or its × (or the "delete
-  point" button) to delete it; the engine's own rendering shows behind the
-  outline, pixel-sharp. **Snap to
+  point" button) to delete it; the engine's own outline of the tip (the
+  shape it paints, as a vector) shows behind the handles. **Snap to
   grid** puts dragged points on a grid, its density adjustable while snap is
   on (2 to 64 divisions across the tip, 16 to start; anchored at the tip
   box's edges, so thirds work too). **Undo / redo** (buttons, or

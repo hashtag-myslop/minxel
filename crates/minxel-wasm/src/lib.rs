@@ -81,6 +81,13 @@ pub fn max_brush_size() -> f64 {
     minxel_core::brush::MAX_BRUSH_SIZE
 }
 
+/// The most pixels one tip unit may cover in a brush (2048): also the
+/// finest `tipOutline` draws curves for.
+#[wasm_bindgen(js_name = maxTipBoxPx)]
+pub fn max_tip_box_px() -> f64 {
+    minxel_core::brush::MAX_TIP_BOX_PX
+}
+
 /// The widest and tallest a brush texture may be, in texels (512).
 #[wasm_bindgen(js_name = maxTextureSide)]
 pub fn max_texture_side() -> u32 {

@@ -50,7 +50,7 @@ import "./icon-button";
 import "./range";
 import "./toggle";
 import { base, emit, noTapZoom } from "./shared";
-import { type Point, TouchGesture } from "./touch-gesture";
+import { type Point, TAP_MAX_MOVE, TouchGesture } from "./touch-gesture";
 
 export interface EditablePoint {
   readonly x: number;
@@ -111,20 +111,31 @@ export class TipEditor extends LitElement {
    */
   declare view: { scale: number; x: number; y: number };
 
-  /** The point being dragged, its pointer, and whether that's a finger. */
-  #drag: { index: number; pointerId: number; touch: boolean } | null = null;
+  /**
+   * The point being dragged, its pointer, whether that's a finger, and
+   * which point was selected before (put back if the drag is taken back).
+   */
+  #drag: { index: number; pointerId: number; touch: boolean; selectedBefore: number } | null = null;
   /** The outline before the edit in progress (a drag, a slider), if any. */
   #before: readonly EditablePoint[] | null = null;
   /** The fingers on the editing area: pinches, pans and undo / redo taps. */
   #gesture = new TouchGesture();
   /**
-   * A + or × pressed, and what it does: done when its pointer lifts, not
-   * when it lands, so a finger that turns out to be the start of a pinch
-   * or a two-finger tap hasn't added or deleted a point.
+   * A press on +, × or empty space, where it landed, and what it does
+   * (add, delete, deselect): done when its pointer lifts, not when it
+   * lands, so a finger that turns out to be the start of a pinch or a
+   * two-finger tap hasn't changed anything; and only if it lifts near
+   * where it landed (a tap), so sliding off is a way out, as with a button.
    */
-  #press: { pointerId: number; act: () => void } | null = null;
+  #press: { pointerId: number; x: number; y: number; act: () => void } | null = null;
   /** The pinch under way: the zoom it began at and the tip units under its start. */
   #pinchFrom: { scale: number; u: number; v: number } | null = null;
+  /**
+   * The view when the touch gesture's first finger landed: an undo / redo
+   * tap puts it back, undoing the nudge the fingers give it (as the canvas
+   * does).
+   */
+  #viewBefore: { scale: number; x: number; y: number } | null = null;
 
   constructor() {
     super();
@@ -394,7 +405,15 @@ export class TipEditor extends LitElement {
 
   /** Any pointer landing on the editing area, before what it landed on. */
   #landed = (e: PointerEvent) => {
-    if (e.pointerType !== "touch") return;
+    // A press still waiting is stale (its pointer lifted somewhere unheard).
+    // Whatever this one lands on sets its own, below.
+    this.#press = null;
+    if (e.pointerType !== "touch") {
+      // The Pencil (or a mouse) is editing: fingers already down are a
+      // resting hand, and their lifting must not read as an undo tap.
+      this.#gesture.spoil();
+      return;
+    }
     // While the Pencil (or a mouse) moves a point, a touch is the hand
     // resting on the screen: it does nothing at all.
     if (this.#drag && !this.#drag.touch) {
@@ -402,6 +421,7 @@ export class TipEditor extends LitElement {
       return;
     }
     this.#gesture.down(e);
+    if (this.#gesture.count === 1) this.#viewBefore = this.view;
     // Every finger is the SVG's from here (so a pinch can wander out of the
     // area and back).
     this.#svg?.setPointerCapture(e.pointerId);
@@ -409,28 +429,47 @@ export class TipEditor extends LitElement {
     // A second finger: a pinch, a pan or a tap, not an edit. It goes no
     // further, and what the first finger began is taken back, unrecorded.
     e.stopPropagation();
-    this.#press = null;
-    if (this.#drag) {
-      this.#drag = null;
-      this.points = this.#before ?? this.points;
-      this.#before = null;
-      emit(this, "tip-input", { points: this.points }); // the live preview, back too
-    }
+    this.#takeBack();
   };
+
+  /**
+   * Take back the drag under way, unrecorded: the outline (and the live
+   * preview) as it was, and the selection too. For a drag that turned out
+   * to be the start of a gesture, or whose touch the system took away.
+   */
+  #takeBack() {
+    const drag = this.#drag;
+    if (!drag) return;
+    this.#drag = null;
+    this.points = this.#before ?? this.points;
+    this.#before = null;
+    this.selected = drag.selectedBefore;
+    emit(this, "tip-input", { points: this.points });
+  }
 
   #grab(e: PointerEvent, index: number) {
     if (!e.isPrimary || this.#drag) return;
     e.stopPropagation();
+    const selectedBefore = this.selected;
     this.selected = index;
     this.#begin();
-    this.#drag = { index, pointerId: e.pointerId, touch: e.pointerType === "touch" };
+    this.#drag = {
+      index,
+      pointerId: e.pointerId,
+      touch: e.pointerType === "touch",
+      selectedBefore,
+    };
     this.#svg?.setPointerCapture(e.pointerId);
   }
 
-  /** A + or × pressed: `act` when it lifts (see `#press`). */
+  /** A press on +, × or empty space: `act` when it lifts (see `#press`). */
   #pressed(e: PointerEvent, act: () => void) {
-    e.stopPropagation(); // not a tap on empty space (which deselects)
-    if (!this.#drag) this.#press = { pointerId: e.pointerId, act };
+    e.stopPropagation(); // + and × aren't empty space (whose press deselects)
+    if (this.#drag) return;
+    this.#press = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, act };
+    // Its lift comes here wherever it happens, so it's never left waiting
+    // (and then done by some later, unrelated lift).
+    this.#svg?.setPointerCapture(e.pointerId);
   }
 
   #move(e: PointerEvent) {
@@ -462,16 +501,27 @@ export class TipEditor extends LitElement {
       const navigating = this.#gesture.navigating;
       const tap = this.#gesture.up(e);
       if (this.#gesture.count === 0) this.#pinchFrom = null; // the pinch is over
-      if (tap === "undo") this.undo();
-      else if (tap === "redo") this.redo();
+      if (tap) {
+        // The fingers wobbled a little (within a tap's limits), moving the
+        // view: put it back, then undo or redo.
+        if (this.#viewBefore) this.view = this.#viewBefore;
+        if (tap === "undo") this.undo();
+        else this.redo();
+      }
       if (navigating) return;
     }
     const press = this.#press;
     if (press?.pointerId === e.pointerId) {
       this.#press = null;
-      if (e.type === "pointerup") press.act();
+      // As far as a finger may stray in a tap: a fingertip isn't precise.
+      const near = Math.hypot(e.clientX - press.x, e.clientY - press.y) < TAP_MAX_MOVE;
+      if (e.type === "pointerup" && near) press.act();
     }
-    this.#drop(e);
+    // A touch the system took away (iPad palm rejection as the Pencil
+    // lands, say) wasn't a deliberate drag: take it back, as the canvas
+    // abandons such a stroke.
+    if (e.type === "pointercancel" && this.#drag?.pointerId === e.pointerId) this.#takeBack();
+    else this.#drop(e);
   }
 
   #drop(e: PointerEvent) {
@@ -600,13 +650,24 @@ export class TipEditor extends LitElement {
 
   // ----- rendering -------------------------------------------------------------------
 
-  /** `shape` as an SVG path: a polygon through its points (none: nothing filled). */
+  /** `shape`'s path, and the `shape` it's for (#shapePath). */
+  #shapeCache: { shape: ArrayLike<number> | null; path: string } = { shape: null, path: "" };
+
+  /**
+   * `shape` as an SVG path: a polygon through its points (none: nothing
+   * filled). Kept until `shape` is replaced: a pinch renders on every move,
+   * and a tip of many rounded corners is thousands of points.
+   */
   #shapePath(): string {
     const s = this.shape;
-    const parts: string[] = [];
-    for (let i = 0; i + 1 < s.length; i += 2)
-      parts.push(`${i === 0 ? "M" : "L"}${s[i]} ${s[i + 1]}`);
-    return parts.length > 0 ? `${parts.join("")}Z` : "";
+    if (this.#shapeCache.shape !== s) {
+      const parts: string[] = [];
+      for (let i = 0; i + 1 < s.length; i += 2) {
+        parts.push(`${i === 0 ? "M" : "L"}${s[i]} ${s[i + 1]}`);
+      }
+      this.#shapeCache = { shape: s, path: parts.length > 0 ? `${parts.join("")}Z` : "" };
+    }
+    return this.#shapeCache.path;
   }
 
   override render() {
@@ -651,9 +712,11 @@ export class TipEditor extends LitElement {
         @lostpointercapture=${this.#drop}
         @wheel=${{ handleEvent: this.#wheel, passive: false }}
         @touchend=${noTapZoom}
-        @pointerdown=${() => {
-          this.selected = -1; // a tap on empty space deselects
-        }}
+        @pointerdown=${(e: PointerEvent) =>
+          // A tap on empty space deselects (when it lifts: see #press).
+          this.#pressed(e, () => {
+            this.selected = -1;
+          })}
       >
         <path class="shape" d=${this.#shapePath()}></path>
         ${fineLines.map(

@@ -4,7 +4,13 @@
 // exceptions, and the wrapper's shapes are right.
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { maxBrushSize, maxTextureScale, maxTextureSide, tileSize } from "../wasm/minxel_wasm.js";
+import {
+  maxBrushSize,
+  maxTextureScale,
+  maxTextureSide,
+  maxTipBoxPx,
+  tileSize,
+} from "../wasm/minxel_wasm.js";
 import {
   type Brush,
   decodeTexels,
@@ -13,6 +19,7 @@ import {
   MAX_BRUSH_SIZE,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
+  MAX_TIP_BOX_PX,
   type MinxelCore,
   TILE_SIZE,
 } from "./index";
@@ -134,6 +141,7 @@ describe("MinxelDocument", () => {
   it("reports dirty tiles and views tile bytes in place", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
+    expect(MAX_TIP_BOX_PX).toBe(maxTipBoxPx());
     expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());
     expect(MAX_TEXTURE_SCALE).toBe(maxTextureScale());
     const doc = core.createDocument({ width: 100, height: 70, colors: [INK] }); // 2×2 tiles
