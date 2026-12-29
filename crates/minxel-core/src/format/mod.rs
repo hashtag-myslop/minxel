@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
 use crate::history::History;
-use crate::layer::{Layer, LayerId, Lock};
+use crate::layer::{Layer, LayerId, Lock, Role};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
@@ -64,9 +64,10 @@ use container::{Method, ZipReader, ZipWriter};
 /// - 4: grouped layers-chain entries (splitting a layer by color is one
 ///   step: `history.bin`'s Group entry). Nothing else changed: earlier
 ///   files load as they are.
-/// - 5: reference layers (`reference` in the manifest's layers, and a
-///   flags byte in history's layer blobs, bit 0 the mark). Earlier files
-///   load with no reference layers.
+/// - 5: reference layers and colorize's working layers (`reference` and
+///   `role` in the manifest's layers, and a flags byte in history's layer
+///   blobs: bit 0 the mark, bits 1-2 the role). Earlier files load with
+///   neither.
 pub const FORMAT_VERSION: u32 = 5;
 
 /// The `mimetype` entry's contents.
@@ -150,6 +151,40 @@ struct ManifestLayer {
     /// absent from files before version 5.
     #[serde(default, skip_serializing_if = "is_false")]
     reference: bool,
+    /// A colorize working layer's role (`Role`): `"hints"`, `"blockers"`
+    /// or `"flats"`; left out for an ordinary layer, and absent from files
+    /// before version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<ManifestRole>,
+}
+
+/// A colorize role, in the manifest (`Role` but `None`).
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ManifestRole {
+    Hints,
+    Blockers,
+    Flats,
+}
+
+impl ManifestRole {
+    fn from_role(role: Role) -> Option<Self> {
+        match role {
+            Role::None => None,
+            Role::Hints => Some(Self::Hints),
+            Role::Blockers => Some(Self::Blockers),
+            Role::Flats => Some(Self::Flats),
+        }
+    }
+
+    fn to_role(role: Option<Self>) -> Role {
+        match role {
+            None => Role::None,
+            Some(Self::Hints) => Role::Hints,
+            Some(Self::Blockers) => Role::Blockers,
+            Some(Self::Flats) => Role::Flats,
+        }
+    }
 }
 
 /// For `skip_serializing_if`: leave a `false` out.
@@ -332,6 +367,7 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
                 visible: l.visible(),
                 lock: ManifestLock::from_lock(l.lock()),
                 reference: l.reference(),
+                role: ManifestRole::from_role(l.role()),
             })
             .collect(),
         active_layer: doc.active_layer.0,
@@ -628,6 +664,7 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
             history,
         );
         layer.set_reference(info.reference);
+        layer.set_role(ManifestRole::to_role(info.role));
         layers.push(layer);
     }
 

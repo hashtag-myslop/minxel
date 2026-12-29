@@ -255,6 +255,13 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   which doesn't close gaps; owner, 2026-12-29), and is where pattern and
   texture fills will go.
 
+  **Colorize's bar (2026-12-29)** takes the same place while a session is
+  on (the fill tool's instead while that's armed): **hints · blockers**
+  (which working layer you draw on), **preview** (shows the flats, kept up
+  to date as you draw), **apply · cancel**, and ⋯ for its panel: its own
+  **close gaps in lines** and **up to**, and **merge specks under** (0–256
+  px, 16 by default).
+
 **Second round (owner feedback, 2026-12-26):**
 
 - **Tip preview:** while the size or rotation slider moves, one dab of the
@@ -351,6 +358,10 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   one undo step); duplicate and more later. Room to grow without
   crowding the title bar. The menu follows the selection while it's open,
   and closes with the panel.
+- **Colorize's working layers (2026-12-29):** hints, blockers and the flats
+  preview are highlighted (owner: different and temporary): the focus teal
+  down the row's edge, a tint of it, and a dashed outline. "colorize:
+  flats behind lineart" in ⋯ starts a session (it needs a reference layer).
 - **Reference layers (2026-12-29):** a small bookmark before the name marks
   a reference layer (lineart that fills, and colorize, can see from other
   layers). Only shown, not tapped: rows stay as they were, and making one

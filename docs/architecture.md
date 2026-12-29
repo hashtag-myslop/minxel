@@ -589,6 +589,41 @@ freely (only the golden hashes need updating).
     with 8 layers, about 1.8 s), and "every pixel" is a plain scan, about
     5× faster than a connected fill. A fill that changes nothing snapshots
     no tiles for history;
+- **Colorize: flats behind lineart (owner, 2026-12-28 and 2026-12-29;
+  first pass built 2026-12-29).** Something like Krita's Colorize mask:
+  scribble a little color into each area, and get every flat at once. The
+  engine is `colorize.rs` (steps and costs in its docs); the session lives
+  in the document (`Document::start_colorize`):
+  - **working layers** (`layer::Role`): hints and blockers at the top,
+    drawn on with any brush and color; the flats preview just under the
+    lowest reference layer (hidden until previewed, fully locked: it's
+    made, not drawn). Highlighted in the layers panel (owner: different and
+    temporary). They're ordinary layers with a saved role, so a session
+    survives a reload, and each keeps its own undo;
+  - **walls** are the visible reference layers' paint and the blockers;
+    the areas between them are found as a fill finds its region, with
+    gaps closed as the fill closes them, if asked (owner: available here
+    too). Every pixel gets a color (owner: no empty pixels): walls take
+    the nearest area's, so flats meet under the lines;
+  - an area's color: its hint's; shared by nearest hint if it has several;
+    without one, a listed palette color (owner: never a new one), not the
+    lineart's, preferably not a hint's, different from every area it
+    touches as far as the palette allows (owner: separate, non-contiguous
+    colors); picked as if at random but the same each time. Unhinted areas
+    smaller than the speck size (16 px by default) merge into their
+    neighbors (owner: within reason);
+  - **preview** writes the flats into the preview layer outside history
+    (each one whole). The app shows it with the bar's "preview" and remakes
+    it a moment after hints, blockers, lineart, palette or settings change;
+  - **apply** makes the flats a new ordinary layer ("Flats", where the
+    preview was, selected) and takes every working layer away; **cancel**
+    takes them away. Start, apply and cancel are one layers-chain step
+    each (grouped entries, as split's), so undo brings a session back;
+  - the result is one layer; **split by color** (below) turns it into
+    alpha-lockable pieces, a separate action because it's useful anyway;
+  - cost (natively, lineart of 80 long lines): about 0.5 s at 4096², 0.7 s
+    closing gaps; about 6 bytes a pixel at the peak (100 MB at 4096²).
+    Room to make it leaner (labels by tile) if big canvases need it.
 - **Split a layer by color (owner, 2026-12-29; built 2026-12-29).** The
   layers panel's ⋯ → "split by color" puts one layer per color in the
   selected layer's place (`Document::split_layer_by_color`): each holds
@@ -600,7 +635,7 @@ freely (only the golden hashes need updating).
     works); pixels replaced by transparency show nothing and are left out;
   - pieces in palette order from the bottom, named after the layer and
     their color ("Lines #1a1c2c"), with its visibility and lock and new,
-    empty histories; the bottom piece is selected if the layer was;
+    empty histories; the top piece is selected if the layer was;
   - **one step on the layers chain**: a new grouped entry
     (`LayerOp::Group`, the pieces inserted, then the layer removed; the
     way back is each inverse in reverse order). Undo brings the layer back
@@ -615,16 +650,7 @@ freely (only the golden hashes need updating).
     `MAX_SPLIT_TILES` (256 MiB of tiles) is refused before anything is
     made. Flats split whole even at 8192².
 - **Later for fill (roadmap):**
-  - **flat colors behind lineart (owner, 2026-12-28)**, something like
-    Krita's Colorize mask: mark regions of a lineart layer roughly with a
-    few colors, and get the flats filled behind it at once, closing small
-    gaps, as **a number of separate layers of flat color**. Planned
-    (owner, 2026-12-29) as reference layers (lineart the fill sees) and a
-    colorize tool: hint and blocker layers (highlighted as temporary),
-    previewed before applying, flats meeting under the lines with no
-    empty pixels, unmarked areas in palette colors (never new ones) that
-    differ where they touch, small specks merged, gap closing available;
-    then split by color;
+  - filling with a pattern or texture;
   - filling with a texture or a brush;
   - faster connected fills on big canvases (reading tile rows directly,
     rather than pixel by pixel);

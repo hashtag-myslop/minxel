@@ -87,6 +87,7 @@ fn assert_same(a: &Document, b: &Document) {
                     l.visible(),
                     l.lock(),
                     l.reference(),
+                    l.role(),
                     l.raster().to_pixels(),
                 )
             })
@@ -391,11 +392,35 @@ fn rejects_unknown_layer_flags() {
     let (bytes, at) = deleted_locked_layer();
     let bad = repack(&bytes, |name, mut data| {
         if name == "history.bin" {
-            data[at + 1] = 2;
+            data[at + 1] = 8; // (bits 0-2 are the mark and the role)
         }
         Some(data)
     });
     assert!(load_error(&bad).contains("unknown layer flags"));
+}
+
+#[test]
+fn a_colorize_session_is_saved_and_undoes_after_loading() {
+    let mut d = Document::new(40, 30, &[INK, RED, GOLD]).unwrap();
+    let lines = d.active_layer();
+    stroke(&mut d, (20, 0), (20, 29), 1);
+    d.set_layer_reference(lines, true).unwrap();
+    d.start_colorize().unwrap();
+    stroke(&mut d, (5, 5), (8, 5), 2); // a hint (on the hints layer)
+    d.colorize_preview(crate::ColorizeOptions::default())
+        .unwrap();
+    let mut loaded = round_trip(&d);
+    assert_same(&d, &loaded);
+    assert!(loaded.colorize_on());
+    // Applied after loading, then undone: the session's back, roles and all.
+    loaded
+        .apply_colorize(crate::ColorizeOptions::default())
+        .unwrap();
+    let mut again = round_trip(&loaded);
+    assert!(!again.colorize_on());
+    assert!(again.undo(Chain::Layers).unwrap());
+    assert!(again.colorize_on());
+    assert_eq!(again.layers().len(), 4);
 }
 
 #[test]
@@ -719,7 +744,7 @@ fn a_split_layer_saves_as_one_step() {
     assert!(again.redo(Chain::Layer(source)).unwrap());
     assert!(again.redo(Chain::Layers).unwrap());
     assert_eq!(again.layers().len(), 2);
-    assert_eq!(again.active_layer(), pieces[0]);
+    assert_eq!(again.active_layer(), pieces[1]);
 }
 
 #[test]

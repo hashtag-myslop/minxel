@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::palette::PaintMask;
-use crate::raster::{Raster, TileSlot};
+use crate::raster::{Raster, TILE_AREA, TILE_SIZE, TileSlot};
 
 /// `draw_line` rejects any endpoint with an x or y beyond ±this value. Such
 /// values can only be bugs, and would make the line loop for a very long time.
@@ -91,6 +91,49 @@ impl Lock {
             0 => Some(Lock::None),
             1 => Some(Lock::Alpha),
             2 => Some(Lock::Full),
+            _ => None,
+        }
+    }
+}
+
+/// A colorize session's **working layers** (owner, 2026-12-29: shown as
+/// different and temporary). A session is just these layers being there:
+/// started, applied and cancelled as one step each on the layers chain
+/// (`Document::start_colorize`), and saved with the document like any
+/// layer, so it survives a reload. Not history: a layer keeps its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Role {
+    /// An ordinary layer.
+    #[default]
+    None,
+    /// Color scribbled into the areas to fill (see `colorize`).
+    Hints,
+    /// Temporary lines that close gaps, as walls; gone when applied.
+    Blockers,
+    /// The result, previewed: written whole by each preview, with no
+    /// history (it's made, not drawn), and fully locked against drawing.
+    Flats,
+}
+
+impl Role {
+    /// The role as a number, the same everywhere it crosses a boundary
+    /// (the file format's layer flags, the wasm bridge): 0 none, 1 hints,
+    /// 2 blockers, 3 flats.
+    pub fn code(self) -> u8 {
+        match self {
+            Role::None => 0,
+            Role::Hints => 1,
+            Role::Blockers => 2,
+            Role::Flats => 3,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Role> {
+        match code {
+            0 => Some(Role::None),
+            1 => Some(Role::Hints),
+            2 => Some(Role::Blockers),
+            3 => Some(Role::Flats),
             _ => None,
         }
     }
@@ -171,6 +214,8 @@ pub struct Layer {
     /// fills behind. How the user is working with the layer, like its lock:
     /// saved, not history.
     reference: bool,
+    /// A colorize working layer's role (`Role`), or `Role::None`.
+    role: Role,
     raster: Raster,
     history: History<TileEdit>,
     /// `Some` while an edit is in progress.
@@ -204,6 +249,7 @@ impl Layer {
             visible,
             lock,
             reference: false, // (set after, by `set_reference`)
+            role: Role::None, // (and `set_role`)
             raster,
             history,
             pending: None,
@@ -217,6 +263,7 @@ impl Layer {
             visible: true,
             lock: Lock::None,
             reference: false,
+            role: Role::None,
             raster: Raster::new(width, height),
             history: History::default(),
             pending: None,
@@ -254,6 +301,43 @@ impl Layer {
 
     pub(crate) fn set_reference(&mut self, reference: bool) {
         self.reference = reference;
+    }
+
+    /// Its colorize role (see `Role`).
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub(crate) fn set_role(&mut self, role: Role) {
+        self.role = role;
+    }
+
+    /// Replace every pixel, outside history (`pixels`: row by row, the
+    /// canvas's size): for colorize's previews, which make the flats layer
+    /// whole each time rather than drawing it. Only tiles that change are
+    /// touched (and marked for redrawing). Not during an edit.
+    pub(crate) fn overwrite(&mut self, pixels: &[u8]) {
+        debug_assert!(self.pending.is_none());
+        let (w, h) = (self.raster.width() as usize, self.raster.height() as usize);
+        let size = TILE_SIZE as usize;
+        let tiles_x = self.raster.tiles_x() as usize;
+        for t in 0..self.raster.tile_count() {
+            let (x0, y0) = ((t % tiles_x) * size, (t / tiles_x) * size);
+            let cols = size.min(w - x0);
+            let mut tile = [0u8; TILE_AREA];
+            for row in 0..size.min(h - y0) {
+                tile[row * size..][..cols].copy_from_slice(&pixels[(y0 + row) * w + x0..][..cols]);
+            }
+            let painted = tile.iter().any(|&v| v != 0);
+            let same = match self.raster.tile(t) {
+                Some(old) => old[..] == tile[..],
+                None => !painted,
+            };
+            if !same {
+                let mut slot = painted.then(|| Box::new(tile));
+                self.raster.swap_tile(t, &mut slot);
+            }
+        }
     }
 
     /// Whether the next undo (or, with `undo` false, redo) would leave the

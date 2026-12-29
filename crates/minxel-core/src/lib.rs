@@ -19,6 +19,7 @@
 //! ## Map of the crate
 //!
 //! - [`brush`]: the brush engine: pen samples → stamps → pixels.
+//! - [`colorize`]: flats behind lineart, all at once (hints, blockers, areas).
 //! - [`document`]: the entry point. A [`Document`] holds the palette, the layers
 //!   and the history chains, and decides which chain undo acts on.
 //! - [`layer`]: one layer's pixels, its history chain, and pixel edits.
@@ -31,6 +32,7 @@
 // Each `mod` line includes the file of the same name (e.g. src/raster.rs).
 // `pub` makes the module visible to users of this crate.
 pub mod brush;
+pub mod colorize;
 pub mod document;
 pub mod error;
 pub mod flood;
@@ -48,6 +50,7 @@ mod test_alloc;
 
 // Re-exports: the types most callers need, importable straight from the crate
 // root (`minxel_core::Document` rather than `minxel_core::document::Document`).
+pub use colorize::{ColorizeOptions, MAX_SPECK};
 pub use document::{Chain, Document};
 pub use error::{Error, LayerAction};
 pub use flood::{FillExtent, FillOptions, FillSource, MAX_FILL_GAP};

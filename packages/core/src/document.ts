@@ -39,6 +39,24 @@ export type LayerLock = "none" | "alpha" | "full";
 /** The engine's numbers for locks, in `LayerLock` order: 0 none, 1 alpha, 2 full. */
 const LOCKS: readonly LayerLock[] = ["none", "alpha", "full"];
 
+/**
+ * A colorize working layer's role (`MinxelDocument.startColorize`): "hints"
+ * (color scribbled into areas), "blockers" (temporary lines that close
+ * gaps), "flats" (the preview); "none" for an ordinary layer.
+ */
+export type LayerRole = "none" | "hints" | "blockers" | "flats";
+
+/** The engine's numbers for roles, in `LayerRole` order. */
+const ROLES: readonly LayerRole[] = ["none", "hints", "blockers", "flats"];
+
+/** Colorize's choices. */
+export interface ColorizeOptions {
+  /** Close gaps in the lines up to this many pixels wide (default 0: don't). */
+  readonly closeGaps?: number;
+  /** Unhinted areas smaller than this many pixels merge into their neighbors (default 0). */
+  readonly specks?: number;
+}
+
 export interface LayerInfo {
   readonly id: number;
   readonly name: string;
@@ -46,6 +64,8 @@ export interface LayerInfo {
   readonly lock: LayerLock;
   /** A reference layer: lineart that fills can see from other layers. */
   readonly reference: boolean;
+  /** A colorize working layer's role, or "none". */
+  readonly role: LayerRole;
 }
 
 /**
@@ -73,6 +93,10 @@ export const MAX_BRUSH_SIZE = 1024;
 /** The widest gap a fill closes (`FillOptions.closeGaps`), in pixels. (A
  * plain constant, checked against the engine by a test.) */
 export const MAX_FILL_GAP = 32;
+
+/** The biggest specks colorize merges (`ColorizeOptions.specks`), in
+ * pixels. (A plain constant, checked against the engine by a test.) */
+export const MAX_SPECK = 1024;
 
 /**
  * The most pixels one tip unit may cover in a brush (its size, at the
@@ -219,12 +243,14 @@ export class MinxelDocument {
     const visibility = this.#wasm.layerVisibility();
     const locks = this.#wasm.layerLocks();
     const references = this.#wasm.layerReferences();
+    const roles = this.#wasm.layerRoles();
     return Array.from(ids, (id, i) => ({
       id,
       name: names[i] ?? "",
       visible: visibility[i] === 1,
       lock: LOCKS[locks[i] ?? 0] ?? "none",
       reference: references[i] === 1,
+      role: ROLES[roles[i] ?? 0] ?? "none",
     }));
   }
 
@@ -281,13 +307,56 @@ export class MinxelDocument {
    * Split a layer into one layer per color on it (as colors show: a
    * replaced color goes with its replacement; transparent ones are left
    * out). The pieces take its place, in palette order from the bottom, named
-   * after it and their color; if it was active, the bottom piece is. One
+   * after it and their color; if it was active, the top piece is. One
    * step on the "layers" chain: undo brings the layer back, history and all.
    * Returns the pieces' ids, bottom first: empty, changing nothing, if it has
    * fewer than two colors.
    */
   splitLayerByColor(id: number): number[] {
     return Array.from(this.#wasm.splitLayerByColor(id));
+  }
+
+  // ----- colorize -----------------------------------------------------------
+  // Flat colors behind lineart, all at once (the engine's `colorize`
+  // module). A session is three working layers (`LayerInfo.role`): hints
+  // and blockers at the top, drawn on like any layer, and the flats preview
+  // under the lineart. Starting, applying and cancelling are one step each on
+  // the "layers" chain; the session is saved with the document.
+
+  /** Whether a colorize session is on. */
+  get colorizeOn(): boolean {
+    return this.#wasm.colorizeOn();
+  }
+
+  /**
+   * Start colorize: add the working layers and select the hints layer. The
+   * preview starts hidden (and fully locked: it's made, not drawn on).
+   * Refused with no visible reference layer, or a session already on.
+   */
+  startColorize(): void {
+    this.#wasm.startColorize();
+  }
+
+  /**
+   * Work out the flats into the preview layer, outside history. Showing it
+   * is the host's (`setLayerVisible`). Takes a moment on big canvases.
+   */
+  colorizePreview(options: ColorizeOptions = {}): void {
+    this.#wasm.colorizePreview(options.closeGaps ?? 0, options.specks ?? 0);
+  }
+
+  /**
+   * Finish colorize: the flats as a new ordinary layer where the preview
+   * was, selected, and the working layers gone; one undo step. Returns the
+   * new layer's id.
+   */
+  applyColorize(options: ColorizeOptions = {}): number {
+    return this.#wasm.applyColorize(options.closeGaps ?? 0, options.specks ?? 0);
+  }
+
+  /** Stop colorize without a result: the working layers go (one undo step). */
+  cancelColorize(): void {
+    this.#wasm.cancelColorize();
   }
 
   /** Move a layer to `position` in the stack (0 = bottom). */

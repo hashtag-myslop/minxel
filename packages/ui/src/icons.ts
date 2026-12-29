@@ -24,6 +24,7 @@ import {
   closeSharp,
   cogSharp,
   colorFillSharp,
+  colorWandSharp,
   createSharp,
   cutSharp,
   downloadSharp,
@@ -80,6 +81,8 @@ export const ICONS = {
   reference: svg(bookmarkSharp),
   /** Splitting a layer by color. */
   split: svg(cutSharp),
+  /** Colorize: flats behind lineart. */
+  colorize: svg(colorWandSharp),
   download: svg(downloadSharp),
   eraser,
   eyedrop: svg(eyedropSharp),
