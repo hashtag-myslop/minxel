@@ -887,14 +887,27 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
 /**
  * An old pressure → density curve (2 = stamps twice as close) as the
  * pressure → spacing curve it became (2 = twice as far apart): spacing is
- * 1 / density, exactly so at light and full pressure. In between it's
- * close, not exact (one over a curve isn't a curve of the same kind); the
- * gamma is kept. Density 0 (or near it) meant as far apart as the engine
+ * 1 / density. One over a curve isn't a curve of the same kind, so the
+ * new one matches the old at three pressures: light, full (its two ends)
+ * and half (by choosing its gamma). Keeping the old gamma instead could be
+ * far off in between (twice as sparse at half pressure, for the stipple
+ * starter brush). Density 0 (or near it) meant as far apart as the engine
  * went; spacing stops at 10×, the engine's limit.
  */
 export function spacingFromDensity(c: PressureCurve): PressureCurve {
   const flip = (density: number) => Math.min(10, 1 / Math.max(density, 0.1));
-  return { atZero: flip(c.atZero), atFull: flip(c.atFull), gamma: c.gamma ?? 1 };
+  const gamma = c.gamma ?? 1;
+  const [light, full] = [flip(c.atZero), flip(c.atFull)];
+  // The old spacing at half pressure.
+  const half = flip(c.atZero + (c.atFull - c.atZero) * 0.5 ** gamma);
+  // The new curve at half pressure is light + (full − light) · ½^g; solved
+  // for g so it lands on `half`. (A flat curve has no gamma to find; the
+  // range is the studio's slider, inside the engine's.)
+  const fitted =
+    Math.abs(full - light) < 1e-9
+      ? gamma
+      : Math.min(5, Math.max(0.2, Math.log2((light - full) / (light - half))));
+  return { atZero: light, atFull: full, gamma: fitted };
 }
 
 function isCurve(v: unknown): v is PressureCurve {
@@ -956,10 +969,12 @@ function asBrush(v: unknown): BrushAsset | null {
       };
   const curve = (c: unknown) => (isCurve(c) ? c : FLAT_CURVE);
   const on = (flag: unknown, c: unknown) => (typeof flag === "boolean" ? flag : c !== null);
+  // The old density keys are left behind, so they aren't saved back.
+  const { pressureDensity: _curve, pressureDensityOn: _on, ...kept } = s;
   return {
     ...(v as unknown as BrushAsset),
     settings: {
-      ...(s as unknown as BrushSettings),
+      ...(kept as unknown as BrushSettings),
       pressureSize: curve(s.pressureSize),
       pressureSizeOn: on(s.pressureSizeOn, s.pressureSize),
       pressureSpacing: curve(spacing.curve),

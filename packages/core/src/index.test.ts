@@ -275,6 +275,8 @@ describe("MinxelDocument", () => {
     expect(alphaAt(30, 10)).toBe(0);
     expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
     // A seed is a whole number from 0 to 2³² − 1.
+    doc.beginStroke(round, 1, 2 ** 32 - 1);
+    doc.cancelStroke();
     expect(() => doc.beginStroke(round, 1, -1)).toThrow("invalid stroke seed");
     expect(() => doc.beginStroke(round, 1, 2 ** 32)).toThrow("invalid stroke seed");
     expect(() => doc.beginStroke(round, 1, 0.5)).toThrow("invalid stroke seed");

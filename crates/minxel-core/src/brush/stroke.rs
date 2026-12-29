@@ -387,14 +387,24 @@ impl Stroke {
     /// amounts follow pressure, by their curves; an amount of 0 leaves the
     /// stamp exactly as it was.
     fn dynamics(&self, mut at: Sample, number: u64, size: f64) -> (Sample, bool, bool) {
-        let random = |channel| random(self.seed, number, channel);
-        let jitter = self.brush.rotation_jitter * self.brush.pressure_jitter.apply(at.pressure);
+        let roll = |channel| random(self.seed, number, channel);
+        // (The curves only matter when there's an amount for them to scale:
+        // skipped otherwise, as for every brush without jitter or scatter.)
+        let jitter = if self.brush.rotation_jitter > 0.0 {
+            self.brush.rotation_jitter * self.brush.pressure_jitter.apply(at.pressure)
+        } else {
+            0.0
+        };
         let jittered = jitter > 0.0;
         if jittered {
             // Anywhere from −jitter to +jitter degrees, evenly.
-            at.rotation += (2.0 * random(JITTER) - 1.0) * jitter;
+            at.rotation += (2.0 * roll(JITTER) - 1.0) * jitter;
         }
-        let reach = self.brush.scatter * self.brush.pressure_scatter.apply(at.pressure) * size;
+        let reach = if self.brush.scatter > 0.0 {
+            self.brush.scatter * self.brush.pressure_scatter.apply(at.pressure) * size
+        } else {
+            0.0
+        };
         let scattered = reach > 0.0;
         if scattered {
             // A point evenly spread over the circle of radius `reach`: a
@@ -402,8 +412,8 @@ impl Stroke {
             // even distance would crowd stamps toward the middle, where
             // the rings are smaller). Snapped to the 1/16-pixel grid like
             // every stamp center, so pixels are decided the same way.
-            let angle = random(SCATTER_ANGLE) * std::f64::consts::TAU;
-            let distance = reach * random(SCATTER_DISTANCE).sqrt();
+            let angle = roll(SCATTER_ANGLE) * std::f64::consts::TAU;
+            let distance = reach * roll(SCATTER_DISTANCE).sqrt();
             at.x = snap_position(at.x + distance * libm::cos(angle));
             at.y = snap_position(at.y + distance * libm::sin(angle));
         }

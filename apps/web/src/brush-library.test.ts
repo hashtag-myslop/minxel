@@ -188,13 +188,25 @@ describe("BrushLibrary", () => {
     });
     const s = new BrushLibrary(core, store).brush("b")?.settings;
     expect(s?.pressureSpacingOn).toBe(true);
-    expect(s?.pressureSpacing).toEqual({ atZero: 1, atFull: 0.25, gamma: 1.5 });
+    // The ends flip exactly; the gamma is chosen so half pressure matches
+    // too: the old density there was 1 + 3 · ½^1.5, so the spacing 1 / that.
+    expect(s?.pressureSpacing?.atZero).toBe(1);
+    expect(s?.pressureSpacing?.atFull).toBe(0.25);
+    const g = s?.pressureSpacing?.gamma ?? 1;
+    expect(1 + (0.25 - 1) * 0.5 ** g).toBeCloseTo(1 / (1 + 3 * 0.5 ** 1.5), 10);
+    // And the density keys aren't kept.
+    expect(s && "pressureDensity" in s).toBe(false);
     // Density 0 meant as sparse as could be: the engine's 10×.
+    // (Its fitted gamma would be under the studio's 0.2, so it's 0.2.)
     expect(spacingFromDensity({ atZero: 0, atFull: 2 })).toEqual({
       atZero: 10,
       atFull: 0.5,
-      gamma: 1,
+      gamma: 0.2,
     });
+    // The stipple starter's old curve comes out near its new one (γ 0.25).
+    expect(spacingFromDensity({ atZero: 1, atFull: 6, gamma: 1 }).gamma).toBeCloseTo(0.22, 2);
+    // A flat curve keeps its gamma: there's nothing to fit.
+    expect(spacingFromDensity({ atZero: 2, atFull: 2, gamma: 3 }).gamma).toBe(3);
   });
 
   it("writes on flush only when something changed (another tab may have saved)", () => {

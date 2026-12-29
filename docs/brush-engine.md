@@ -197,8 +197,8 @@ path (a gap, which never forms an L).
 
 - **Pressure dynamics** for the first versions: pressure → **size**,
   pressure → **spacing** (a multiplier; until 2026-12-28 a stamp density,
-  the other way up), and later pressure → **rotation
-  jitter** and → **scatter** (separate controls, with textures). Each
+  the other way up), and pressure → **rotation
+  jitter** and → **scatter** (separate controls; built 2026-12-28, §12). Each
   through an adjustable curve.
 - **Brush rotation is manual**: a thumb slider, later mappable to external
   dials (e.g. Bluetooth keypads). Rotation inferred from pen tilt is _not_
