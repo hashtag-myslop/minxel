@@ -513,8 +513,11 @@ impl Document {
 
     /// Start a brush stroke on the active layer, painting palette index
     /// `color` (0 erases). The brush is copied: changing it mid-stroke has
-    /// no effect on this stroke.
-    pub fn begin_stroke(&mut self, brush: &Brush, color: u8) -> Result<(), Error> {
+    /// no effect on this stroke. `seed` picks the stroke's rotation jitter
+    /// and scatter, if the brush has any: the same seed repeats them
+    /// exactly (a host gives each drawn stroke its own, and previews a
+    /// fixed one so they hold still).
+    pub fn begin_stroke(&mut self, brush: &Brush, color: u8, seed: u32) -> Result<(), Error> {
         brush.validate()?;
         self.check_pixel_color(color)?;
         // Checked here too (`begin_edit` checks it as well), to name the
@@ -530,6 +533,7 @@ impl Document {
         // document has changed if building it were ever to fail.
         let mut stroke = Box::new(Stroke::new(brush.clone()));
         stroke.color = color;
+        stroke.seed = seed;
         self.begin_edit()?;
         self.stroke = Some(stroke);
         Ok(())
@@ -1462,10 +1466,10 @@ mod tests {
         // about the document changes (it can still be edited after).
         assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
         assert_eq!(
-            d.begin_stroke(&round_brush(6.0), 1),
+            d.begin_stroke(&round_brush(6.0), 1, 0),
             Err(Error::LayerHidden(LayerAction::Draw))
         );
-        let refused = d.begin_stroke(&round_brush(6.0), TRANSPARENT);
+        let refused = d.begin_stroke(&round_brush(6.0), TRANSPARENT, 0);
         assert_eq!(refused, Err(Error::LayerHidden(LayerAction::Erase)));
         assert_eq!(
             refused.unwrap_err().to_string(),
@@ -1520,11 +1524,11 @@ mod tests {
         let locked = |action| Error::LayerLocked(action, Lock::Full);
         assert_eq!(d.begin_edit(), Err(locked(LayerAction::Draw)));
         assert_eq!(
-            d.begin_stroke(&round_brush(6.0), 1),
+            d.begin_stroke(&round_brush(6.0), 1, 0),
             Err(locked(LayerAction::Draw))
         );
         assert_eq!(
-            d.begin_stroke(&round_brush(6.0), TRANSPARENT),
+            d.begin_stroke(&round_brush(6.0), TRANSPARENT, 0),
             Err(locked(LayerAction::Erase))
         );
         assert_eq!(d.available_steps(drawing(&d)), (0, 0));
@@ -1561,13 +1565,13 @@ mod tests {
         // Strokes recolor the paint there and add none.
         let mut brush = round_brush(9.0);
         brush.pixel_perfect = false;
-        d.begin_stroke(&brush, 2).unwrap();
+        d.begin_stroke(&brush, 2, 0).unwrap();
         d.add_samples(&[pen(1.5, 1.5)]).unwrap();
         assert!(d.end_stroke().unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 2);
         assert_eq!(pixel(&d, id, 2, 1), 0);
         // Erasing is refused, and says why.
-        let refused = d.begin_stroke(&brush, TRANSPARENT).unwrap_err();
+        let refused = d.begin_stroke(&brush, TRANSPARENT, 0).unwrap_err();
         assert_eq!(refused, Error::LayerLocked(LayerAction::Erase, Lock::Alpha));
         assert_eq!(
             refused.to_string(),
@@ -1638,7 +1642,7 @@ mod tests {
         // A stroke over both recolors only what shows: the red dot.
         let mut brush = round_brush(9.0);
         brush.pixel_perfect = false;
-        d.begin_stroke(&brush, gold).unwrap();
+        d.begin_stroke(&brush, gold, 0).unwrap();
         d.add_samples(&[pen(2.5, 1.5)]).unwrap();
         assert!(d.end_stroke().unwrap());
         assert_eq!(pixel(&d, id, 3, 1), gold);
@@ -1646,7 +1650,7 @@ mod tests {
         assert_eq!(pixel(&d, id, 2, 1), 0);
         // Painting with the replaced color shows nothing: it's erasing.
         let erase = || Err(Error::LayerLocked(LayerAction::Erase, Lock::Alpha));
-        assert_eq!(d.begin_stroke(&brush, 1), erase());
+        assert_eq!(d.begin_stroke(&brush, 1, 0), erase());
         d.begin_edit().unwrap();
         assert_eq!(d.set_pixel(3, 1, 1), erase());
         assert!(!d.end_edit().unwrap());
@@ -1701,7 +1705,7 @@ mod tests {
         let stroke = |d: &mut Document| {
             let brush = round_brush(1.0);
             assert!(brush.pixel_perfect);
-            d.begin_stroke(&brush, 2).unwrap();
+            d.begin_stroke(&brush, 2, 0).unwrap();
             d.add_samples(&[pen(3.5, 3.5), pen(30.5, 20.5)]).unwrap();
             d.end_stroke().unwrap();
         };
@@ -1795,7 +1799,7 @@ mod tests {
         let mut d = doc();
         let bottom = d.active_layer();
         let top = d.add_layer().unwrap();
-        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        d.begin_stroke(&round_brush(6.0), 1, 0).unwrap();
         assert_eq!(d.set_layer_visible(top, false), Err(Error::EditInProgress));
         assert!(d.layer(top).unwrap().visible());
         // Other layers can be hidden mid-stroke, and the stroke goes on.
@@ -1886,7 +1890,7 @@ mod tests {
     fn a_brush_stroke_is_one_undo_step() {
         let mut d = doc();
         let layer = d.active_layer();
-        d.begin_stroke(&round_brush(6.0), 2).unwrap();
+        d.begin_stroke(&round_brush(6.0), 2, 0).unwrap();
         d.add_samples(&[pen(10.0, 10.0), pen(30.0, 12.0)]).unwrap();
         d.add_samples(&[pen(50.0, 40.0)]).unwrap();
         assert!(d.end_stroke().unwrap());
@@ -1900,7 +1904,7 @@ mod tests {
     fn cancelling_a_stroke_leaves_no_trace() {
         let mut d = doc();
         let layer = d.active_layer();
-        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        d.begin_stroke(&round_brush(6.0), 1, 0).unwrap();
         d.add_samples(&[pen(10.0, 10.0), pen(40.0, 10.0)]).unwrap();
         d.cancel_stroke().unwrap();
         assert_eq!(pixel(&d, layer, 20, 10), 0);
@@ -1916,12 +1920,12 @@ mod tests {
         let mut d = doc();
         assert_eq!(d.end_stroke(), Err(Error::NoStrokeInProgress));
         assert_eq!(
-            d.begin_stroke(&round_brush(6.0), 9),
+            d.begin_stroke(&round_brush(6.0), 9, 0),
             Err(Error::NoSuchColor(9))
         );
-        d.begin_stroke(&round_brush(6.0), 1).unwrap();
+        d.begin_stroke(&round_brush(6.0), 1, 0).unwrap();
         assert_eq!(
-            d.begin_stroke(&round_brush(6.0), 1),
+            d.begin_stroke(&round_brush(6.0), 1, 0),
             Err(Error::EditInProgress)
         );
         assert_eq!(d.to_bytes(), Err(Error::EditInProgress)); // no saving mid-stroke

@@ -123,9 +123,35 @@ pub struct Brush {
     /// Pressure → size multiplier.
     #[serde(default)]
     pub pressure_size: PressureCurve,
-    /// Pressure → stamp density multiplier (2 = stamps twice as close).
+    /// Pressure → spacing multiplier (2 = stamps twice as far apart, 0.5 =
+    /// twice as close). Until 2026-12-28 this was a *density* multiplier,
+    /// the other way up (owner: both should just say spacing); no brush
+    /// description was ever stored, so nothing needed converting here (the
+    /// app's brush library converts its saved brushes).
     #[serde(default)]
-    pub pressure_density: PressureCurve,
+    pub pressure_spacing: PressureCurve,
+    /// Rotation jitter, in degrees: each stamp turns by a random angle up
+    /// to this far either way (0 to 180; 0 = none), on top of the brush
+    /// rotation. It turns what the brush rotation turns: the tip (not a
+    /// round one, which looks the same at any angle) and a stamp texture
+    /// (not a tiled one, which belongs to the canvas). See `stroke` for
+    /// where the randomness comes from.
+    #[serde(default)]
+    pub rotation_jitter: f64,
+    /// Scatter, as a fraction of the stamp's size: each stamp moves off the
+    /// path to a random point up to this far away, anywhere in a circle
+    /// around where it would have been (0 to 10; 0 = none). 1 moves a
+    /// stamp up to one tip-box width (a round tip's diameter); being a
+    /// fraction, it grows and shrinks with pressure → size. Stamps are
+    /// still placed along the path by spacing, then each is moved.
+    #[serde(default)]
+    pub scatter: f64,
+    /// Pressure → rotation jitter multiplier (times `rotation_jitter`).
+    #[serde(default)]
+    pub pressure_jitter: PressureCurve,
+    /// Pressure → scatter multiplier (times `scatter`).
+    #[serde(default)]
+    pub pressure_scatter: PressureCurve,
     /// "Pixel perfect" (default on): stamps that paint a single pixel (a
     /// 1-px brush, or stamps up to 2 px across that happen to, as in a
     /// tapering tail) are drawn as a clean pixel path, with L-shaped corners
@@ -318,7 +344,19 @@ impl Brush {
         if !within(self.spacing, 0.01, 10.0) {
             return bad("spacing must be between 0.01 and 10");
         }
-        for curve in [self.pressure_size, self.pressure_density] {
+        if !within(self.rotation_jitter, 0.0, 180.0) {
+            return bad("rotation jitter must be between 0 and 180 degrees");
+        }
+        if !within(self.scatter, 0.0, 10.0) {
+            return bad("scatter must be between 0 and 10");
+        }
+        let curves = [
+            self.pressure_size,
+            self.pressure_spacing,
+            self.pressure_jitter,
+            self.pressure_scatter,
+        ];
+        for curve in curves {
             if !within(curve.at_zero, 0.0, 10.0)
                 || !within(curve.at_full, 0.0, 10.0)
                 || !within(curve.gamma, 0.1, 10.0)
@@ -395,7 +433,11 @@ mod tests {
             size: 10.0,
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
-            pressure_density: PressureCurve::default(),
+            pressure_spacing: PressureCurve::default(),
+            rotation_jitter: 0.0,
+            scatter: 0.0,
+            pressure_jitter: PressureCurve::default(),
+            pressure_scatter: PressureCurve::default(),
             pixel_perfect: true,
             texture: None,
         }

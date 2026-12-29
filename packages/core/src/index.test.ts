@@ -274,6 +274,12 @@ describe("MinxelDocument", () => {
     doc.undo(LAYER_1);
     expect(alphaAt(30, 10)).toBe(0);
     expect(() => doc.beginStroke({ tip: [], size: 8 }, 1)).toThrow("invalid brush");
+    // A seed is a whole number from 0 to 2³² − 1.
+    doc.beginStroke(round, 1, 2 ** 32 - 1);
+    doc.cancelStroke();
+    expect(() => doc.beginStroke(round, 1, -1)).toThrow("invalid stroke seed");
+    expect(() => doc.beginStroke(round, 1, 2 ** 32)).toThrow("invalid stroke seed");
+    expect(() => doc.beginStroke(round, 1, 0.5)).toThrow("invalid stroke seed");
     doc.dispose();
   });
 
@@ -290,6 +296,7 @@ describe("MinxelDocument", () => {
       width: number;
       height: number;
       batch: number;
+      seed: number;
       hashes: string[];
       brushes: Brush[];
       samples: [number, number, number, number, number][];
@@ -313,7 +320,7 @@ describe("MinxelDocument", () => {
         height: golden.height,
         colors: [INK],
       });
-      doc.beginStroke(brush, 1);
+      doc.beginStroke(brush, 1, golden.seed);
       for (let i = 0; i < samples.length; i += golden.batch) {
         doc.addSamples(samples.slice(i, i + golden.batch));
       }

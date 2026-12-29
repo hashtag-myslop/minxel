@@ -15,7 +15,8 @@
  *     tile, and x / y offsets in whole texels for tile; docs/brush-engine.md
  *     §6); shape (the
  *     cage: the tip's rotation inside it, width, height); stroke
- *     (size, spacing, pixel perfect); pressure (→ size and → density, each
+ *     (size, spacing, pixel perfect); jitter (rotation jitter, scatter);
+ *     pressure (→ size, → spacing, → rotation jitter and → scatter, each
  *     switchable without losing its curve, its controls folding away when
  *     off).
  *   - a **tip**: its name and the tip editor (the pad lists the brushes
@@ -66,6 +67,7 @@ import {
   type MinxelCore,
   type MinxelDocument,
   type PressureCurve,
+  randomSeed,
   type StrokeSample,
   type TextureMode,
   type TipPoint,
@@ -377,6 +379,8 @@ export function createStudio(host: StudioHost): Studio {
     ["studio-squash-y", "squashY"],
     ["studio-size", "size"],
     ["studio-spacing", "spacing"],
+    ["studio-jitter", "rotationJitter"],
+    ["studio-scatter", "scatter"],
     ["studio-texture-scale", "textureScale"],
     ["studio-texture-offset-x", "textureOffsetX"],
     ["studio-texture-offset-y", "textureOffsetY"],
@@ -395,7 +399,9 @@ export function createStudio(host: StudioHost): Studio {
   // Pressure: a switch each (off keeps the curve), and three sliders.
   const PRESSURE = [
     { which: "size", curve: "pressureSize", on: "pressureSizeOn" },
-    { which: "density", curve: "pressureDensity", on: "pressureDensityOn" },
+    { which: "spacing", curve: "pressureSpacing", on: "pressureSpacingOn" },
+    { which: "jitter", curve: "pressureJitter", on: "pressureJitterOn" },
+    { which: "scatter", curve: "pressureScatter", on: "pressureScatterOn" },
   ] as const;
   for (const p of PRESSURE) {
     el<Toggle>(`studio-p${p.which}-on`).addEventListener("switch", (e) => {
@@ -691,7 +697,8 @@ export function createStudio(host: StudioHost): Studio {
     // The pen's color may have changed since the pad was made.
     padDoc.setColor(1, host.ink());
     try {
-      padDoc.beginStroke(padBrush(), 1);
+      // Each pad stroke its own jitter and scatter, as on the canvas.
+      padDoc.beginStroke(padBrush(), 1, randomSeed());
     } catch (error) {
       // Shouldn't happen (the library checks brushes, the pen's size is
       // kept within each brush's limit), but if the engine refuses, say why.
@@ -809,6 +816,8 @@ export function createStudio(host: StudioHost): Studio {
       el<Range>("studio-squash-y").value = s.squashY;
       el<Range>("studio-size").value = s.size;
       el<Range>("studio-spacing").value = s.spacing;
+      el<Range>("studio-jitter").value = s.rotationJitter;
+      el<Range>("studio-scatter").value = s.scatter;
       el<Toggle>("studio-pixel-perfect").on = s.pixelPerfect;
 
       const textureChoice = el<Tiles>("studio-brush-texture");

@@ -338,8 +338,12 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
   - a **brush**: name; which tip (tiles; "edit this tip" opens it in the
     tips tab); texture (tiles, "solid" first; "edit this texture"; how
     it's laid on, below); shape (tip rotation, width,
-    height); stroke (size, spacing from 0.01, pixel perfect); pressure →
-    size and → density, each switchable: off ignores the curve but keeps
+    height); stroke (size, spacing from 0.01, pixel perfect); jitter
+    (rotation jitter 0–180°, scatter 0–5× the stamp's size; 2026-12-28);
+    pressure →
+    size and → spacing (owner, 2026-12-28: was "density", the other way
+    up; both say spacing now), → rotation jitter and → scatter, each in
+    a box of its own (owner: they ran together), each switchable: off ignores the curve but keeps
     it (owner: a future shortcut), and folds its controls away.
   - a **tip**: name and the tip editor (the pad lists the brushes using
     it, so no "used by" line). Several shapes or single-pixel polylines per

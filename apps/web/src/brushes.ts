@@ -122,8 +122,14 @@ const DEFAULT_SETTINGS: BrushSettings = {
   // Curves start flat (no effect) and off; brushes below switch them on.
   pressureSize: FLAT_CURVE,
   pressureSizeOn: false,
-  pressureDensity: FLAT_CURVE,
-  pressureDensityOn: false,
+  pressureSpacing: FLAT_CURVE,
+  pressureSpacingOn: false,
+  rotationJitter: 0,
+  scatter: 0,
+  pressureJitter: FLAT_CURVE,
+  pressureJitterOn: false,
+  pressureScatter: FLAT_CURVE,
+  pressureScatterOn: false,
   pixelPerfect: true,
   ...DEFAULT_TEXTURE,
 };
@@ -157,8 +163,10 @@ export const SEED_BRUSHES: readonly BrushAsset[] = [
   brush("stipple", "round", {
     size: 6,
     spacing: 2.5,
-    pressureDensity: { atZero: 1, atFull: 6, gamma: 1 },
-    pressureDensityOn: true,
+    // Spacing shrinks to a sixth at full pressure, mostly early on (the
+    // low gamma), as the density curve it replaced did.
+    pressureSpacing: { atZero: 1, atFull: 0.17, gamma: 0.25 },
+    pressureSpacingOn: true,
   }),
   // Textured (a library from before textures gets these with the textures).
   brush("screentone", "round", { size: 32 }, "dots"),

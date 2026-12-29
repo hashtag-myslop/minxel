@@ -491,13 +491,13 @@ impl WasmDocument {
     // ----- brush strokes ---------------------------------------------------
 
     /// Start a brush stroke. `brush_json` is a brush description (see
-    /// `minxel_core::brush::Brush`), validated here.
+    /// `minxel_core::brush::Brush`), validated here. `seed` (a whole number
+    /// from 0 to 2³² − 1) picks the stroke's jitter and scatter.
     #[wasm_bindgen(js_name = beginStroke)]
-    pub fn begin_stroke(&mut self, brush_json: &str, color: f64) -> Result<(), JsError> {
+    pub fn begin_stroke(&mut self, brush_json: &str, color: f64, seed: f64) -> Result<(), JsError> {
         let brush = Brush::from_json(brush_json).map_err(js)?;
-        self.inner
-            .begin_stroke(&brush, int(color, "palette index")?)
-            .map_err(js)
+        let (color, seed) = (int(color, "palette index")?, int(seed, "stroke seed")?);
+        self.inner.begin_stroke(&brush, color, seed).map_err(js)
     }
 
     /// Feed pen samples, packed five numbers each:

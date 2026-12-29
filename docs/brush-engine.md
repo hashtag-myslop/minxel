@@ -181,8 +181,13 @@ path (a gap, which never forms an L).
   system math libraries. The engine uses the pure-Rust `libm` crate for these,
   so native and WebAssembly builds compute identical results. No fused
   multiply-add or other non-reproducible operations.
-- Randomness (rotation jitter) comes from a small seeded generator (e.g.
-  PCG32); the seed is stored in the stroke record.
+- Randomness (rotation jitter, scatter) comes from a seed per stroke,
+  given by the host (`begin_stroke`; previews use 0 so they hold still)
+  and to be stored in the stroke record. Built (2026-12-28) as a hash
+  rather than a stepped generator: each number is SplitMix64's mixer over
+  (seed, stamp number, channel), integers only. So a stamp's numbers never
+  depend on how many were drawn before it (batches, a setting turned on),
+  and native and WebAssembly agree bit for bit (`stroke.rs`, "randomness").
 - Pixel coverage is decided at pixel centers with one exact rule.
 - The engine has a version number stored in each stroke record; a change that
   alters any pixel output bumps it, and old records replay with the code path
@@ -191,8 +196,9 @@ path (a gap, which never forms an L).
 ## 8. Dynamics, rotation and the stroke path (Decided 2026-12-25)
 
 - **Pressure dynamics** for the first versions: pressure → **size**,
-  pressure → **stamp density** (spacing), and later pressure → **rotation
-  jitter** and → **scatter** (separate controls, with textures). Each
+  pressure → **spacing** (a multiplier; until 2026-12-28 a stamp density,
+  the other way up), and pressure → **rotation
+  jitter** and → **scatter** (separate controls; built 2026-12-28, §12). Each
   through an adjustable curve.
 - **Brush rotation is manual**: a thumb slider, later mappable to external
   dials (e.g. Bluetooth keypads). Rotation inferred from pen tilt is _not_
@@ -372,6 +378,7 @@ Smaller PRs than the file-format one, each one feature branch:
 3. **Brush studio** (done, `feat/brush-studio`): brush and tip libraries, the
    tip editor, every setting, a scratch pad (docs/ui-design.md, "Brush studio").
 4. **Stamp textures**, rotation jitter and scatter (with pressure dynamics), a texture editor.
+   (Textures done in #15; jitter and scatter on `feat/brush-jitter`.)
 5. **Tile textures**, square first, then hex and triangle.
 
 ## 12. Decided along the way
@@ -379,6 +386,28 @@ Smaller PRs than the file-format one, each one feature branch:
 - **Jitter (2026-12-25):** texture _rotation jitter_ and _scatter_ (random
   stamp offsets from the path) are separate controls, each with its own
   pressure dynamics. Both arrive with stamp textures (PR 4).
+- **Jitter and scatter, built (2026-12-28, owner approved the plan):**
+  - _rotation jitter_ (`rotationJitter`, 0–180°): each stamp turns by a
+    random angle up to that far either way, on top of the brush rotation.
+    It turns what the brush rotation turns: the tip (not a round one) and
+    a stamp texture (not a tiled one, which belongs to the canvas);
+  - _scatter_ (`scatter`, 0–10, a fraction of the stamp's size, so it
+    follows pressure → size): each stamp moves to a random point up to
+    that far away, **anywhere in a circle** around its place on the path
+    (evenly over the circle). "Only across the path" could come later as
+    an option. Spacing still places stamps along the path; scatter only
+    moves each one;
+  - each through a pressure curve (`pressureJitter`, `pressureScatter`)
+    that multiplies its amount; an amount of 0 leaves stamps exactly as
+    they were, so existing brushes paint the same pixels;
+  - **pixel perfect:** scattered single pixels are dots, not a line, so
+    they skip the pixel path (no L-corner removal). Jitter alone doesn't
+    change single pixels, so it keeps the path;
+  - a jittered or scattered stamp is never joined to its neighbors by the
+    thin-stamp strip (§10b), which assumes stamps lined up along the path;
+  - the brush description's version stays 1: no brush description is
+    stored anywhere yet (stroke records are deferred), and the new fields
+    default to none.
 - **Sample precision (2026-12-25):** quantize pen samples on input (steps in
   §10b) rather than keep full `f64`s. Revisit if minxel ever leaves hard
   pixels.

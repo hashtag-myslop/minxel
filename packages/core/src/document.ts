@@ -316,9 +316,14 @@ export class MinxelDocument {
    * `color` (0 erases). Throws if that layer is hidden or fully locked, or
    * alpha-locked and this would erase (with a message fit to show the user).
    * An alpha-locked layer's strokes only recolor its paint.
+   *
+   * `seed` (a whole number, 0 to 2³² − 1) picks the stroke's rotation
+   * jitter and scatter, if the brush has any; the same seed repeats them
+   * exactly. Give each drawn stroke its own (`randomSeed`); pictures and
+   * previews can leave it at 0, so they hold still as they're redrawn.
    */
-  beginStroke(brush: Brush, color: number): void {
-    this.#wasm.beginStroke(JSON.stringify(brush), color);
+  beginStroke(brush: Brush, color: number, seed = 0): void {
+    this.#wasm.beginStroke(JSON.stringify(brush), color, seed);
   }
 
   /** Feed pen samples to the stroke in progress. */
@@ -564,4 +569,12 @@ export class MinxelDocument {
   dispose(): void {
     this.#wasm.free();
   }
+}
+
+/**
+ * A fresh seed for a stroke's jitter and scatter (`beginStroke`): any whole
+ * number from 0 to 2³² − 1. Not secret, just different each stroke.
+ */
+export function randomSeed(): number {
+  return Math.floor(Math.random() * 2 ** 32);
 }

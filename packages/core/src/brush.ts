@@ -54,8 +54,23 @@ export interface Brush {
   readonly spacing?: number;
   /** Pressure → size multiplier (default: none). */
   readonly pressureSize?: PressureCurve;
-  /** Pressure → stamp density multiplier (default: none). */
-  readonly pressureDensity?: PressureCurve;
+  /** Pressure → spacing multiplier (2 = stamps twice as far apart; default: none). */
+  readonly pressureSpacing?: PressureCurve;
+  /**
+   * Rotation jitter, in degrees (0–180, default 0): each stamp turns by a
+   * random angle up to this far either way. Turns the tip (not a round
+   * one) and a stamp texture (not a tiled one), as the brush rotation does.
+   */
+  readonly rotationJitter?: number;
+  /**
+   * Scatter, as a fraction of the stamp's size (0–10, default 0): each
+   * stamp moves to a random point up to this far from the path.
+   */
+  readonly scatter?: number;
+  /** Pressure → rotation jitter multiplier (default: none). */
+  readonly pressureJitter?: PressureCurve;
+  /** Pressure → scatter multiplier (default: none). */
+  readonly pressureScatter?: PressureCurve;
   /**
    * Pixel perfect (default true): where stamps are single pixels, draw the
    * stroke as a clean pixel path with L-shaped corners removed.

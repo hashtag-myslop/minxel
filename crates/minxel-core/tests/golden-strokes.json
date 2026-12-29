@@ -1,9 +1,10 @@
 {
-  "about": "Golden brush output (engine version 1). Each brush paints this stroke, in batches of `batch` samples, on a fresh width×height document (palette [0x222034], color 1). `hashes[i]` is FNV-1a 64 over brush i's layer: its palette indices, row by row. Checked natively (crates/minxel-core/tests/golden_strokes.rs) and through the WebAssembly build (packages/core/src/index.test.ts). If brush pixels change on purpose: bump ENGINE_VERSION (once stroke records exist) and update the hashes and engineVersion here.",
+  "about": "Golden brush output (engine version 1). Each brush paints this stroke, in batches of `batch` samples, on a fresh width×height document (palette [0x222034], color 1), with stroke seed `seed` (for jitter and scatter). `hashes[i]` is FNV-1a 64 over brush i's layer: its palette indices, row by row. Checked natively (crates/minxel-core/tests/golden_strokes.rs) and through the WebAssembly build (packages/core/src/index.test.ts). If brush pixels change on purpose: bump ENGINE_VERSION (once stroke records exist) and update the hashes and engineVersion here.",
   "engineVersion": 1,
   "width": 96,
   "height": 96,
   "batch": 7,
+  "seed": 2026,
   "hashes": [
     "3befa0f50b6ca551",
     "dc7ea316f071b3d6",
@@ -13,13 +14,15 @@
     "e2a0acceff136a86",
     "1f62f908ce73780c",
     "1cf4d2d915f0e754",
-    "e7144c21e2ef72d7",
+    "b8d1e3a28178662f",
     "5c2e3d18036dba57",
     "3b1db6c15266a1e5",
     "7099741554c3a8ce",
     "0f4415447f6411c2",
     "1821ff673fc25ccd",
-    "0aa8e2c0bb49e2cb"
+    "0aa8e2c0bb49e2cb",
+    "dd978684e5015b89",
+    "cc79d02f3cd03abd"
   ],
   "brushes": [
     {
@@ -189,10 +192,10 @@
         "atFull": 1,
         "gamma": 0.7
       },
-      "pressureDensity": {
+      "pressureSpacing": {
         "atZero": 1,
-        "atFull": 6,
-        "gamma": 1.5
+        "atFull": 0.2,
+        "gamma": 0.6
       }
     },
     {
@@ -290,6 +293,47 @@
       "size": 5,
       "pressureSize": {
         "atZero": 0.1,
+        "atFull": 1
+      }
+    },
+    {
+      "tip": [
+        {
+          "x": -0.5,
+          "y": 0
+        },
+        {
+          "x": 0.5,
+          "y": 0.15
+        }
+      ],
+      "size": 10,
+      "spacing": 0.8,
+      "rotationJitter": 120,
+      "pressureJitter": {
+        "atZero": 0.2,
+        "atFull": 1,
+        "gamma": 1.3
+      }
+    },
+    {
+      "tip": [
+        {
+          "x": 0,
+          "y": 0,
+          "radius": 0.5
+        }
+      ],
+      "size": 5,
+      "spacing": 1.2,
+      "scatter": 1.5,
+      "pressureScatter": {
+        "atZero": 1.5,
+        "atFull": 0.3,
+        "gamma": 0.8
+      },
+      "pressureSize": {
+        "atZero": 0.4,
         "atFull": 1
       }
     }

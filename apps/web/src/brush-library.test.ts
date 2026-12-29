@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   BrushLibrary,
   type BrushStorage,
+  spacingFromDensity,
   type TextureAsset,
   type TextureStorage,
 } from "./brush-library";
@@ -101,6 +102,31 @@ describe("BrushLibrary", () => {
     expect(lib.brush("round")?.settings.pressureSize).toEqual(curve);
   });
 
+  it("hands the engine jitter and scatter only when there is some", () => {
+    const lib = new BrushLibrary(core, null);
+    const curve = { atZero: 0.5, atFull: 1, gamma: 1 };
+    // Curves switched on, but no jitter or scatter for them to scale: nothing.
+    lib.updateBrush("round", {
+      settings: {
+        pressureJitter: curve,
+        pressureJitterOn: true,
+        pressureScatter: curve,
+        pressureScatterOn: true,
+      },
+    });
+    const none = lib.resolve("round");
+    expect([
+      none?.rotationJitter,
+      none?.scatter,
+      none?.pressureJitter,
+      none?.pressureScatter,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
+    lib.updateBrush("round", { settings: { rotationJitter: 30, scatter: 0.5 } });
+    const some = lib.resolve("round");
+    expect([some?.rotationJitter, some?.scatter]).toEqual([30, 0.5]);
+    expect([some?.pressureJitter, some?.pressureScatter]).toEqual([curve, curve]);
+  });
+
   it("reads brushes saved before the pressure switches", () => {
     const old = {
       version: 1,
@@ -126,8 +152,61 @@ describe("BrushLibrary", () => {
     };
     const lib = new BrushLibrary(core, memory({ "minxel-brush-library": JSON.stringify(old) }));
     const s = lib.brush("b")?.settings;
-    expect([s?.pressureSizeOn, s?.pressureDensityOn]).toEqual([true, false]);
-    expect(s?.pressureDensity).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
+    expect([s?.pressureSizeOn, s?.pressureSpacingOn]).toEqual([true, false]);
+    expect(s?.pressureSpacing).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
+  });
+
+  it("turns a saved pressure → density curve into pressure → spacing", () => {
+    // Before 2026-12-28 the curve was a density (2 = twice as close).
+    const saved = (settings: object) => ({
+      version: 1,
+      tips: [{ id: "round", name: "round", points: [{ x: 0, y: 0, radius: 0.5 }] }],
+      brushes: [
+        {
+          id: "b",
+          name: "b",
+          tip: "round",
+          texture: null,
+          settings: {
+            size: 5,
+            spacing: 2.5,
+            innerRotation: 0,
+            squashX: 1,
+            squashY: 1,
+            pressureSize: { atZero: 1, atFull: 1, gamma: 1 },
+            pressureSizeOn: false,
+            pixelPerfect: true,
+            ...settings,
+          },
+        },
+      ],
+    });
+    const store = memory({
+      "minxel-brush-library": JSON.stringify(
+        saved({ pressureDensity: { atZero: 1, atFull: 4, gamma: 1.5 }, pressureDensityOn: true }),
+      ),
+    });
+    const s = new BrushLibrary(core, store).brush("b")?.settings;
+    expect(s?.pressureSpacingOn).toBe(true);
+    // The ends flip exactly; the gamma is chosen so half pressure matches
+    // too: the old density there was 1 + 3 · ½^1.5, so the spacing 1 / that.
+    expect(s?.pressureSpacing?.atZero).toBe(1);
+    expect(s?.pressureSpacing?.atFull).toBe(0.25);
+    const g = s?.pressureSpacing?.gamma ?? 1;
+    expect(1 + (0.25 - 1) * 0.5 ** g).toBeCloseTo(1 / (1 + 3 * 0.5 ** 1.5), 10);
+    // And the density keys aren't kept.
+    expect(s && "pressureDensity" in s).toBe(false);
+    // Density 0 meant as sparse as could be: the engine's 10×.
+    // (Its fitted gamma would be under the studio's 0.2, so it's 0.2.)
+    expect(spacingFromDensity({ atZero: 0, atFull: 2 })).toEqual({
+      atZero: 10,
+      atFull: 0.5,
+      gamma: 0.2,
+    });
+    // The stipple starter's old curve comes out near its new one (γ 0.25).
+    expect(spacingFromDensity({ atZero: 1, atFull: 6, gamma: 1 }).gamma).toBeCloseTo(0.22, 2);
+    // A flat curve keeps its gamma: there's nothing to fit.
+    expect(spacingFromDensity({ atZero: 2, atFull: 2, gamma: 3 }).gamma).toBe(3);
   });
 
   it("writes on flush only when something changed (another tab may have saved)", () => {
