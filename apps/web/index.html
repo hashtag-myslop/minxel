@@ -813,6 +813,15 @@
             </div>
           </div>
 
+          <!-- Random turns and moves of each stamp (0 = none). -->
+          <div class="studio-section" data-section="jitter">
+            <h3><button class="studio-fold"><span class="studio-fold-icon"></span>jitter</button></h3>
+            <div class="studio-section-body studio-group">
+              <mx-range id="studio-jitter" label="rotation jitter" min="0" max="180" step="1" unit="°"></mx-range>
+              <mx-range id="studio-scatter" label="scatter" min="0" max="5" step="0.05" digits="2" unit="×"></mx-range>
+            </div>
+          </div>
+
           <div class="studio-section" data-section="pressure">
             <h3><button class="studio-fold"><span class="studio-fold-icon"></span>pressure</button></h3>
             <!-- One box per dynamic, the glass between them (owner: they
@@ -834,6 +843,24 @@
                   <mx-range id="studio-pspacing-zero" label="light pressure" min="0" max="4" step="0.01" digits="2" unit="×"></mx-range>
                   <mx-range id="studio-pspacing-full" label="full pressure" min="0" max="4" step="0.01" digits="2" unit="×"></mx-range>
                   <mx-range id="studio-pspacing-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+                </div>
+              </div>
+              <div class="studio-group">
+                <mx-toggle id="studio-pjitter-on" label="pressure → rotation jitter"></mx-toggle>
+                <div id="studio-pjitter-body">
+                  <mx-curve id="studio-pjitter-curve"></mx-curve>
+                  <mx-range id="studio-pjitter-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pjitter-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pjitter-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+                </div>
+              </div>
+              <div class="studio-group">
+                <mx-toggle id="studio-pscatter-on" label="pressure → scatter"></mx-toggle>
+                <div id="studio-pscatter-body">
+                  <mx-curve id="studio-pscatter-curve"></mx-curve>
+                  <mx-range id="studio-pscatter-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pscatter-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pscatter-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
                 </div>
               </div>
             </div>

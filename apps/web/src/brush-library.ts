@@ -89,6 +89,17 @@ export interface BrushSettings {
   readonly pressureSizeOn: boolean;
   readonly pressureSpacing: PressureCurve;
   readonly pressureSpacingOn: boolean;
+  /**
+   * Rotation jitter (degrees either way) and scatter (a fraction of the
+   * stamp's size): random turns and moves of each stamp (0 = none). With
+   * pressure → each, and their switches, as above.
+   */
+  readonly rotationJitter: number;
+  readonly scatter: number;
+  readonly pressureJitter: PressureCurve;
+  readonly pressureJitterOn: boolean;
+  readonly pressureScatter: PressureCurve;
+  readonly pressureScatterOn: boolean;
   readonly pixelPerfect: boolean;
   /**
    * How the brush lays its texture on (docs/brush-engine.md §6), and how
@@ -389,6 +400,12 @@ export class BrushLibrary {
       // Left out when off: the engine reads a missing curve as "none".
       ...(s.pressureSizeOn ? { pressureSize: s.pressureSize } : {}),
       ...(s.pressureSpacingOn ? { pressureSpacing: s.pressureSpacing } : {}),
+      // Left out at 0 (none), as the engine reads a missing one; likewise
+      // their curves when off, or when there's nothing for them to scale.
+      ...(s.rotationJitter > 0 ? { rotationJitter: s.rotationJitter } : {}),
+      ...(s.scatter > 0 ? { scatter: s.scatter } : {}),
+      ...(s.rotationJitter > 0 && s.pressureJitterOn ? { pressureJitter: s.pressureJitter } : {}),
+      ...(s.scatter > 0 && s.pressureScatterOn ? { pressureScatter: s.pressureScatter } : {}),
       ...(texture ? { texture: laidOn(texture, s) } : {}),
     };
   }
@@ -913,7 +930,7 @@ function isTip(v: unknown): v is TipAsset {
  * storage, so it's read rather than dropped.) Brushes saved before
  * textures get the default texture settings. Brushes saved before
  * 2026-12-28 have a pressure → *density* curve, which becomes pressure →
- * spacing (`spacingFromDensity`).
+ * spacing (`spacingFromDensity`), and no jitter or scatter (none).
  */
 function asBrush(v: unknown): BrushAsset | null {
   if (!isRecord(v) || !isRecord(v.settings)) return null;
@@ -947,6 +964,12 @@ function asBrush(v: unknown): BrushAsset | null {
       pressureSizeOn: on(s.pressureSizeOn, s.pressureSize),
       pressureSpacing: curve(spacing.curve),
       pressureSpacingOn: on(spacing.on, spacing.curve),
+      rotationJitter: isNumber(s.rotationJitter) ? s.rotationJitter : 0,
+      scatter: isNumber(s.scatter) ? s.scatter : 0,
+      pressureJitter: curve(s.pressureJitter),
+      pressureJitterOn: s.pressureJitterOn === true,
+      pressureScatter: curve(s.pressureScatter),
+      pressureScatterOn: s.pressureScatterOn === true,
       textureMode: isMode(s.textureMode) ? s.textureMode : DEFAULT_TEXTURE.textureMode,
       textureScale: isNumber(s.textureScale) ? s.textureScale : DEFAULT_TEXTURE.textureScale,
       textureTurns: isNumber(s.textureTurns) ? s.textureTurns : DEFAULT_TEXTURE.textureTurns,

@@ -36,6 +36,46 @@ use crate::error::Error;
 /// curve bends sharply one can reach ~0.8 px. Stamp placement measures the
 /// real distance, so that only affects how closely the curve is followed.)
 const STEP_PX: f64 = 0.5;
+
+// ----- randomness ----------------------------------------------------------------
+// Rotation jitter and scatter are random, but repeatable: the same stroke
+// (samples, brush, seed) always paints the same pixels, on every platform,
+// so recorded strokes can be replayed (docs/brush-engine.md §7).
+//
+// Rather than a generator stepped once per draw (whose numbers would shift
+// if anything ever drew one more or one less), each number is a hash of
+// what it's for: the stroke's seed, the stamp's number in the stroke, and
+// which of the stamp's numbers it is (its "channel"). So stamp 40's jitter
+// is the same however the samples arrived in batches, and turning scatter
+// on doesn't change the jitter. Integer arithmetic only: identical
+// everywhere.
+
+/// The channels: which of a stamp's random numbers.
+const JITTER: u64 = 0;
+const SCATTER_ANGLE: u64 = 1;
+const SCATTER_DISTANCE: u64 = 2;
+
+/// SplitMix64's finisher: scrambles a 64-bit number so that nearby inputs
+/// (stamp 40, stamp 41) give unrelated outputs. A well-tested, tiny mixer;
+/// see Steele, Lea & Flood, "Fast splittable pseudorandom number
+/// generators" (2014).
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A random number from 0 (included) to 1 (not), for channel `channel` of
+/// stamp `stamp` in a stroke seeded `seed`. Each input is spread by the
+/// golden-ratio constant SplitMix64 itself steps by, and mixed in turn.
+fn random(seed: u32, stamp: u64, channel: u64) -> f64 {
+    const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+    let z = mix(
+        mix(u64::from(seed).wrapping_add(channel.wrapping_mul(STEP))) ^ stamp.wrapping_mul(STEP),
+    );
+    // The top 53 bits, as a fraction: every value exact in an f64.
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
 /// Stamps are never closer than this, in pixels: closer stamps on hard
 /// pixels would only repaint the same pixels.
 const MIN_SPACING_PX: f64 = 0.5;
@@ -72,6 +112,12 @@ pub(crate) struct Stroke {
     texture: Option<Texture>,
     /// Palette index the stroke paints (set by the document).
     pub color: u8,
+    /// Picks this stroke's rotation jitter and scatter (set by the
+    /// document; see `random`). The same seed repeats them exactly.
+    pub seed: u32,
+    /// How many stamps the stroke has made so far: the next one's number,
+    /// for `random`.
+    stamps: u64,
     // Everything below about the tip's shape is in tip units, already
     // through the cage (inner rotation, then squash), and computed once per
     // stroke: per stamp, only rotation, size and position change, and those
@@ -155,6 +201,8 @@ impl Stroke {
             brush,
             texture,
             color: 0,
+            seed: 0,
+            stamps: 0,
             outline,
             reach,
             band,
@@ -302,10 +350,22 @@ impl Stroke {
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
     /// to the sample's position, masked by the texture if there is one.
     fn stamp(&mut self, at: Sample, canvas: Canvas, target: &mut dyn Target) -> Result<(), Error> {
+        let number = self.stamps;
+        self.stamps += 1;
+        let size = self.brush.size * self.brush.pressure_size.apply(at.pressure);
+        // Rotation jitter and scatter move this stamp off its place on the
+        // path (or leave it, when the brush has neither).
+        let (at, jittered, scattered) = self.dynamics(at, number, size);
+        // A stamp turned or moved at random stands on its own: no strip
+        // joining it to the previous thin stamp, or the next to it (see
+        // `draw`), as those assume neighbors lined up along the path.
+        let alone = jittered || scattered;
+        if alone {
+            self.last_thin = None;
+        }
         // The texture is lent out for the stamp (`draw` needs `&mut self`
         // while the mask borrows the texture), then put back.
         let texture = self.texture.take();
-        let size = self.brush.size * self.brush.pressure_size.apply(at.pressure);
         let center = Vec2::new(at.x, at.y);
         // Placed with the brush rotation even where the tip itself isn't
         // turned (a round tip): the texture still turns with the brush.
@@ -313,16 +373,50 @@ impl Stroke {
         let mask = texture
             .as_ref()
             .map(|t| t.for_stamp(center, size, at.rotation, squash));
-        let result = self.stamp_masked(at, size, center, mask.as_ref(), canvas, target);
+        let result = self.stamp_masked(at, size, center, scattered, mask.as_ref(), canvas, target);
         self.texture = texture; // (`mask`, which borrowed it, is unused from here)
+        if alone {
+            self.last_thin = None;
+        }
         result
     }
 
+    /// Apply the brush's rotation jitter and scatter to stamp number
+    /// `number`, of size `size`, placed on the path at `at`: the sample to
+    /// stamp at instead, and whether it was turned and whether moved. The
+    /// amounts follow pressure, by their curves; an amount of 0 leaves the
+    /// stamp exactly as it was.
+    fn dynamics(&self, mut at: Sample, number: u64, size: f64) -> (Sample, bool, bool) {
+        let random = |channel| random(self.seed, number, channel);
+        let jitter = self.brush.rotation_jitter * self.brush.pressure_jitter.apply(at.pressure);
+        let jittered = jitter > 0.0;
+        if jittered {
+            // Anywhere from −jitter to +jitter degrees, evenly.
+            at.rotation += (2.0 * random(JITTER) - 1.0) * jitter;
+        }
+        let reach = self.brush.scatter * self.brush.pressure_scatter.apply(at.pressure) * size;
+        let scattered = reach > 0.0;
+        if scattered {
+            // A point evenly spread over the circle of radius `reach`: a
+            // random direction, and a distance whose square is even (an
+            // even distance would crowd stamps toward the middle, where
+            // the rings are smaller). Snapped to the 1/16-pixel grid like
+            // every stamp center, so pixels are decided the same way.
+            let angle = random(SCATTER_ANGLE) * std::f64::consts::TAU;
+            let distance = reach * random(SCATTER_DISTANCE).sqrt();
+            at.x = snap_position(at.x + distance * libm::cos(angle));
+            at.y = snap_position(at.y + distance * libm::sin(angle));
+        }
+        (at, jittered, scattered)
+    }
+
+    #[allow(clippy::too_many_arguments)] // all of it is one stamp's
     fn stamp_masked(
         &mut self,
         at: Sample,
         size: f64,
         center: Vec2,
+        scattered: bool,
         mask: Option<&StampMask>,
         canvas: Canvas,
         target: &mut dyn Target,
@@ -356,7 +450,11 @@ impl Stroke {
         // one pixel (a 1.2 px round, a short line tip whose ends share a
         // pixel), and tapering tails pass through those sizes. So a small stamp's spans are held back, then either handed
         // to the path as one pixel or painted as they are.
-        if self.brush.pixel_perfect && reach <= 1.0 {
+        //
+        // Not for a scattered stamp: scattered single pixels are dots, not
+        // a line, so there are no corners to clean up (and the path would
+        // join them up). It's painted as it is, and the path starts over.
+        if self.brush.pixel_perfect && reach <= 1.0 && !scattered {
             let mut held = std::mem::take(&mut self.held);
             held.clear();
             let result = self.draw(transform, size, at.pressure, canvas, &mut |y, x0, x1| {
@@ -636,6 +734,10 @@ mod tests {
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
             pressure_spacing: PressureCurve::default(),
+            rotation_jitter: 0.0,
+            scatter: 0.0,
+            pressure_jitter: PressureCurve::default(),
+            pressure_scatter: PressureCurve::default(),
             pixel_perfect: true,
             texture: None,
         }
@@ -1524,5 +1626,152 @@ mod tests {
                 .collect();
             assert_eq!(paint(brush.clone(), &curve, 1), paint(brush, &curve, 7));
         }
+    }
+
+    // ----- rotation jitter and scatter ---------------------------------------------
+
+    /// A brush from JSON (shorter than spelling every field out here).
+    fn brush(json: &str) -> Brush {
+        Brush::from_json(json).unwrap()
+    }
+
+    /// A stroke seeded `seed`, run into a grid in batches of `batch`; also
+    /// hands back the stroke, for its stamp centers.
+    fn paint_seeded(
+        brush: Brush,
+        seed: u32,
+        samples: &[Sample],
+        batch: usize,
+    ) -> (Vec<bool>, Stroke) {
+        let mut grid = Grid::new();
+        let mut stroke = painting(brush);
+        stroke.seed = seed;
+        for chunk in samples.chunks(batch) {
+            stroke.add(chunk, CANVAS, &mut grid).unwrap();
+        }
+        stroke.finish(CANVAS, &mut grid).unwrap();
+        (grid.painted(), stroke)
+    }
+
+    /// Left to right across the middle of the canvas.
+    fn across() -> Vec<Sample> {
+        (0..=40).map(|i| sample(12.0 + i as f64, 32.0)).collect()
+    }
+
+    #[test]
+    fn random_numbers_are_in_range_and_spread_evenly() {
+        let numbers: Vec<f64> = (0..10_000).map(|i| random(7, i, JITTER)).collect();
+        assert!(numbers.iter().all(|&n| (0.0..1.0).contains(&n)));
+        // Evenly spread: each tenth of the range gets about a tenth.
+        for tenth in 0..10 {
+            let lo = tenth as f64 / 10.0;
+            let share = numbers.iter().filter(|&&n| n >= lo && n < lo + 0.1).count();
+            assert!((850..1150).contains(&share), "tenth {tenth}: {share}");
+        }
+        // Each input matters: another seed, stamp or channel, another number.
+        let n = random(7, 40, JITTER);
+        assert_ne!(n, random(8, 40, JITTER));
+        assert_ne!(n, random(7, 41, JITTER));
+        assert_ne!(n, random(7, 40, SCATTER_ANGLE));
+        assert_eq!(n, random(7, 40, JITTER)); // and the same inputs, the same
+    }
+
+    #[test]
+    fn a_seed_repeats_a_stroke_exactly_whatever_the_batches() {
+        let b = brush(
+            r#"{"tip":[{"x":-0.5,"y":0},{"x":0.5,"y":0}],"size":8,"spacing":0.5,
+                "rotationJitter":90,"scatter":1}"#,
+        );
+        let samples = across();
+        let (one, _) = paint_seeded(b.clone(), 11, &samples, 1);
+        let (seven, _) = paint_seeded(b.clone(), 11, &samples, 7);
+        let (other, _) = paint_seeded(b, 12, &samples, 7);
+        assert_eq!(one, seven);
+        assert_ne!(one, other, "another seed should scatter differently");
+    }
+
+    #[test]
+    fn scatter_stays_within_its_reach() {
+        // Scatter 1.5 of a 4 px stamp: up to 6 px from the path (y = 32),
+        // plus the 1/16 px snap.
+        let b =
+            brush(r#"{"tip":[{"x":0,"y":0,"radius":0.5}],"size":4,"spacing":0.5,"scatter":1.5}"#);
+        let (_, stroke) = paint_seeded(b, 3, &across(), 5);
+        let offsets: Vec<f64> = stroke.stamp_centers.iter().map(|c| c.y - 32.0).collect();
+        assert!(offsets.iter().all(|dy| dy.abs() <= 6.0 + 1.0 / 16.0));
+        // And it does scatter: both ways, and some of them far.
+        assert!(offsets.iter().any(|&dy| dy > 2.0) && offsets.iter().any(|&dy| dy < -2.0));
+    }
+
+    #[test]
+    fn scatter_and_jitter_at_zero_leave_strokes_alone() {
+        // Pressure can bring an amount to 0 (here at full pressure): such
+        // stamps are exactly where and how they'd be without it.
+        let plain = r#"{"tip":[{"x":-0.5,"y":0},{"x":0.5,"y":0.2}],"size":9,"spacing":0.3"#;
+        let zeroed = format!(
+            r#"{plain},"rotationJitter":45,"scatter":2,
+                "pressureJitter":{{"atZero":1,"atFull":0}},
+                "pressureScatter":{{"atZero":1,"atFull":0}}}}"#
+        );
+        let samples = across();
+        assert_eq!(
+            paint_seeded(brush(&format!("{plain}}}")), 5, &samples, 4).0,
+            paint_seeded(brush(&zeroed), 5, &samples, 4).0
+        );
+    }
+
+    #[test]
+    fn rotation_jitter_turns_a_line_tip() {
+        // A horizontal line tip drawn along a horizontal path stays on its
+        // row; jittered up to 90°, its stamps tilt off it.
+        let line = r#"{"tip":[{"x":-0.5,"y":0},{"x":0.5,"y":0}],"size":9,"spacing":2"#;
+        let rows = |painted: &[bool]| {
+            (0..64)
+                .filter(|y| (0..64).any(|x| painted[y * 64 + x]))
+                .count()
+        };
+        let samples = across();
+        let (straight, _) = paint_seeded(brush(&format!("{line}}}")), 9, &samples, 3);
+        let (jittered, _) = paint_seeded(
+            brush(&format!(r#"{line},"rotationJitter":90}}"#)),
+            9,
+            &samples,
+            3,
+        );
+        assert_eq!(rows(&straight), 1);
+        assert!(rows(&jittered) > 3);
+    }
+
+    #[test]
+    fn scattered_single_pixels_are_painted_as_they_are() {
+        // Pixel perfect joins single-pixel stamps into a path and drops
+        // pixels at its L-corners; scattered ones aren't a path, so pixel
+        // perfect leaves them be: the same pixels as with it off.
+        let dots = r#"{"tip":[{"x":0,"y":0,"radius":0.5}],"size":1,"spacing":0.5,"scatter":2"#;
+        let samples = across();
+        let (perfect, _) = paint_seeded(brush(&format!("{dots}}}")), 21, &samples, 6);
+        let (plain, _) = paint_seeded(
+            brush(&format!(r#"{dots},"pixelPerfect":false}}"#)),
+            21,
+            &samples,
+            6,
+        );
+        assert_eq!(perfect, plain);
+        // (Without scatter, pixel perfect does change this stroke's pixels:
+        // so the comparison above is a real one.)
+        let line = r#"{"tip":[{"x":0,"y":0,"radius":0.5}],"size":1,"spacing":0.5"#;
+        let wavy: Vec<Sample> = (0..=40)
+            .map(|i| sample(12.0 + i as f64, 32.0 + (i as f64 * 0.7).sin() * 4.0))
+            .collect();
+        assert_ne!(
+            paint_seeded(brush(&format!("{line}}}")), 0, &wavy, 6).0,
+            paint_seeded(
+                brush(&format!(r#"{line},"pixelPerfect":false}}"#)),
+                0,
+                &wavy,
+                6
+            )
+            .0
+        );
     }
 }

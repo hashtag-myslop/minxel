@@ -102,6 +102,31 @@ describe("BrushLibrary", () => {
     expect(lib.brush("round")?.settings.pressureSize).toEqual(curve);
   });
 
+  it("hands the engine jitter and scatter only when there is some", () => {
+    const lib = new BrushLibrary(core, null);
+    const curve = { atZero: 0.5, atFull: 1, gamma: 1 };
+    // Curves switched on, but no jitter or scatter for them to scale: nothing.
+    lib.updateBrush("round", {
+      settings: {
+        pressureJitter: curve,
+        pressureJitterOn: true,
+        pressureScatter: curve,
+        pressureScatterOn: true,
+      },
+    });
+    const none = lib.resolve("round");
+    expect([
+      none?.rotationJitter,
+      none?.scatter,
+      none?.pressureJitter,
+      none?.pressureScatter,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
+    lib.updateBrush("round", { settings: { rotationJitter: 30, scatter: 0.5 } });
+    const some = lib.resolve("round");
+    expect([some?.rotationJitter, some?.scatter]).toEqual([30, 0.5]);
+    expect([some?.pressureJitter, some?.pressureScatter]).toEqual([curve, curve]);
+  });
+
   it("reads brushes saved before the pressure switches", () => {
     const old = {
       version: 1,

@@ -28,6 +28,7 @@ struct Golden {
     width: u32,
     height: u32,
     batch: usize,
+    seed: u32,
     hashes: Vec<String>,
     brushes: Vec<serde_json::Value>,
     samples: Vec<[f64; 5]>,
@@ -66,7 +67,7 @@ fn golden_output_is_unchanged() {
         let brush = Brush::from_json(&json.to_string()).unwrap();
         let mut doc =
             Document::new(golden.width, golden.height, &[Rgb::from_hex(0x22_2034)]).unwrap();
-        doc.begin_stroke(&brush, 1).unwrap();
+        doc.begin_stroke(&brush, 1, golden.seed).unwrap();
         for batch in samples.chunks(golden.batch) {
             doc.add_samples(batch).unwrap();
         }

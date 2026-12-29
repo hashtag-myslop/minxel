@@ -124,6 +124,12 @@ const DEFAULT_SETTINGS: BrushSettings = {
   pressureSizeOn: false,
   pressureSpacing: FLAT_CURVE,
   pressureSpacingOn: false,
+  rotationJitter: 0,
+  scatter: 0,
+  pressureJitter: FLAT_CURVE,
+  pressureJitterOn: false,
+  pressureScatter: FLAT_CURVE,
+  pressureScatterOn: false,
   pixelPerfect: true,
   ...DEFAULT_TEXTURE,
 };

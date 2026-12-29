@@ -16,7 +16,13 @@
  * Pointer input is deliberately simple. A proper input package (@minxel/input)
  * comes later, and this logic will move there.
  */
-import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } from "@minxel/core";
+import {
+  loadCore,
+  type MinxelCore,
+  type MinxelDocument,
+  randomSeed,
+  type StrokeSample,
+} from "@minxel/core";
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import { applyTheme, LIGHT_THEME, noTapZoom, TAP_MAX_MOVE, TAP_MAX_MS } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
@@ -519,7 +525,8 @@ async function main() {
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     if (switching) return; // leaving this drawing: nothing more gets saved
     act(() => {
-      doc.beginStroke(ui.brush(), ui.color);
+      // A seed of its own: each stroke jitters and scatters afresh.
+      doc.beginStroke(ui.brush(), ui.color, randomSeed());
       stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
     });
     if (stroke) feedStroke([sampleOf(e, e.timeStamp)]);
