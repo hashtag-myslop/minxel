@@ -299,6 +299,28 @@ export class MinxelDocument {
   }
 
   /**
+   * Bucket fill: paint the region around pixel (x, y) (whole numbers) with
+   * a palette index (0 erases). The region is every pixel reachable by
+   * steps up, down, left or right (never diagonally, so a one-pixel
+   * diagonal line holds it in) through the same color, as shown (removed
+   * colors count as their replacements).
+   *
+   * `options.allLayers` false (the default): the region is found in the
+   * active layer alone. True: in everything visible, so lineart on another
+   * layer holds the fill in. Either way only the active layer is painted.
+   * `options.everyPixel`: fill every pixel of the tapped color, connected
+   * or not (default: the connected region).
+   *
+   * Inside an edit (`beginEdit`, then `endEdit` or `cancelEdit`), so a
+   * host can open it on pen-down and take it back if the touch becomes a
+   * pinch. Erasing throws on an alpha-locked layer; filling there only
+   * recolors paint. A point off the canvas fills nothing.
+   */
+  fill(x: number, y: number, color: number, options: FillOptions = {}): void {
+    this.#wasm.fill(x, y, color, options.allLayers ?? false, options.everyPixel ?? false);
+  }
+
+  /**
    * Close the edit. Returns whether any pixel actually changed. An edit that
    * changed nothing acts like `cancelEdit`: nothing is recorded.
    */
@@ -577,4 +599,12 @@ export class MinxelDocument {
  */
 export function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
+}
+
+/** A fill's choices (`MinxelDocument.fill`); both default to false. */
+export interface FillOptions {
+  /** Find the region in everything visible, not just the active layer. */
+  readonly allLayers?: boolean;
+  /** Fill every pixel of the tapped color, not just the connected region. */
+  readonly everyPixel?: boolean;
 }

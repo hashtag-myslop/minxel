@@ -64,6 +64,39 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("fills a region, seeing one layer or all visible ones", () => {
+    const doc = newDoc(); // 16×8
+    // A vertical ink line down column 8 on the first layer.
+    doc.beginEdit();
+    doc.drawLine(8, 0, 8, 7, 1);
+    doc.endEdit();
+    const top = doc.addLayer();
+    const redAt = (x: number) => doc.compositeRgba()[x * 4] === 0xbe;
+    // The new layer alone is empty: the fill covers it, line and all.
+    doc.beginEdit();
+    doc.fill(2, 2, 2);
+    expect(doc.endEdit()).toBe(true);
+    expect([redAt(2), redAt(8), redAt(12)]).toEqual([true, true, true]);
+    doc.undo({ kind: "layer", layerId: top });
+    // Seeing everything visible, the line below holds it to the left.
+    doc.beginEdit();
+    doc.fill(2, 2, 2, { allLayers: true });
+    doc.endEdit();
+    expect([redAt(2), redAt(8), redAt(12)]).toEqual([true, false, false]);
+    // Every pixel of the color seen there, connected or not: the right
+    // side shows nothing too, so it's filled; the line isn't.
+    doc.undo({ kind: "layer", layerId: top });
+    doc.beginEdit();
+    doc.fill(2, 2, 2, { allLayers: true, everyPixel: true });
+    doc.endEdit();
+    expect([redAt(2), redAt(8), redAt(12)]).toEqual([true, false, true]);
+    // Whole pixels only.
+    doc.beginEdit();
+    expect(() => doc.fill(2.5, 2, 2)).toThrow("invalid coordinate");
+    doc.cancelEdit();
+    doc.dispose();
+  });
+
   it("draws, composites, and undoes each chain on its own", () => {
     const doc = newDoc();
     doc.beginEdit();

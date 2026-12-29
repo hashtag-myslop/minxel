@@ -34,6 +34,7 @@
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
 use crate::error::{Error, LayerAction};
+use crate::flood::{FillOptions, flood};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -445,6 +446,44 @@ impl Document {
         self.check_pixel_color(color)?;
         self.check_erase(color)?;
         self.active_mut().draw_line(from, to, color)
+    }
+
+    /// Bucket fill: paint the region around pixel (x, y) with palette index
+    /// `color` (0 erases): every pixel reachable from it by steps up, down,
+    /// left or right through the same color, or every pixel of that color
+    /// anywhere, as `options` say, seeing the active layer or everything
+    /// visible. See `flood` for the rules.
+    ///
+    /// Inside an edit, like `set_pixel` (so a host can open it on pen-down
+    /// and cancel it if the touch turns out to be a pinch). Not during a
+    /// brush stroke; erasing is refused on an alpha-locked layer, and on
+    /// one the region's empty pixels stay empty (only paint is recolored).
+    /// A point off the canvas fills nothing.
+    pub fn fill(&mut self, x: i32, y: i32, color: u8, options: FillOptions) -> Result<(), Error> {
+        self.check_no_stroke()?;
+        self.check_pixel_color(color)?;
+        self.check_erase(color)?;
+        if !self.active().is_editing() {
+            return Err(Error::NoEditInProgress);
+        }
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return Ok(());
+        };
+        if x >= self.width || y >= self.height {
+            return Ok(());
+        }
+        let resolve = self.palette.resolve_table();
+        let active = self.active_index();
+        let size = (self.width, self.height);
+        flood(
+            &mut self.layers,
+            active,
+            &resolve,
+            size,
+            (x, y),
+            color,
+            options,
+        )
     }
 
     /// A pixel write that shows nothing is erasing: refuse it where

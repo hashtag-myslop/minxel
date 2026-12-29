@@ -177,9 +177,13 @@ reach. (Procreate has the same option as "right-hand interface".)
   saved, and problems (a refused edit, a failed save), small, on the bars'
   row (owner, 2026-12-28; it was bottom left). It's centered in the window
   when the bars leave it room, and a long message wraps between them
-  rather than run under one. On narrow screens (phones held upright, under
-  560 px) it takes its own row just under the bars, panels open below
-  it, and the drawing's name ends in "…" so both bars fit.
+  rather than run under one. Which parts show (owner, 2026-12-28):
+  problems always; the view and save info on wider screens unless turned
+  off in settings, and never on narrow ones (phones held upright, 560 px
+  and under), where a problem takes its own row under the bars. The view
+  and save info are always at the top of the drawing menu (⋯ in the title
+  chip) too. On narrow screens the drawing's name ends in "…" so both
+  bars fit.
 - **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
@@ -229,7 +233,19 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   transparent and back), two brush shortcuts. (Since made editable: see
   "Hotbar editing" below.)
 - **Settings** (actions → settings): pixel grid, undo / redo buttons (off by
-  default; for devices without multi-touch), kept in this browser.
+  default; for devices without multi-touch), and the status line (on by
+  default; wider screens only), kept in this browser.
+- **Tool options (owner, 2026-12-28):** a tool with a few switches shows
+  them while it's armed, in a bar just left of the top-right bar (close to
+  the tools, in the corner), pushing the status line over, all on one
+  row. On small screens they go under the top-right bar, in the corner,
+  and panels open below them. Each choice of two is one joined control in
+  a shared border. A ⋯ at the bar's end opens the tool's panel, for
+  settings too big for the bar. The fill tool is the
+  first: **layer · visible** (what it sees; the layer by default) and
+  **connected · every pixel** (how far it reaches; connected by default),
+  remembered in this browser. Its panel ("fill") repeats them in fuller
+  words, and is where pattern and texture fills will go.
 
 **Second round (owner feedback, 2026-12-26):**
 
@@ -265,7 +281,9 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
 **Hotbar editing (2026-12-26):** the hotbar is `<mx-hotbar>`; its contents
 are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 
-- **Shortcuts:** the eyedropper, the eraser, and any brush in the library
+- **Shortcuts:** the eyedropper, the eraser, fill (2026-12-28: a mode,
+  like the eyedropper, the two excluding each other; with the eraser on, a
+  fill erases; choosing a brush leaves it), and any brush in the library
   (shown by its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
   Tapping a brush shortcut also leaves the eraser.
 - **Undo / redo (owner, 2026-12-28):** listed with the tools in "add to

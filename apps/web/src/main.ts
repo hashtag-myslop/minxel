@@ -464,8 +464,14 @@ async function main() {
   //   texture editors, which tap the same way: @minxel/ui touch-gesture.ts).
 
   let penSeen = false;
-  /** The pointer currently drawing, and when its stroke began. */
-  let stroke: { pointerId: number; startTime: number; fromTouch: boolean } | null = null;
+  /**
+   * The pointer currently drawing, and when its stroke began. A press with
+   * the fill tool is a "stroke" too (`fill`): its fill is painted at once,
+   * in an open edit that ends when the pointer lifts, so a finger that
+   * turns out to start a pinch takes it back, as it does a stroke.
+   */
+  let stroke: { pointerId: number; startTime: number; fromTouch: boolean; fill: boolean } | null =
+    null;
   /** Fingers currently down (canvas-local positions), for navigation gestures. */
   const touches = new Map<number, Point>();
   /** Mouse pan in progress. */
@@ -524,12 +530,44 @@ async function main() {
 
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     if (switching) return; // leaving this drawing: nothing more gets saved
+    const fill = ui.fill;
+    if (fill) {
+      act(() => {
+        // The pixel under the press, filled in an edit left open (see `stroke`).
+        const p = renderer.screenToDoc(e.clientX, e.clientY);
+        doc.beginEdit();
+        try {
+          doc.fill(Math.floor(p.x), Math.floor(p.y), ui.color, fill);
+        } catch (error) {
+          doc.cancelEdit(); // refused (say, erasing on an alpha lock): no edit left open
+          throw error; // act() shows it
+        }
+        stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch, fill: true };
+      });
+      return;
+    }
     act(() => {
       // A seed of its own: each stroke jitters and scatters afresh.
       doc.beginStroke(ui.brush(), ui.color, randomSeed());
-      stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
+      stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch, fill: false };
     });
     if (stroke) feedStroke([sampleOf(e, e.timeStamp)]);
+  }
+
+  /**
+   * End the stroke in progress (or a fill's edit): kept, or, with `cancel`,
+   * taken back without a trace.
+   */
+  function finishStroke(cancel: boolean) {
+    const s = stroke;
+    stroke = null;
+    if (!s) return;
+    act(() => {
+      if (s.fill && cancel) doc.cancelEdit();
+      else if (s.fill) doc.endEdit();
+      else if (cancel) doc.cancelStroke();
+      else doc.endStroke();
+    });
   }
 
   /**
@@ -605,14 +643,14 @@ async function main() {
       } else if (stroke?.fromTouch) {
         // A second finger arrived: the first one was starting a gesture, not
         // a stroke. Take the stroke back without leaving history behind.
-        act(() => doc.cancelStroke());
-        stroke = null;
+        finishStroke(true);
       }
     }
   });
 
   canvas.addEventListener("pointermove", (e) => {
     if (stroke && e.pointerId === stroke.pointerId) {
+      if (stroke.fill) return; // a fill is done at the press; moving adds nothing
       // All samples since the last event, not just the latest (see the pen test spike).
       const events = e.getCoalescedEvents?.() ?? [];
       const start = stroke.startTime;
@@ -657,10 +695,9 @@ async function main() {
     if (wasTouch && touches.size === 0) touchGestureEnded();
     if (mousePan?.pointerId === e.pointerId) mousePan = null;
     if (stroke?.pointerId === e.pointerId) {
-      stroke = null;
       // pointercancel means the browser took the pointer away mid-stroke
       // (e.g. a system gesture): abandon the stroke rather than keep half of it.
-      act(() => (e.type === "pointercancel" ? doc.cancelStroke() : doc.endStroke()));
+      finishStroke(e.type === "pointercancel");
     }
   };
   /** The last finger lifted: was it a tap, or the end of a pinch? */
@@ -744,8 +781,20 @@ async function main() {
       shownViewVersion = v.version;
       const degrees = Math.round((v.rotation * 180) / Math.PI);
       $("view").textContent = `${Math.round(v.scale * 100)}%  ${degrees}°`;
+      showInfo();
     }
     requestAnimationFrame(tick);
+  }
+
+  /**
+   * The view and autosave info, copied to the top of the drawing menu (⋯
+   * in the title chip): its place when the status line doesn't show it
+   * (small screens, or turned off; owner, 2026-12-28).
+   */
+  function showInfo() {
+    $("info").textContent = [$("view").textContent, $("saved").textContent]
+      .filter(Boolean)
+      .join(" · ");
   }
 
   // ----- panels ---------------------------------------------------------------
@@ -824,6 +873,7 @@ async function main() {
       await saveDoc(meta, data);
       const kb = Math.round(bytes.length / 1024);
       $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
+      showInfo();
     } catch (error) {
       $("notice").textContent = `autosave failed: ${message(error)}`;
       throw error;
@@ -837,10 +887,7 @@ async function main() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "hidden") return;
     // Mid-stroke? Keep what's drawn so far: finish the stroke, then save.
-    if (stroke) {
-      stroke = null;
-      act(() => doc.endStroke());
-    }
+    finishStroke(false);
     autosave();
   });
   // Backup for browsers that unload without a visibility change.

@@ -16,6 +16,7 @@
 import {
   type Brush,
   type Chain,
+  type FillOptions,
   type LayerLock,
   MAX_BRUSH_SIZE,
   type MinxelCore,
@@ -118,6 +119,12 @@ export interface Interface {
    * shortcuts should wait, as they would change a drawing out of sight.
    */
   readonly busy: boolean;
+  /**
+   * The fill (bucket) tool, if it's armed: a press on the canvas fills
+   * instead of drawing, with these choices (its options bar). Null when it
+   * isn't armed.
+   */
+  readonly fill: FillOptions | null;
 }
 
 /**
@@ -143,6 +150,18 @@ const wrapDegrees = (degrees: number) => ((((Math.round(degrees) + 180) % 360) +
 interface Settings {
   grid: boolean;
   undoButtons: boolean;
+  /**
+   * Whether the fill tool finds its region in everything visible rather
+   * than the selected layer alone (owner, 2026-12-28: the layer by default;
+   * both are useful).
+   */
+  fillAllLayers: boolean;
+  /** Whether the fill tool fills every pixel of the tapped color, not just
+   * the connected area (owner, 2026-12-28; off by default). */
+  fillEveryPixel: boolean;
+  /** Whether the status line shows the view and autosave info on wider
+   * screens (owner, 2026-12-28; on by default). Problems show regardless. */
+  statusLine: boolean;
   /** Hotbar shortcut ids, top first (hotbar.ts). Cleaned before use. */
   hotbar: string[];
   /** The brush studio's folded editor sections (brush-studio.ts). */
@@ -153,6 +172,9 @@ function loadSettings(): Settings {
   const defaults: Settings = {
     grid: true,
     undoButtons: false,
+    fillAllLayers: false,
+    fillEveryPixel: false,
+    statusLine: true,
     hotbar: [...DEFAULT_HOTBAR],
     studioFolded: [],
   };
@@ -200,6 +222,12 @@ export function createInterface(host: InterfaceHost): Interface {
   let size = library.brush(brushId)?.settings.size ?? 12;
   let rotation = 0;
   let eyedropper = false;
+  /**
+   * Whether the fill tool is armed. A mode like the eyedropper (the two
+   * exclude each other), but it keeps the color: with the eraser, a fill
+   * erases. Choosing a brush leaves it, as it leaves the eyedropper.
+   */
+  let filling = false;
   const settings = loadSettings();
   const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -212,6 +240,7 @@ export function createInterface(host: InterfaceHost): Interface {
     actions: el<Panel>("actions-panel"),
     settings: el<Panel>("settings-panel"),
     hotbarAdd: el<Panel>("hotbar-panel"),
+    fill: el<Panel>("fill-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");
@@ -241,6 +270,7 @@ export function createInterface(host: InterfaceHost): Interface {
     size = b.settings.size;
     sizeSlider.value = sliderFrom(size, maxSize);
     eyedropper = false;
+    filling = false;
     render();
   }
   brushes.addEventListener("tile-select", (e) =>
@@ -363,6 +393,18 @@ export function createInterface(host: InterfaceHost): Interface {
       active: () => eyedropper,
       use: () => {
         eyedropper = !eyedropper;
+        if (eyedropper) filling = false;
+      },
+    },
+    // A press on the canvas fills the region there (main.ts); see
+    // `filling`.
+    fill: {
+      label: "fill",
+      icon: "fill",
+      active: () => filling,
+      use: () => {
+        filling = !filling;
+        if (filling) eyedropper = false;
       },
     },
     eraser: {
@@ -406,7 +448,7 @@ export function createInterface(host: InterfaceHost): Interface {
   function slotFor(id: string): HotbarSlot {
     const target = shortcutBrush(id);
     if (target !== null) {
-      const active = brushId === target && color !== 0 && !eyedropper;
+      const active = brushId === target && color !== 0 && !eyedropper && !filling;
       const name = library.brush(target)?.name ?? target;
       return { id, label: `${name} brush`, image: pictureOf(target), active };
     }
@@ -742,6 +784,41 @@ export function createInterface(host: InterfaceHost): Interface {
     }
   });
 
+  // ----- tool options -------------------------------------------------------------
+  // While a tool with a few switches is armed (the fill tool, so far), its
+  // options show in the top row's middle (owner, 2026-12-28), and ⋯ there
+  // opens its panel, for what doesn't fit (pattern fills, later). The
+  // panel shows the same switches, with fuller words.
+
+  /** Change the fill's choices, from either place, and keep them. */
+  function setFill(change: Partial<Pick<Settings, "fillAllLayers" | "fillEveryPixel">>) {
+    Object.assign(settings, change);
+    saveSettings();
+    render();
+  }
+  const toolOptions = el("tool-options");
+  toolOptions.addEventListener("click", (e) => {
+    const button = (e.target as Element).closest<HTMLElement>("button[role=radio]");
+    if (button?.dataset.fillSees) setFill({ fillAllLayers: button.dataset.fillSees === "visible" });
+    if (button?.dataset.fillReach)
+      setFill({ fillEveryPixel: button.dataset.fillReach === "every" });
+  });
+  el("fill-more").onclick = () => group.toggle(panels.fill);
+  const fillVisible = el<Toggle>("fill-visible-toggle");
+  const fillEvery = el<Toggle>("fill-every-toggle");
+  fillVisible.addEventListener("switch", (e) =>
+    setFill({ fillAllLayers: (e as CustomEvent<{ on: boolean }>).detail.on }),
+  );
+  fillEvery.addEventListener("switch", (e) =>
+    setFill({ fillEveryPixel: (e as CustomEvent<{ on: boolean }>).detail.on }),
+  );
+
+  const statusToggle = el<Toggle>("status-toggle");
+  statusToggle.addEventListener("switch", (e) => {
+    settings.statusLine = (e as CustomEvent<{ on: boolean }>).detail.on;
+    saveSettings();
+    render();
+  });
   const gridToggle = el<Toggle>("grid-toggle");
   gridToggle.addEventListener("switch", (e) => {
     settings.grid = (e as CustomEvent<{ on: boolean }>).detail.on;
@@ -892,6 +969,22 @@ export function createInterface(host: InterfaceHost): Interface {
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
+    // The armed tool's options (only the fill tool has any, so far).
+    toolOptions.hidden = !filling;
+    document.body.classList.toggle("tool-options", filling);
+    if (!filling) panels.fill.open = false;
+    const sees = settings.fillAllLayers ? "visible" : "layer";
+    const reach = settings.fillEveryPixel ? "every" : "connected";
+    for (const b of toolOptions.querySelectorAll<HTMLElement>("button[role=radio]")) {
+      const chosen = b.dataset.fillSees
+        ? b.dataset.fillSees === sees
+        : b.dataset.fillReach === reach;
+      b.setAttribute("aria-checked", String(chosen));
+    }
+    statusToggle.on = settings.statusLine;
+    document.body.classList.toggle("status-off", !settings.statusLine);
+    fillVisible.on = settings.fillAllLayers;
+    fillEvery.on = settings.fillEveryPixel;
     el("undo-redo").hidden = !settings.undoButtons;
     undoRedoRemove.hidden = !hotbar.editing;
     // Each pair greys out when its history has nothing it may undo or redo.
@@ -949,6 +1042,11 @@ export function createInterface(host: InterfaceHost): Interface {
     render,
     get busy() {
       return studio.isOpen;
+    },
+    get fill() {
+      return filling
+        ? { allLayers: settings.fillAllLayers, everyPixel: settings.fillEveryPixel }
+        : null;
     },
   };
 }

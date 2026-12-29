@@ -26,7 +26,9 @@
 //!   TypeScript wrapper (packages/core) assembles them into objects.
 
 use minxel_core::brush::{Brush, Sample};
-use minxel_core::{Chain, Document, Error, LayerId, Lock, Rgb};
+use minxel_core::{
+    Chain, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock, Rgb,
+};
 use wasm_bindgen::prelude::*;
 
 /// Returns minxel-core's version string.
@@ -473,6 +475,36 @@ impl WasmDocument {
         let to = (int(x1, "coordinate")?, int(y1, "coordinate")?);
         self.inner
             .draw_line(from, to, int(color, "palette index")?)
+            .map_err(js)
+    }
+
+    /// Bucket fill at pixel (x, y), inside an edit. `all_layers`: find the
+    /// region in everything visible, not just the active layer.
+    /// `every_pixel`: fill every pixel of the tapped color, not just the
+    /// connected region.
+    pub fn fill(
+        &mut self,
+        x: f64,
+        y: f64,
+        color: f64,
+        all_layers: bool,
+        every_pixel: bool,
+    ) -> Result<(), JsError> {
+        let options = FillOptions {
+            source: if all_layers {
+                FillSource::Visible
+            } else {
+                FillSource::Layer
+            },
+            extent: if every_pixel {
+                FillExtent::Everywhere
+            } else {
+                FillExtent::Connected
+            },
+        };
+        let (x, y) = (int(x, "coordinate")?, int(y, "coordinate")?);
+        self.inner
+            .fill(x, y, int(color, "palette index")?, options)
             .map_err(js)
     }
 

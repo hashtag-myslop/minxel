@@ -32,11 +32,15 @@ export class Toggle extends LitElement {
         align-items: center;
         justify-content: space-between;
         width: 100%;
+        gap: 8px;
         padding: 7px 8px;
         font-size: 14px;
         color: var(--mx-text-strong);
+        /* A label too long for one line wraps flush left, as it starts. */
+        text-align: left;
       }
       .box {
+        flex: none; /* a long label never squeezes the box */
         width: 16px;
         height: 16px;
         box-shadow: inset 0 0 0 2px var(--mx-slate);

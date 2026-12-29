@@ -68,7 +68,8 @@
        (When one bar is wider than half of what's left, its column keeps its
        own width and the middle shifts toward the other side. A word too
        long for the middle breaks rather than spill under a bar: #status's
-       overflow-wrap.) */
+       overflow-wrap.) The right column also holds the armed tool's options
+       (#tool-options), beside its bar, so they push the middle over. */
     #top {
       position: fixed;
       top: max(6px, env(safe-area-inset-top));
@@ -102,11 +103,29 @@
        status line in one row: the bars share the row, the left one giving
        up room by shortening the drawing's name (#doc-name), and the status
        line takes a row of its own just under them, still centered. */
+    /* Each in its own column, whether or not the others show (a hidden
+       status line mustn't let the right side slide into the middle). */
+    .bar.left { grid-column: 1; }
+    #status { grid-column: 2; }
+    #top-right {
+      grid-column: 3;
+      justify-self: end;
+      display: flex;
+      align-items: start;
+      gap: 6px;
+      min-width: 0;
+    }
     @media (max-width: 560px) {
       #top { grid-template-columns: minmax(0, 1fr) max-content; }
       /* No wider than its column, so the name inside it shrinks. */
       .bar.left { max-width: 100%; }
-      #status { grid-row: 2; grid-column: 1 / -1; }
+      /* The right bar stays in the top row; tool options go under it, in
+         the corner (too wide for the row), and a problem under those. */
+      #top-right { display: contents; }
+      .bar.left { grid-row: 1; grid-column: 1; }
+      .bar.right { grid-row: 1; grid-column: 2; }
+      #tool-options { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
+      #status { grid-row: 3; grid-column: 1 / -1; }
     }
     /* Top right is all buttons, no glass: each stands on its own shadow. */
     .bar.right > * { box-shadow: var(--mx-shadow); }
@@ -229,15 +248,43 @@
     /* Wider by a lock button (and its gap), so layer names keep their room.
        (Still fits beside the side bar on a 360 px phone.) */
     #layers-panel { width: 304px; }
-    /* Narrow screens put the status line in a row under the bars (#top):
-       panels open below it, by one line (17px) and the gap, so they don't
-       sit under it, or a problem shown there. (A longer, wrapped message
-       shows over a panel's top edge: #top is above the panels.) */
+
+    /* ----- the armed tool's options: a bar beside the right one ----- */
+    #tool-options {
+      padding: 0 0 0 6px;
+      gap: 8px; /* the pairs well apart; each pair's own buttons touch */
+      max-width: 100%;
+    }
+    #tool-options[hidden] { display: none; }
+    /* A choice of two (owner, 2026-12-28: the two sides must read as one
+       control): joined buttons inside one slate border, the chosen one
+       lit (slate, as an armed hotbar tool). */
+    .segments { display: flex; border: 1px solid var(--mx-slate); }
+    .segments button {
+      height: 26px; /* (inside the 1 px border: 28 in all, as before) */
+      padding: 0 7px;
+      border: none;
+      font-family: var(--mx-font-small);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mx-slate);
+      background: var(--mx-paper);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .segments button[aria-checked="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    /* Narrow screens put tool options in a row of their own: panels open
+       below it. */
     @media (max-width: 560px) {
-      mx-panel {
-        top: calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px + 17px + 6px);
-        max-height: calc(100vh - 113px);
+      body.tool-options mx-panel {
+        top: calc(max(6px, env(safe-area-inset-top)) + 2 * var(--mx-tap) + 12px);
       }
+    }
+    .panel-note {
+      margin: 8px;
+      font-family: var(--mx-font-small);
+      font-size: 11px;
+      color: var(--mx-slate);
     }
 
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
@@ -249,8 +296,6 @@
       /* Break even inside a word (a long file name in "couldn't import
          …") if that's what it takes to stay in its column. */
       overflow-wrap: anywhere;
-      /* One line is exactly 17px tall (13 + the padding): narrow screens
-         leave that much room for it above the panels (mx-panel below). */
       line-height: 13px;
       padding: 2px 6px;
       font-family: var(--mx-font-small);
@@ -260,6 +305,17 @@
     }
     #status .error { color: #b3261e; }
     #status span:empty { display: none; }
+    /* What shows (owner, 2026-12-28): problems always; the view and save
+       info only on wider screens with the setting on (body.status-off when
+       it's off; it's in the drawing menu anyway). With nothing to show,
+       the box goes too. */
+    @media (max-width: 560px) { #status .info { display: none; } }
+    body.status-off #status .info { display: none; }
+    #status { display: none; }
+    #status:has(> .error:not(:empty)) { display: block; }
+    @media (min-width: 561px) {
+      body:not(.status-off) #status:has(> .info:not(:empty)) { display: block; }
+    }
 
     /* ----- the brush studio: a full-window panel, three columns ----- */
     #studio {
@@ -625,14 +681,34 @@
       <span id="doc-name"></span>
     </div>
 
-    <!-- Top middle: the view (zoom, turn), when it last saved, and problems. -->
-    <div id="status" class="glass"><span id="view"></span> <span id="saved"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
+    <!-- Top middle: the view (zoom, turn), when it last saved, and
+         problems. The view and save info (`.info`) only on wider screens,
+         and not if turned off in settings; problems always. -->
+    <div id="status" class="glass"><span id="view" class="info"></span> <span id="saved" class="info"></span> <span id="error" class="error"></span> <span id="notice" class="error"></span></div>
 
-    <!-- Top right: what you draw with. -->
-    <div class="bar right">
-      <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
-      <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
-      <button id="current-color" title="palette"></button>
+    <!-- Top right: the armed tool's options, if it has any, beside what
+         you draw with (owner, 2026-12-28: close to the tools, in the
+         corner; on wide screens they push the status line over). -->
+    <div id="top-right">
+      <!-- The fill tool's: what it sees, how far it reaches, and ⋯ for
+           its panel (interface.ts). -->
+      <div id="tool-options" class="bar glass" hidden>
+        <div class="segments" role="radiogroup" aria-label="what the fill sees">
+          <button role="radio" data-fill-sees="layer" title="find the area in the selected layer">layer</button>
+          <button role="radio" data-fill-sees="visible" title="find the area in all visible layers">visible</button>
+        </div>
+        <div class="segments" role="radiogroup" aria-label="how far the fill reaches">
+          <button role="radio" data-fill-reach="connected" title="fill the connected area">connected</button>
+          <button role="radio" data-fill-reach="every" title="fill every pixel of the color">every pixel</button>
+        </div>
+        <mx-icon-button id="fill-more" icon="more" quiet label="fill settings"></mx-icon-button>
+      </div>
+      <!-- What you draw with. -->
+      <div class="bar right">
+        <mx-icon-button id="open-layers" icon="layers" label="layers"></mx-icon-button>
+        <mx-icon-button id="open-brushes" icon="brush" label="brushes"></mx-icon-button>
+        <button id="current-color" title="palette"></button>
+      </div>
     </div>
   </header>
 
@@ -682,6 +758,8 @@
   </mx-panel>
 
   <mx-panel id="actions-panel" heading="drawing">
+    <!-- The view and autosave info (main.ts `showInfo`), always here. -->
+    <p id="info" class="panel-note"></p>
     <mx-menu id="actions-menu"></mx-menu>
   </mx-panel>
 
@@ -694,6 +772,16 @@
     <mx-menu id="settings-menu"></mx-menu>
     <mx-toggle id="grid-toggle" label="pixel grid"></mx-toggle>
     <mx-toggle id="undo-toggle" label="undo / redo buttons"></mx-toggle>
+    <!-- Wider screens only: small ones never show it (but problems). -->
+    <mx-toggle id="status-toggle" label="status line (view, autosave)"></mx-toggle>
+  </mx-panel>
+
+  <!-- The fill tool's settings, from ⋯ on its options bar: room for the
+       ones too big for the bar (pattern fills, later). -->
+  <mx-panel id="fill-panel" heading="fill">
+    <mx-toggle id="fill-visible-toggle" label="see all visible layers"></mx-toggle>
+    <mx-toggle id="fill-every-toggle" label="every pixel of the color"></mx-toggle>
+    <p class="panel-note">Pattern and texture fills will live here.</p>
   </mx-panel>
 
   <input type="file" id="file-input" hidden>
