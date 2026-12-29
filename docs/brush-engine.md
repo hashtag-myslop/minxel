@@ -191,7 +191,8 @@ path (a gap, which never forms an L).
 ## 8. Dynamics, rotation and the stroke path (Decided 2026-12-25)
 
 - **Pressure dynamics** for the first versions: pressure → **size**,
-  pressure → **stamp density** (spacing), and later pressure → **rotation
+  pressure → **spacing** (a multiplier; until 2026-12-28 a stamp density,
+  the other way up), and later pressure → **rotation
   jitter** and → **scatter** (separate controls, with textures). Each
   through an adjustable curve.
 - **Brush rotation is manual**: a thumb slider, later mappable to external

@@ -13,7 +13,7 @@
     "e2a0acceff136a86",
     "1f62f908ce73780c",
     "1cf4d2d915f0e754",
-    "e7144c21e2ef72d7",
+    "b8d1e3a28178662f",
     "5c2e3d18036dba57",
     "3b1db6c15266a1e5",
     "7099741554c3a8ce",
@@ -189,10 +189,10 @@
         "atFull": 1,
         "gamma": 0.7
       },
-      "pressureDensity": {
+      "pressureSpacing": {
         "atZero": 1,
-        "atFull": 6,
-        "gamma": 1.5
+        "atFull": 0.2,
+        "gamma": 0.6
       }
     },
     {

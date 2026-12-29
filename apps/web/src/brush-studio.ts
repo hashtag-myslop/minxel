@@ -15,7 +15,7 @@
  *     tile, and x / y offsets in whole texels for tile; docs/brush-engine.md
  *     §6); shape (the
  *     cage: the tip's rotation inside it, width, height); stroke
- *     (size, spacing, pixel perfect); pressure (→ size and → density, each
+ *     (size, spacing, pixel perfect); pressure (→ size and → spacing, each
  *     switchable without losing its curve, its controls folding away when
  *     off).
  *   - a **tip**: its name and the tip editor (the pad lists the brushes
@@ -395,7 +395,7 @@ export function createStudio(host: StudioHost): Studio {
   // Pressure: a switch each (off keeps the curve), and three sliders.
   const PRESSURE = [
     { which: "size", curve: "pressureSize", on: "pressureSizeOn" },
-    { which: "density", curve: "pressureDensity", on: "pressureDensityOn" },
+    { which: "spacing", curve: "pressureSpacing", on: "pressureSpacingOn" },
   ] as const;
   for (const p of PRESSURE) {
     el<Toggle>(`studio-p${p.which}-on`).addEventListener("switch", (e) => {

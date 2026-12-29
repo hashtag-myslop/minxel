@@ -341,6 +341,14 @@
       margin: 0 var(--mx-sheet-side) var(--mx-gap);
     }
     .studio-group { padding-bottom: 2px; }
+    /* A little headroom above the first setting of a section that has
+       just rolled out (owner, 2026-12-28), so it doesn't sit tight under
+       the header. (Sections of boxes give each box the same.) */
+    .studio-section-body.studio-group,
+    .studio-boxes > .studio-group { padding-top: 6px; }
+    /* Boxes in a section stand further apart than a section's edge from
+       the next header's: they're separate settings, side by side. */
+    .studio-boxes > .studio-group:not(:last-child) { margin-bottom: calc(2 * var(--mx-gap)); }
     .studio-buttons { display: inline-flex; gap: var(--mx-gap); flex-wrap: wrap; }
     .studio-buttons button {
       font: inherit;
@@ -807,20 +815,26 @@
 
           <div class="studio-section" data-section="pressure">
             <h3><button class="studio-fold"><span class="studio-fold-icon"></span>pressure</button></h3>
-            <div class="studio-section-body studio-group">
-              <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
-              <div id="studio-psize-body">
-                <mx-curve id="studio-psize-curve"></mx-curve>
-                <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-                <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
-                <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+            <!-- One box per dynamic, the glass between them (owner: they
+                 ran together in one). -->
+            <div class="studio-section-body studio-boxes">
+              <div class="studio-group">
+                <mx-toggle id="studio-psize-on" label="pressure → size"></mx-toggle>
+                <div id="studio-psize-body">
+                  <mx-curve id="studio-psize-curve"></mx-curve>
+                  <mx-range id="studio-psize-zero" label="light pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-psize-full" label="full pressure" min="0" max="2" step="0.05" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-psize-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+                </div>
               </div>
-              <mx-toggle id="studio-pdensity-on" label="pressure → density"></mx-toggle>
-              <div id="studio-pdensity-body">
-                <mx-curve id="studio-pdensity-curve" max="8"></mx-curve>
-                <mx-range id="studio-pdensity-zero" label="light pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-                <mx-range id="studio-pdensity-full" label="full pressure" min="0" max="8" step="0.1" digits="1" unit="×"></mx-range>
-                <mx-range id="studio-pdensity-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+              <div class="studio-group">
+                <mx-toggle id="studio-pspacing-on" label="pressure → spacing"></mx-toggle>
+                <div id="studio-pspacing-body">
+                  <mx-curve id="studio-pspacing-curve" max="4"></mx-curve>
+                  <mx-range id="studio-pspacing-zero" label="light pressure" min="0" max="4" step="0.01" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pspacing-full" label="full pressure" min="0" max="4" step="0.01" digits="2" unit="×"></mx-range>
+                  <mx-range id="studio-pspacing-gamma" label="curve" min="0.2" max="5" step="0.05" digits="2" log></mx-range>
+                </div>
               </div>
             </div>
           </div>

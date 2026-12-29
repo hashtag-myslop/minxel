@@ -81,14 +81,14 @@ export interface BrushSettings {
   readonly squashX: number;
   readonly squashY: number;
   /**
-   * Pressure → size and → density multipliers, and whether each is on.
+   * Pressure → size and → spacing multipliers, and whether each is on.
    * Off ignores the curve but keeps it (owner: switching pressure off is
    * a shortcut, and mustn't wipe the curve).
    */
   readonly pressureSize: PressureCurve;
   readonly pressureSizeOn: boolean;
-  readonly pressureDensity: PressureCurve;
-  readonly pressureDensityOn: boolean;
+  readonly pressureSpacing: PressureCurve;
+  readonly pressureSpacingOn: boolean;
   readonly pixelPerfect: boolean;
   /**
    * How the brush lays its texture on (docs/brush-engine.md §6), and how
@@ -388,7 +388,7 @@ export class BrushLibrary {
       pixelPerfect: s.pixelPerfect,
       // Left out when off: the engine reads a missing curve as "none".
       ...(s.pressureSizeOn ? { pressureSize: s.pressureSize } : {}),
-      ...(s.pressureDensityOn ? { pressureDensity: s.pressureDensity } : {}),
+      ...(s.pressureSpacingOn ? { pressureSpacing: s.pressureSpacing } : {}),
       ...(texture ? { texture: laidOn(texture, s) } : {}),
     };
   }
@@ -867,6 +867,19 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
+/**
+ * An old pressure → density curve (2 = stamps twice as close) as the
+ * pressure → spacing curve it became (2 = twice as far apart): spacing is
+ * 1 / density, exactly so at light and full pressure. In between it's
+ * close, not exact (one over a curve isn't a curve of the same kind); the
+ * gamma is kept. Density 0 (or near it) meant as far apart as the engine
+ * went; spacing stops at 10×, the engine's limit.
+ */
+export function spacingFromDensity(c: PressureCurve): PressureCurve {
+  const flip = (density: number) => Math.min(10, 1 / Math.max(density, 0.1));
+  return { atZero: flip(c.atZero), atFull: flip(c.atFull), gamma: c.gamma ?? 1 };
+}
+
 function isCurve(v: unknown): v is PressureCurve {
   return isRecord(v) && isNumber(v.atZero) && isNumber(v.atFull);
 }
@@ -898,7 +911,9 @@ function isTip(v: unknown): v is TipAsset {
  * becomes a flat curve, switched off. (That shape only existed during this
  * feature's first test round, but it's in the owner's test devices'
  * storage, so it's read rather than dropped.) Brushes saved before
- * textures get the default texture settings.
+ * textures get the default texture settings. Brushes saved before
+ * 2026-12-28 have a pressure → *density* curve, which becomes pressure →
+ * spacing (`spacingFromDensity`).
  */
 function asBrush(v: unknown): BrushAsset | null {
   if (!isRecord(v) || !isRecord(v.settings)) return null;
@@ -910,9 +925,18 @@ function asBrush(v: unknown): BrushAsset | null {
     (v.texture === null || typeof v.texture === "string") &&
     ["size", "spacing", "innerRotation", "squashX", "squashY"].every((k) => isNumber(s[k])) &&
     (s.pressureSize === null || isCurve(s.pressureSize)) &&
-    (s.pressureDensity === null || isCurve(s.pressureDensity)) &&
+    (s.pressureSpacing === undefined
+      ? s.pressureDensity === null || isCurve(s.pressureDensity)
+      : isCurve(s.pressureSpacing)) &&
     typeof s.pixelPerfect === "boolean";
   if (!ok) return null;
+  // Today's spacing curve, or the old density one turned into it.
+  const spacing = isCurve(s.pressureSpacing)
+    ? { curve: s.pressureSpacing, on: s.pressureSpacingOn }
+    : {
+        curve: isCurve(s.pressureDensity) ? spacingFromDensity(s.pressureDensity) : null,
+        on: s.pressureDensityOn,
+      };
   const curve = (c: unknown) => (isCurve(c) ? c : FLAT_CURVE);
   const on = (flag: unknown, c: unknown) => (typeof flag === "boolean" ? flag : c !== null);
   return {
@@ -921,8 +945,8 @@ function asBrush(v: unknown): BrushAsset | null {
       ...(s as unknown as BrushSettings),
       pressureSize: curve(s.pressureSize),
       pressureSizeOn: on(s.pressureSizeOn, s.pressureSize),
-      pressureDensity: curve(s.pressureDensity),
-      pressureDensityOn: on(s.pressureDensityOn, s.pressureDensity),
+      pressureSpacing: curve(spacing.curve),
+      pressureSpacingOn: on(spacing.on, spacing.curve),
       textureMode: isMode(s.textureMode) ? s.textureMode : DEFAULT_TEXTURE.textureMode,
       textureScale: isNumber(s.textureScale) ? s.textureScale : DEFAULT_TEXTURE.textureScale,
       textureTurns: isNumber(s.textureTurns) ? s.textureTurns : DEFAULT_TEXTURE.textureTurns,

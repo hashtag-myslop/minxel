@@ -294,9 +294,9 @@ impl Stroke {
     /// for line tips (hatching).
     fn spacing(&self, pressure: f64) -> f64 {
         let size = self.brush.size * self.brush.pressure_size.apply(pressure);
-        let density = self.brush.pressure_density.apply(pressure).max(0.01);
+        let by_pressure = self.brush.pressure_spacing.apply(pressure);
         let width = (size * self.band.width).max(1.0);
-        (self.brush.spacing * width / density).max(MIN_SPACING_PX)
+        (self.brush.spacing * width * by_pressure).max(MIN_SPACING_PX)
     }
 
     /// Paint one stamp: the tip, through the cage, rotated, sized and moved
@@ -635,7 +635,7 @@ mod tests {
             size,
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
-            pressure_density: PressureCurve::default(),
+            pressure_spacing: PressureCurve::default(),
             pixel_perfect: true,
             texture: None,
         }

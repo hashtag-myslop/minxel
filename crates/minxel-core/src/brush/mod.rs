@@ -123,9 +123,13 @@ pub struct Brush {
     /// Pressure → size multiplier.
     #[serde(default)]
     pub pressure_size: PressureCurve,
-    /// Pressure → stamp density multiplier (2 = stamps twice as close).
+    /// Pressure → spacing multiplier (2 = stamps twice as far apart, 0.5 =
+    /// twice as close). Until 2026-12-28 this was a *density* multiplier,
+    /// the other way up (owner: both should just say spacing); no brush
+    /// description was ever stored, so nothing needed converting here (the
+    /// app's brush library converts its saved brushes).
     #[serde(default)]
-    pub pressure_density: PressureCurve,
+    pub pressure_spacing: PressureCurve,
     /// "Pixel perfect" (default on): stamps that paint a single pixel (a
     /// 1-px brush, or stamps up to 2 px across that happen to, as in a
     /// tapering tail) are drawn as a clean pixel path, with L-shaped corners
@@ -318,7 +322,7 @@ impl Brush {
         if !within(self.spacing, 0.01, 10.0) {
             return bad("spacing must be between 0.01 and 10");
         }
-        for curve in [self.pressure_size, self.pressure_density] {
+        for curve in [self.pressure_size, self.pressure_spacing] {
             if !within(curve.at_zero, 0.0, 10.0)
                 || !within(curve.at_full, 0.0, 10.0)
                 || !within(curve.gamma, 0.1, 10.0)
@@ -395,7 +399,7 @@ mod tests {
             size: 10.0,
             spacing: 0.1,
             pressure_size: PressureCurve::default(),
-            pressure_density: PressureCurve::default(),
+            pressure_spacing: PressureCurve::default(),
             pixel_perfect: true,
             texture: None,
         }

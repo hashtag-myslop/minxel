@@ -339,7 +339,8 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     tips tab); texture (tiles, "solid" first; "edit this texture"; how
     it's laid on, below); shape (tip rotation, width,
     height); stroke (size, spacing from 0.01, pixel perfect); pressure →
-    size and → density, each switchable: off ignores the curve but keeps
+    size and → spacing (owner, 2026-12-28: was "density", the other way
+    up; both say spacing now), each switchable: off ignores the curve but keeps
     it (owner: a future shortcut), and folds its controls away.
   - a **tip**: name and the tip editor (the pad lists the brushes using
     it, so no "used by" line). Several shapes or single-pixel polylines per

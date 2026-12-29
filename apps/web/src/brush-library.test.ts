@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   BrushLibrary,
   type BrushStorage,
+  spacingFromDensity,
   type TextureAsset,
   type TextureStorage,
 } from "./brush-library";
@@ -126,8 +127,49 @@ describe("BrushLibrary", () => {
     };
     const lib = new BrushLibrary(core, memory({ "minxel-brush-library": JSON.stringify(old) }));
     const s = lib.brush("b")?.settings;
-    expect([s?.pressureSizeOn, s?.pressureDensityOn]).toEqual([true, false]);
-    expect(s?.pressureDensity).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
+    expect([s?.pressureSizeOn, s?.pressureSpacingOn]).toEqual([true, false]);
+    expect(s?.pressureSpacing).toEqual({ atZero: 1, atFull: 1, gamma: 1 });
+  });
+
+  it("turns a saved pressure → density curve into pressure → spacing", () => {
+    // Before 2026-12-28 the curve was a density (2 = twice as close).
+    const saved = (settings: object) => ({
+      version: 1,
+      tips: [{ id: "round", name: "round", points: [{ x: 0, y: 0, radius: 0.5 }] }],
+      brushes: [
+        {
+          id: "b",
+          name: "b",
+          tip: "round",
+          texture: null,
+          settings: {
+            size: 5,
+            spacing: 2.5,
+            innerRotation: 0,
+            squashX: 1,
+            squashY: 1,
+            pressureSize: { atZero: 1, atFull: 1, gamma: 1 },
+            pressureSizeOn: false,
+            pixelPerfect: true,
+            ...settings,
+          },
+        },
+      ],
+    });
+    const store = memory({
+      "minxel-brush-library": JSON.stringify(
+        saved({ pressureDensity: { atZero: 1, atFull: 4, gamma: 1.5 }, pressureDensityOn: true }),
+      ),
+    });
+    const s = new BrushLibrary(core, store).brush("b")?.settings;
+    expect(s?.pressureSpacingOn).toBe(true);
+    expect(s?.pressureSpacing).toEqual({ atZero: 1, atFull: 0.25, gamma: 1.5 });
+    // Density 0 meant as sparse as could be: the engine's 10×.
+    expect(spacingFromDensity({ atZero: 0, atFull: 2 })).toEqual({
+      atZero: 10,
+      atFull: 0.5,
+      gamma: 1,
+    });
   });
 
   it("writes on flush only when something changed (another tab may have saved)", () => {
