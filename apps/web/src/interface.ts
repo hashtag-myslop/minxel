@@ -21,6 +21,7 @@ import {
   type FillSource,
   type LayerLock,
   MAX_BRUSH_SIZE,
+  MAX_FILL_GAP,
   type MinxelCore,
   type MinxelDocument,
 } from "@minxel/core";
@@ -38,6 +39,7 @@ import {
   type Palette,
   type Panel,
   PanelGroup,
+  type Range,
   type Tile,
   type Tiles,
   type Toggle,
@@ -161,6 +163,10 @@ interface Settings {
   /** How far the fill tool reaches: the connected area, or every pixel of
    * the tapped color (owner, 2026-12-28; connected by default). */
   fillExtent: FillExtent;
+  /** Whether the fill tool closes small gaps in lines (owner, 2026-12-29;
+   * off by default), and the widest it closes, in pixels. */
+  fillCloseGaps: boolean;
+  fillGapSize: number;
   /** Whether the status line shows the view and autosave info on wider
    * screens (owner, 2026-12-28; on by default). Problems show regardless. */
   statusLine: boolean;
@@ -179,6 +185,8 @@ function loadSettings(): Settings {
     undoButtons: false,
     fillSource: "layer",
     fillExtent: "connected",
+    fillCloseGaps: false,
+    fillGapSize: 4,
     statusLine: true,
     hotbar: [...DEFAULT_HOTBAR],
     studioFolded: [],
@@ -827,6 +835,29 @@ export function createInterface(host: InterfaceHost): Interface {
       setToolOption(toggle.dataset.setting, on ? toggle.dataset.on : toggle.dataset.off);
     });
   }
+  // Closing gaps, in the fill panel: on or off, and how wide. (Not on the
+  // bar: owner, 2026-12-29.)
+  const gapsToggle = el<Toggle>("fill-gaps-toggle");
+  const gapSize = el<Range>("fill-gap-size");
+  gapSize.max = MAX_FILL_GAP;
+  gapsToggle.addEventListener("switch", (e) => {
+    settings.fillCloseGaps = (e as CustomEvent<{ on: boolean }>).detail.on;
+    saveSettings();
+    render();
+  });
+  gapSize.addEventListener("range-change", (e) => {
+    settings.fillGapSize = (e as CustomEvent<{ value: number }>).detail.value;
+    saveSettings();
+    render();
+  });
+  /** The gap size setting, whole and in range (it comes from storage). */
+  const gapSizeSetting = () => {
+    const size = Math.round(Number(settings.fillGapSize));
+    return Number.isFinite(size) ? Math.min(Math.max(size, 1), MAX_FILL_GAP) : 4;
+  };
+  /** The widest gap a fill closes now: 0 when closing gaps is off. */
+  const closeGaps = () => (settings.fillCloseGaps ? gapSizeSetting() : 0);
+
   /** A tool option's current value. */
   const toolOption = (setting: string | undefined) =>
     setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
@@ -1058,6 +1089,11 @@ export function createInterface(host: InterfaceHost): Interface {
     for (const toggle of toolSwitches) {
       toggle.on = toolOption(toggle.dataset.setting) === toggle.dataset.on;
     }
+    // Gaps close in connected fills only.
+    el("fill-gaps").inert = settings.fillExtent === "everywhere";
+    gapsToggle.on = settings.fillCloseGaps;
+    gapSize.value = gapSizeSetting();
+    gapSize.disabled = !settings.fillCloseGaps;
     statusToggle.on = settings.statusLine;
     document.body.classList.toggle("status-off", !settings.statusLine);
     el("undo-redo").hidden = !settings.undoButtons;
@@ -1124,6 +1160,7 @@ export function createInterface(host: InterfaceHost): Interface {
       const options: FillOptions = {
         source: settings.fillSource === "visible" ? "visible" : "layer",
         extent: settings.fillExtent === "everywhere" ? "everywhere" : "connected",
+        closeGaps: closeGaps(),
       };
       return options;
     },

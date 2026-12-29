@@ -543,7 +543,20 @@ freely (only the golden hashes need updating).
     finger starting a pinch or a two-finger undo tap fills nothing, and a
     big fill can't make such a tap too slow to count;
   - the wrapper and bridge name the choices as the engine does: `source`
-    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`;
+    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`,
+    and `closeGaps`, the widest gap to close (0: don't);
+  - **closing gaps (owner, 2026-12-29; built 2026-12-29):** a connected
+    fill can close gaps in the lines up to a chosen width (1–32 px), so a
+    lineart with small breaks still holds it in. A morphological opening
+    (`gaps.rs`): a round brush of half that width goes wherever it fits
+    inside the region, starting from the tap; what it reaches is filled,
+    up to the lines and a little way into each closed gap's mouth.
+    Corners too sharp for it and thin spikes of the region with no wide
+    part of their own are filled too; the far side of a closed gap has
+    one, so it isn't. (A far side thinner than the brush everywhere would
+    be filled: the one way through.) About 2.3× a plain fill's time (a
+    whole 4096² canvas, 0.38 s natively), and 1.5 bytes a pixel of the
+    region's box;
   - locks as for strokes: refused on a hidden or fully locked layer;
     erasing (the eraser on) refused on an alpha-locked one, where a fill
     only recolors paint (a region's empty pixels stay empty);
@@ -561,7 +574,6 @@ freely (only the golden hashes need updating).
     Krita's Colorize mask: mark regions of a lineart layer roughly with a
     few colors, and get the flats filled behind it at once, closing small
     gaps, as **a number of separate layers of flat color**;
-  - closing small gaps in lineart for an ordinary fill;
   - filling with a texture or a brush;
   - faster connected fills on big canvases (reading tile rows directly,
     rather than pixel by pixel);

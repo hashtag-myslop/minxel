@@ -290,6 +290,10 @@
       white-space: nowrap;
     }
     .segments button[aria-checked="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    /* Settings that go together, dimmed (and untouchable) as a whole when
+       they don't apply. */
+    .panel-group[inert] { opacity: 0.4; }
+    #fill-gap-size { padding: 0 8px 6px; }
     .panel-note {
       margin: 8px;
       font-family: var(--mx-font-small);
@@ -794,6 +798,13 @@
          and off (interface.ts). -->
     <mx-toggle data-setting="fillSource" data-on="visible" data-off="layer" label="see all visible layers"></mx-toggle>
     <mx-toggle data-setting="fillExtent" data-on="everywhere" data-off="connected" label="every pixel of the color"></mx-toggle>
+    <!-- Closing gaps (owner, 2026-12-29): a lineart with small breaks still
+         holds the fill in. Connected fills only: dimmed for "every pixel".
+         The size is the widest break closed (interface.ts). -->
+    <div id="fill-gaps" class="panel-group">
+      <mx-toggle id="fill-gaps-toggle" label="close gaps in lines"></mx-toggle>
+      <mx-range id="fill-gap-size" label="up to" min="1" step="1" unit="px"></mx-range>
+    </div>
     <p class="panel-note">Pattern and texture fills will live here.</p>
   </mx-panel>
 

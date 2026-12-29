@@ -15,27 +15,20 @@
 //! layer it paints on (the default), or everything visible, so lineart on
 //! one layer bounds a fill on another. So is how far it reaches
 //! (`FillExtent`): the connected region (the default), or every pixel of
-//! that color, anywhere.
+//! that color, anywhere. And a connected fill may close small gaps in the
+//! lines around it (`FillOptions::close_gaps`, `gaps.rs`).
 //!
-//! **How:** a scanline fill. Each step takes a seed pixel, widens it into
-//! the longest run of matching pixels along its row (a span), paints the
-//! span, and seeds the runs of matching pixels just above and below it. A
-//! bitmap of visited pixels makes sure no pixel joins two spans (or is
-//! painted twice), which also makes it safe to paint as it goes: a painted
-//! pixel is visited, so its new color is never mistaken for part of the
-//! region. (A pixel may still be *looked at* a few times: widening, then
-//! the scans from the rows above and below.)
-//!
-//! Seeds wait in a queue and are taken oldest first, so the fill spreads
-//! row by row and the waiting seeds stay about a row or two's worth. (A
-//! stack, newest first, dives ahead and leaves seeds piling up behind it:
-//! filling around a fine dither at 8192² took 330 MB of seeds instead of
-//! a few.) Memory beyond the layer: one bit per canvas pixel (8 MB at the
-//! largest canvas, 8192×8192), and the waiting seeds.
+//! **How:** a scanline fill (`scan`). A bitmap of visited pixels makes sure
+//! no pixel joins two spans (or is painted twice), which also makes it
+//! safe to paint as it goes: a painted pixel is visited, so its new color
+//! is never mistaken for part of the region. Memory beyond the layer: one
+//! bit per canvas pixel (8 MB at the largest canvas, 8192×8192), and the
+//! waiting seeds; closing gaps takes more (`gaps.rs`).
 
 use std::collections::VecDeque;
 
 use crate::error::Error;
+use crate::gaps;
 use crate::layer::Layer;
 
 /// What a fill looks at to find the region it paints (owner, 2026-12-28:
@@ -67,53 +60,180 @@ pub enum FillExtent {
 pub struct FillOptions {
     pub source: FillSource,
     pub extent: FillExtent,
+    /// Close gaps in the lines around the region up to this many pixels
+    /// wide (0: don't), so a fill doesn't leak out through a small break
+    /// in a lineart (owner, 2026-12-29). Connected fills only; at most
+    /// `MAX_FILL_GAP`. See `gaps.rs`.
+    pub close_gaps: u32,
 }
+
+/// The widest gap a fill closes (`FillOptions::close_gaps`): wider ones
+/// are wide enough to mean an opening, and the work grows with it.
+pub const MAX_FILL_GAP: u32 = 32;
 
 impl Default for FillOptions {
     fn default() -> Self {
         FillOptions {
             source: FillSource::Layer,
             extent: FillExtent::Connected,
+            close_gaps: 0,
         }
     }
 }
 
-/// The pixels already looked at: one bit each, row by row.
-struct Visited {
-    bits: Vec<u64>,
-    width: usize,
+/// A rectangle of the canvas: left, top, width, height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
 }
 
-impl Visited {
-    fn new(width: u32, height: u32) -> Self {
-        let pixels = width as usize * height as usize;
-        Visited {
+impl Rect {
+    pub fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.x && y >= self.y && x - self.x < self.w && y - self.y < self.h
+    }
+    fn right(&self) -> u32 {
+        self.x + self.w
+    }
+    fn bottom(&self) -> u32 {
+        self.y + self.h
+    }
+}
+
+/// One bit per pixel of a rectangle of the canvas (taking canvas
+/// coordinates), row by row: which pixels are in some set, say the ones a
+/// fill has already looked at.
+#[derive(Clone)]
+pub(crate) struct Bits {
+    bits: Vec<u64>,
+    area: Rect,
+}
+
+impl Bits {
+    pub fn new(area: Rect) -> Self {
+        let pixels = area.w as usize * area.h as usize;
+        Bits {
             bits: vec![0; pixels.div_ceil(64)],
-            width: width as usize,
+            area,
         }
     }
 
     fn index(&self, x: u32, y: u32) -> (usize, u64) {
-        let i = y as usize * self.width + x as usize;
+        let i = (y - self.area.y) as usize * self.area.w as usize + (x - self.area.x) as usize;
         (i / 64, 1 << (i % 64))
     }
 
-    fn get(&self, x: u32, y: u32) -> bool {
+    /// Whether (x, y) is in the set. (Outside the rectangle: never.)
+    pub fn get(&self, x: u32, y: u32) -> bool {
+        if !self.area.contains(x, y) {
+            return false;
+        }
         let (word, bit) = self.index(x, y);
         self.bits[word] & bit != 0
     }
 
-    fn set(&mut self, x: u32, y: u32) {
+    /// Put (x, y), which is inside the rectangle, in the set.
+    pub fn set(&mut self, x: u32, y: u32) {
         let (word, bit) = self.index(x, y);
         self.bits[word] |= bit;
     }
+
+    /// `n` (1 to 64) pixels' bits along a row at once, from (x, y)
+    /// rightward, which all lie inside the rectangle: bit k is (x + k, y).
+    pub fn row_bits(&self, x: u32, y: u32, n: u32) -> u64 {
+        let i = (y - self.area.y) as usize * self.area.w as usize + (x - self.area.x) as usize;
+        let (word, offset) = (i / 64, i % 64);
+        let mut bits = self.bits[word] >> offset;
+        if offset > 0 && word + 1 < self.bits.len() {
+            bits |= self.bits[word + 1] << (64 - offset);
+        }
+        if n < 64 { bits & ((1 << n) - 1) } else { bits }
+    }
+}
+
+/// The scanline flood every fill is made of: from `seed`, find every pixel
+/// of `bounds` reachable by steps up, down, left or right through pixels
+/// `inside` says are in, each once, and hand them to `span` a row's run at
+/// a time (`y`, `left`, `right` exclusive) as they're found. Found pixels
+/// are added to `visited`, and pixels already in it count as out: so the
+/// caller can paint as it goes (a painted pixel's new color never counts)
+/// or pass a set it's building.
+///
+/// `state` is handed to both closures, so `span` can change what `inside`
+/// looks at (painting a layer) without the two borrowing it at once.
+///
+/// Each step takes a seed pixel, widens it into the longest run of pixels
+/// in along its row (a span), and seeds the runs of pixels in just above
+/// and below it. Seeds wait in a queue and are taken oldest first, so the
+/// fill spreads row by row and the waiting seeds stay about a row or two's
+/// worth. (A stack, newest first, dives ahead and leaves seeds piling up
+/// behind it: filling around a fine dither at 8192² took 330 MB of seeds
+/// instead of a few.) A pixel may be *looked at* a few times (widening,
+/// then the scans from the rows above and below) but joins one span.
+pub(crate) fn scan<S: ?Sized>(
+    state: &mut S,
+    bounds: Rect,
+    seed: (u32, u32),
+    visited: &mut Bits,
+    inside: impl Fn(&S, u32, u32) -> bool,
+    mut span: impl FnMut(&mut S, u32, u32, u32) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let is_in =
+        |state: &S, visited: &Bits, x: u32, y: u32| !visited.get(x, y) && inside(state, x, y);
+    if !bounds.contains(seed.0, seed.1) || !is_in(state, visited, seed.0, seed.1) {
+        return Ok(());
+    }
+    let mut seeds = VecDeque::from([seed]);
+    while let Some((x, y)) = seeds.pop_front() {
+        // A seed may have been covered by a span found since it was pushed.
+        if visited.get(x, y) {
+            continue;
+        }
+        // Widen the seed into its span: as far left and right as the
+        // region goes along this row.
+        let mut left = x;
+        while left > bounds.x && is_in(state, visited, left - 1, y) {
+            left -= 1;
+        }
+        let mut right = x + 1; // exclusive
+        while right < bounds.right() && is_in(state, visited, right, y) {
+            right += 1;
+        }
+        for x in left..right {
+            visited.set(x, y);
+        }
+        span(state, y, left, right)?;
+        // Seed each run of pixels in touching the span from above or
+        // below: one seed per run is enough, since widening finds the rest.
+        let rows = [
+            Some(y).filter(|&y| y > bounds.y).map(|y| y - 1),
+            Some(y + 1).filter(|&below| below < bounds.bottom()),
+        ];
+        for row in rows.into_iter().flatten() {
+            let mut x = left;
+            while x < right {
+                if is_in(state, visited, x, row) {
+                    seeds.push_back((x, row));
+                    // Skip the rest of this run.
+                    while x < right && is_in(state, visited, x, row) {
+                        x += 1;
+                    }
+                } else {
+                    x += 1;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fill the region around (x, y), as `options` say (what it sees, how far
-/// it reaches), with palette index `color`, on `layers[active]`, which has
-/// an edit open. `resolve` is the palette's replacement table
-/// (`Palette::resolve_table`). The caller has checked the point is on the
-/// canvas and the color and layer may be used.
+/// it reaches, what gaps it closes), with palette index `color`, on
+/// `layers[active]`, which has an edit open. `resolve` is the palette's
+/// replacement table (`Palette::resolve_table`). The caller has checked
+/// the point is on the canvas and the color and layer may be used.
 ///
 /// The layer's own writes keep its alpha lock (an alpha-locked layer only
 /// recolors its paint: the empty pixels of a region stay empty).
@@ -127,9 +247,9 @@ pub(crate) fn flood(
     options: FillOptions,
 ) -> Result<(), Error> {
     // The color the region is made of, at any pixel: the painted layer's
-    // there, or the topmost visible paint. (A free function of `layers`
-    // rather than a closure holding on to it, so `layers[active]` can be
-    // painted between looks.)
+    // there, or the topmost visible paint. (A function of `layers` rather
+    // than a closure holding on to it, so `layers[active]` can be painted
+    // between looks.)
     let seen = |layers: &[Layer], x: u32, y: u32| -> u8 {
         match options.source {
             FillSource::Layer => resolve[layers[active].raster().get(x, y) as usize],
@@ -143,6 +263,12 @@ pub(crate) fn flood(
         }
     };
     let region = seen(layers, x, y);
+    let canvas = Rect {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
 
     if options.extent == FillExtent::Everywhere {
         // Every pixel of the region's color: each row's runs of it, painted
@@ -165,52 +291,66 @@ pub(crate) fn flood(
         return Ok(());
     }
 
-    let mut visited = Visited::new(width, height);
-    // Pixels known to be in the region, whose spans are still to be found.
-    let mut seeds = VecDeque::from([(x, y)]);
-    while let Some((x, y)) = seeds.pop_front() {
-        // A seed may have been covered by a span found since it was pushed.
-        if visited.get(x, y) {
-            continue;
-        }
-        // Every look below checks `visited` first: a visited pixel may have
-        // been painted already, and its new color mustn't count.
-        let in_region = |layers: &[Layer], visited: &Visited, x: u32, y: u32| {
-            !visited.get(x, y) && seen(layers, x, y) == region
-        };
-        // Widen the seed into its span: as far left and right as the
-        // region goes along this row.
-        let mut left = x;
-        while left > 0 && in_region(layers, &visited, left - 1, y) {
-            left -= 1;
-        }
-        let mut right = x; // inclusive
-        while right + 1 < width && in_region(layers, &visited, right + 1, y) {
-            right += 1;
-        }
-        for x in left..=right {
-            visited.set(x, y);
-        }
-        layers[active].fill_span(y as i32, left as i32, right as i32 + 1, color)?;
-        // Seed each run of region pixels touching the span from above or
-        // below: one seed per run is enough, since widening finds the rest.
-        let rows = [
-            y.checked_sub(1),
-            Some(y + 1).filter(|&below| below < height),
-        ];
-        for row in rows.into_iter().flatten() {
-            let mut x = left;
-            while x <= right {
-                if in_region(layers, &visited, x, row) {
-                    seeds.push_back((x, row));
-                    // Skip the rest of this run.
-                    while x <= right && in_region(layers, &visited, x, row) {
-                        x += 1;
-                    }
-                } else {
-                    x += 1;
-                }
+    let mut visited = Bits::new(canvas);
+    let gap = options.close_gaps.min(MAX_FILL_GAP);
+    if gap == 0 {
+        // The plain region, painted span by span as it's found.
+        return scan(
+            layers,
+            canvas,
+            (x, y),
+            &mut visited,
+            |layers, x, y| seen(layers, x, y) == region,
+            |layers, y, left, right| {
+                layers[active].fill_span(y as i32, left as i32, right as i32, color)
+            },
+        );
+    }
+
+    // Closing gaps: find the plain region first (painting nothing), and
+    // the box around it; `gaps::close` picks the part of it to paint.
+    let mut found: Option<(u32, u32, u32, u32)> = None; // left, top, right, bottom (exclusive)
+    scan(
+        &mut found,
+        canvas,
+        (x, y),
+        &mut visited,
+        |_, x, y| seen(layers, x, y) == region,
+        |found, y, left, right| {
+            let (l, t, r, b) = found.unwrap_or((left, y, right, y + 1));
+            *found = Some((l.min(left), t.min(y), r.max(right), b.max(y + 1)));
+            Ok(())
+        },
+    )?;
+    let Some((left, top, right, bottom)) = found else {
+        return Ok(());
+    };
+    let bbox = Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    };
+    // What to paint: the part `gaps::close` picks, or, if the region is
+    // too thin to have gaps of that size, all of it.
+    let closed = gaps::close(&visited, bbox, canvas, (x, y), gap);
+    let paint = |x: u32, y: u32| match &closed {
+        Some(closed) => closed.get(x, y),
+        None => visited.get(x, y),
+    };
+    // Painted a row's run at a time.
+    for y in bbox.y..bbox.bottom() {
+        let mut x = bbox.x;
+        while x < bbox.right() {
+            if !paint(x, y) {
+                x += 1;
+                continue;
             }
+            let start = x;
+            while x < bbox.right() && paint(x, y) {
+                x += 1;
+            }
+            layers[active].fill_span(y as i32, start as i32, x as i32, color)?;
         }
     }
     Ok(())
@@ -424,6 +564,7 @@ mod tests {
         let visible_everywhere = FillOptions {
             source: FillSource::Visible,
             extent: FillExtent::Everywhere,
+            ..FillOptions::default()
         };
         fill_with(&mut d, 0, 0, INK, visible_everywhere);
         assert_eq!(count(&d, top, INK), 400 - 40);
@@ -471,6 +612,134 @@ mod tests {
         assert!(!changed);
         let visited = (SIDE * SIDE / 8) as usize;
         assert!(peak < visited + 64 * 1024, "peak {peak}");
+    }
+
+    /// A 40×40 document with a 20×20 box outlined in ink (5..=24 each
+    /// way, an 18×18 inside), its right side broken by a gap of `gap`
+    /// pixels from row 14 down.
+    fn box_with_gap(gap: i32) -> Document {
+        let mut d = Document::new(40, 40, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        edit(&mut d, |d| {
+            d.draw_line((5, 5), (24, 5), INK).unwrap();
+            d.draw_line((5, 24), (24, 24), INK).unwrap();
+            d.draw_line((5, 5), (5, 24), INK).unwrap();
+            d.draw_line((24, 5), (24, 13), INK).unwrap();
+            d.draw_line((24, 14 + gap), (24, 24), INK).unwrap();
+        });
+        d
+    }
+
+    fn closing(gap: u32) -> FillOptions {
+        FillOptions {
+            close_gaps: gap,
+            ..FillOptions::default()
+        }
+    }
+
+    /// Whether every pixel inside the box is `color`.
+    fn inside_is(d: &Document, color: u8) -> bool {
+        let layer = d.active_layer();
+        (6..24).all(|y| (6..24).all(|x| pixel(d, layer, x, y) == color))
+    }
+
+    #[test]
+    fn closing_gaps_holds_a_fill_in_a_broken_outline() {
+        // Without: the fill leaks out through the 2-pixel gap.
+        let mut d = box_with_gap(2);
+        let layer = d.active_layer();
+        fill_with(&mut d, 12, 12, RED, FillOptions::default());
+        assert_eq!(pixel(&d, layer, 35, 35), RED);
+        // With gaps up to 2 closed: the whole inside, up to the lines and
+        // into the corners, and not a pixel beyond the gap.
+        let mut d = box_with_gap(2);
+        fill_with(&mut d, 12, 12, RED, closing(2));
+        assert!(inside_is(&d, RED));
+        assert_eq!(pixel(&d, layer, 35, 35), 0);
+        assert_eq!(pixel(&d, layer, 25, 14), 0, "just past the gap");
+        assert_eq!(pixel(&d, layer, 25, 15), 0, "just past the gap");
+        // A wider gap than it closes still leaks.
+        let mut d = box_with_gap(4);
+        fill_with(&mut d, 12, 12, RED, closing(2));
+        assert_eq!(pixel(&d, layer, 35, 35), RED);
+        // ...unless the setting is wide enough.
+        let mut d = box_with_gap(4);
+        fill_with(&mut d, 12, 12, RED, closing(4));
+        assert!(inside_is(&d, RED));
+        assert_eq!(pixel(&d, layer, 35, 35), 0);
+    }
+
+    #[test]
+    fn closing_gaps_works_tapped_beside_a_line_and_from_outside() {
+        // Tapped right beside the line (too close to be the brush's
+        // middle): the nearest wide part is filled from.
+        let mut d = box_with_gap(2);
+        let layer = d.active_layer();
+        fill_with(&mut d, 6, 14, RED, closing(2));
+        assert!(inside_is(&d, RED));
+        assert_eq!(pixel(&d, layer, 35, 35), 0);
+        // Tapped outside: the outside, and not the inside.
+        let mut d = box_with_gap(2);
+        fill_with(&mut d, 35, 35, RED, closing(2));
+        assert_eq!(pixel(&d, layer, 0, 0), RED, "the canvas edge isn't a line");
+        assert_eq!(pixel(&d, layer, 12, 12), 0);
+    }
+
+    #[test]
+    fn closing_gaps_still_fills_thin_parts_of_the_region() {
+        // Inside the box, two lines make a one-pixel channel (row 11,
+        // columns 6..=20) opening into the rest at its right end. Too thin
+        // for the brush, it's a pocket of the region, and filled.
+        let mut d = box_with_gap(2);
+        let layer = d.active_layer();
+        edit(&mut d, |d| {
+            d.draw_line((6, 10), (20, 10), INK).unwrap();
+            d.draw_line((6, 12), (20, 12), INK).unwrap();
+        });
+        fill_with(&mut d, 12, 18, RED, closing(2));
+        assert_eq!(pixel(&d, layer, 7, 11), RED, "the channel's far end");
+        assert_eq!(pixel(&d, layer, 12, 7), RED, "above the channel");
+        assert_eq!(pixel(&d, layer, 35, 35), 0);
+        // A region thin everywhere (a one-pixel slot) has nothing to
+        // close: it's filled as it is.
+        let mut d = Document::new(20, 20, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        edit(&mut d, |d| {
+            d.draw_line((2, 4), (12, 4), INK).unwrap();
+            d.draw_line((2, 6), (12, 6), INK).unwrap();
+            d.draw_line((2, 5), (2, 5), INK).unwrap();
+            d.draw_line((12, 5), (12, 5), INK).unwrap();
+        });
+        let layer = d.active_layer();
+        fill_with(&mut d, 5, 5, RED, closing(8));
+        assert_eq!(count(&d, layer, RED), 9);
+    }
+
+    #[test]
+    fn closing_gaps_never_crosses_a_thin_line() {
+        // A diagonal one-pixel line across the inside of the box splits it
+        // in two; growing back to the lines mustn't slip through it.
+        let mut d = box_with_gap(0);
+        let layer = d.active_layer();
+        edit(&mut d, |d| d.draw_line((6, 23), (23, 6), INK).unwrap());
+        fill_with(&mut d, 8, 8, RED, closing(6));
+        assert_eq!(pixel(&d, layer, 8, 8), RED);
+        assert_eq!(pixel(&d, layer, 22, 22), 0, "beyond the diagonal");
+        assert_eq!(pixel(&d, layer, 16, 15), 0, "just beyond the diagonal");
+        assert_eq!(pixel(&d, layer, 14, 14), RED, "just before it");
+    }
+
+    #[test]
+    fn closing_gaps_keeps_its_memory_to_a_few_bytes_a_pixel() {
+        // A whole 1024² canvas: a plain fill keeps the painted tiles (1 MB)
+        // and visited bits (128 KB); closing gaps adds a byte and four bits
+        // a pixel of its box (1.5 MB), and little else.
+        const SIDE: u32 = 1024;
+        let mut d =
+            Document::new(SIDE, SIDE, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        let (changed, peak) =
+            crate::test_alloc::peak_during(|| fill_with(&mut d, 5, 5, RED, closing(16)));
+        assert!(changed);
+        let pixels = (SIDE * SIDE) as usize;
+        assert!(peak < pixels * 3 + pixels / 8 + 512 * 1024, "peak {peak}");
     }
 
     #[test]

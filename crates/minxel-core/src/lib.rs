@@ -35,6 +35,7 @@ pub mod document;
 pub mod error;
 pub mod flood;
 pub mod format;
+pub(crate) mod gaps;
 // Internal mechanics, not part of the public API (hence `pub(crate)`).
 pub(crate) mod history;
 pub mod layer;
@@ -49,7 +50,7 @@ mod test_alloc;
 // root (`minxel_core::Document` rather than `minxel_core::document::Document`).
 pub use document::{Chain, Document};
 pub use error::{Error, LayerAction};
-pub use flood::{FillExtent, FillOptions, FillSource};
+pub use flood::{FillExtent, FillOptions, FillSource, MAX_FILL_GAP};
 pub use layer::{LayerId, Lock};
 pub use palette::Rgb;
 
