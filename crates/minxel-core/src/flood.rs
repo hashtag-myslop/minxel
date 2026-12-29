@@ -260,22 +260,27 @@ pub(crate) fn flood(
     color: u8,
     options: FillOptions,
 ) -> Result<(), Error> {
-    // The color the region is made of, at any pixel: the painted layer's
-    // there, or the topmost visible paint. (A function of `layers` rather
-    // than a closure holding on to it, so `layers[active]` can be painted
-    // between looks.)
+    // The layers the fill looks at, topmost first: chosen once, not at
+    // every pixel (a fill changes only `layers[active]`'s pixels, never
+    // which layers show or are reference layers).
+    let looked: Vec<usize> = (0..layers.len())
+        .rev()
+        .filter(|&i| match options.source {
+            FillSource::Layer => i == active,
+            FillSource::Visible => layers[i].visible(),
+            FillSource::Reference => layers[i].visible() && layers[i].reference(),
+        })
+        .collect();
+    // The color the region is made of, at any pixel: the topmost paint
+    // there among those layers. (A function of `layers` rather than a
+    // closure holding on to it, so `layers[active]` can be painted between
+    // looks.)
     let seen = |layers: &[Layer], x: u32, y: u32| -> u8 {
-        match options.source {
-            FillSource::Layer => resolve[layers[active].raster().get(x, y) as usize],
-            FillSource::Visible | FillSource::Reference => layers
-                .iter()
-                .rev() // topmost first
-                .filter(|l| l.visible())
-                .filter(|l| options.source == FillSource::Visible || l.reference())
-                .map(|l| resolve[l.raster().get(x, y) as usize])
-                .find(|&c| c != 0)
-                .unwrap_or(0),
-        }
+        looked
+            .iter()
+            .map(|&i| resolve[layers[i].raster().get(x, y) as usize])
+            .find(|&c| c != 0)
+            .unwrap_or(0)
     };
     let region = seen(layers, x, y);
     let canvas = Rect {

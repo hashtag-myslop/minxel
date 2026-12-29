@@ -131,6 +131,9 @@
     body.options-below #top-right { display: contents; }
     body.options-below .bar.right { grid-row: 1; grid-column: -2; }
     body.options-below .tool-options { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
+    /* Below, on a phone, a bar may still be wider than the screen: it
+       wraps, from the right, so ⋯ (its panel) stays in reach. */
+    body.options-below .tool-options { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
     body.options-below #status { grid-row: 3; }
     /* The setting for the status line's info does nothing on narrow
        screens (it never shows there). */

@@ -122,7 +122,7 @@ impl fmt::Display for Error {
             Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
             Error::NoReferenceLayers => write!(
                 f,
-                "no reference layers to see: mark the lineart as reference (layers ⋯)"
+                "no visible reference layers: mark the lineart as a reference layer first"
             ),
             Error::InvalidGapSize(gap) => write!(
                 f,

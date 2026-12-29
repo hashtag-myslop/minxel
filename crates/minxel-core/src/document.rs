@@ -535,7 +535,9 @@ impl Document {
             return Err(Error::InvalidGapSize(options.close_gaps));
         }
         // Seeing reference layers needs one to see: with none, every pixel
-        // would look empty, and the fill would cover the whole canvas.
+        // would look empty, and the fill would cover the whole canvas. (A
+        // check of the document, not the options, but refused just as
+        // early, so a tap off the canvas says why too.)
         if options.source == FillSource::Reference
             && !self.layers.iter().any(|l| l.reference() && l.visible())
         {

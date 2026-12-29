@@ -194,7 +194,7 @@ describe("MinxelDocument", () => {
     doc.endEdit();
     const flats = doc.addLayer();
     doc.beginEdit();
-    expect(() => doc.fill(2, 2, 2, { source: "reference" })).toThrow("no reference layers");
+    expect(() => doc.fill(2, 2, 2, { source: "reference" })).toThrow("no visible reference layers");
     doc.cancelEdit();
     doc.setLayerReference(lines, true);
     expect(doc.layers().map((l) => l.reference)).toEqual([true, false]);

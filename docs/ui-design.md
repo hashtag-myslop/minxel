@@ -348,12 +348,13 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   the selected layer's other actions over the list, a menu put away again
   by choosing or by ⋯: **use as reference (lineart)** / **stop using as
   reference**, and **split by color** (one layer per color, in its place;
-  one undo step); duplicate and more later.
+  one undo step); duplicate and more later. Room to grow without
+  crowding the title bar. The menu follows the selection while it's open,
+  and closes with the panel.
 - **Reference layers (2026-12-29):** a small bookmark before the name marks
   a reference layer (lineart that fills, and colorize, can see from other
   layers). Only shown, not tapped: rows stay as they were, and making one
-  is in ⋯. Room to grow without
-  crowding the title bar.
+  is in ⋯.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.

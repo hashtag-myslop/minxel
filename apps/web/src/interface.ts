@@ -155,9 +155,9 @@ interface Settings {
   grid: boolean;
   undoButtons: boolean;
   /**
-   * Where the fill tool finds its region: the selected layer, or
-   * everything visible (owner, 2026-12-28: the layer by default; both are
-   * useful).
+   * Where the fill tool finds its region: the selected layer, everything
+   * visible, or the reference layers (lineart on other layers) (owner,
+   * 2026-12-28: the layer by default; all are useful).
    */
   fillSource: FillSource;
   /** How far the fill tool reaches: the connected area, or every pixel of
@@ -1115,6 +1115,9 @@ export function createInterface(host: InterfaceHost): Interface {
     sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
     rotationSlider.label = `${rotation}°`;
 
+    // The layer menu, while open, follows the selection (a row tapped, or
+    // an undo, while it shows): its reference item reads for that layer.
+    if (!layerMenu.hidden) layerMenu.items = layerMenuItems();
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
