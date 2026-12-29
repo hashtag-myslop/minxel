@@ -61,7 +61,10 @@ use container::{Method, ZipReader, ZipWriter};
 ///   still load.
 /// - 3: layer locks (`lock` in the manifest's layers, a byte in history's
 ///   layer blobs). Earlier files load with every layer unlocked.
-pub const FORMAT_VERSION: u32 = 3;
+/// - 4: grouped layers-chain entries (splitting a layer by color is one
+///   step: `history.bin`'s Group entry). Nothing else changed: earlier
+///   files load as they are.
+pub const FORMAT_VERSION: u32 = 4;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -716,7 +719,12 @@ fn validate_ids(live: &[u32], next: u32) -> Result<(), Error> {
 /// the chain; see `validate_layers_chain`.)
 fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Error> {
     let (undo, redo) = history.stacks();
-    for op in undo.iter().chain(redo) {
+    // A group's entries count as entries (groups aren't nested).
+    let flat = undo.iter().chain(redo).flat_map(|op| match op {
+        LayerOp::Group(ops) => ops.as_slice(),
+        single => std::slice::from_ref(single),
+    });
+    for op in flat {
         if let LayerOp::Insert { layer, .. } = op {
             let id = layer.id().0;
             if id == 0 || id >= next {
@@ -741,7 +749,13 @@ fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Err
 fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> {
     let mut ids = live.to_vec();
     let mut present: HashSet<u32> = live.iter().copied().collect();
-    for op in stack.iter().rev() {
+    // Most recent entry first; a group's own entries in their stored order,
+    // the order applying it takes them in. (Groups aren't nested.)
+    let ops = stack.iter().rev().flat_map(|op| match op {
+        LayerOp::Group(ops) => ops.as_slice(),
+        single => std::slice::from_ref(single),
+    });
+    for op in ops {
         match op {
             LayerOp::Insert { index, layer } => {
                 let id = layer.id().0;
@@ -774,6 +788,7 @@ fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> 
                     return Err("rename position out of range".into());
                 }
             }
+            LayerOp::Group(_) => return Err("a layer group inside a group".into()),
         }
     }
     Ok(())

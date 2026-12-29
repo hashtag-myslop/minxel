@@ -343,6 +343,11 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
+- **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
+  the selected layer's other actions over the list, a menu put away again
+  by choosing or by ⋯: **split by color** for now (one layer per color, in
+  its place; one undo step), duplicate and more later. Room to grow without
+  crowding the title bar.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.

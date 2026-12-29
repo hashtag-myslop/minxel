@@ -264,6 +264,19 @@ export class MinxelDocument {
     this.#wasm.deleteLayer(id);
   }
 
+  /**
+   * Split a layer into one layer per color on it (as colors show: a
+   * replaced color goes with its replacement; transparent ones are left
+   * out). The pieces take its place, in palette order from the bottom, named
+   * after it and their color; if it was active, the bottom piece is. One
+   * step on the "layers" chain: undo brings the layer back, history and all.
+   * Returns the pieces' ids, bottom first: empty, changing nothing, if it has
+   * fewer than two colors.
+   */
+  splitLayerByColor(id: number): number[] {
+    return Array.from(this.#wasm.splitLayerByColor(id));
+  }
+
   /** Move a layer to `position` in the stack (0 = bottom). */
   moveLayer(id: number, position: number): void {
     this.#wasm.moveLayer(id, position);

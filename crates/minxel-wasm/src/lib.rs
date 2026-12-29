@@ -438,6 +438,15 @@ impl WasmDocument {
         self.inner.delete_layer(layer_id(id)?).map_err(js)
     }
 
+    /// Split a layer into one layer per color on it, as one undoable step
+    /// (see the engine's `split_layer_by_color`). The pieces' ids, bottom
+    /// first; empty if it has fewer than two colors.
+    #[wasm_bindgen(js_name = splitLayerByColor)]
+    pub fn split_layer_by_color(&mut self, id: f64) -> Result<Vec<u32>, JsError> {
+        let pieces = self.inner.split_layer_by_color(layer_id(id)?).map_err(js)?;
+        Ok(pieces.into_iter().map(|id| id.0).collect())
+    }
+
     #[wasm_bindgen(js_name = moveLayer)]
     pub fn move_layer(&mut self, id: f64, to: f64) -> Result<(), JsError> {
         self.inner

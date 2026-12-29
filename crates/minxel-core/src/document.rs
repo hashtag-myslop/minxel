@@ -8,6 +8,7 @@
 //! - each **layer** has its own chain, for pixel edits
 //! - the **palette** chain records adding, recoloring and removing colors
 //! - the **layers** chain records adding, deleting, moving and renaming layers
+//!   (and splitting one by color: several of those as one step, `LayerOp::Group`)
 //!
 //! [`Document::undo`] and [`Document::redo`] name the chain they act on, and
 //! touch nothing else. Which chain a control undoes is the host's choice; the
@@ -38,7 +39,7 @@ use crate::flood::{FillOptions, MAX_FILL_GAP, flood};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
-use crate::raster::TILE_SIZE;
+use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile};
 
 /// Largest allowed canvas width or height, in pixels.
 ///
@@ -82,6 +83,24 @@ pub(crate) enum LayerOp {
     Move { from: usize, to: usize },
     /// Give the layer at `index` this name, keeping the old one for the way back.
     Rename { index: usize, name: String },
+    /// Several of the above as one step, applied in order (splitting a
+    /// layer by color: its pieces inserted, then it removed). Each applies
+    /// in the list as the one before it left it, so the way back is each
+    /// one's inverse in reverse order: applying a group turns every entry
+    /// into its inverse and reverses the list. Never nested: groups hold
+    /// only single operations (the file format relies on it).
+    Group(Vec<LayerOp>),
+}
+
+/// A split piece's name: the layer's, then its color as `#rrggbb`. Cut
+/// short (at a character boundary) to fit `MAX_NAME_BYTES`.
+fn piece_name(layer: &str, hex: u32) -> String {
+    let color = format!(" #{hex:06x}");
+    let mut end = layer.len().min(MAX_NAME_BYTES - color.len());
+    while !layer.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{color}", &layer[..end])
 }
 
 impl Revert<Vec<Layer>> for LayerOp {
@@ -94,6 +113,12 @@ impl Revert<Vec<Layer>> for LayerOp {
             }
             LayerOp::Rename { index, name } => {
                 std::mem::swap(&mut layers[*index].name, name);
+            }
+            LayerOp::Group(ops) => {
+                for op in ops.iter_mut() {
+                    op.revert(layers);
+                }
+                ops.reverse();
             }
             LayerOp::Remove { index } => {
                 let index = *index;
@@ -353,10 +378,20 @@ impl Document {
             }
             Chain::Layers => {
                 let hint = self.active_index();
+                let before: Vec<LayerId> = self.layers.iter().map(Layer::id).collect();
                 let (h, l) = (&mut self.layers_history, &mut self.layers);
                 let changed = if undo { h.undo(l) } else { h.redo(l) };
                 if changed {
                     self.layers_changed();
+                }
+                // If the active layer went, and the step brought one back in
+                // its place, select that: undoing a split selects the layer
+                // that was split, and redoing it, its first piece (as the
+                // split itself did). Otherwise the usual fallback.
+                if self.layer(self.active_layer).is_none()
+                    && let Some(back) = self.layers.iter().find(|l| !before.contains(&l.id()))
+                {
+                    self.active_layer = back.id();
                 }
                 self.repair_active_layer(hint);
                 changed
@@ -813,6 +848,102 @@ impl Document {
         Ok(())
     }
 
+    /// Split a layer into one new layer per color on it (owner,
+    /// 2026-12-29): each piece holds just that color's pixels, so it can be
+    /// alpha-locked and painted alone (flats from colorize, say). One step
+    /// on the layers chain: undo puts the original back, history and all.
+    ///
+    /// Colors are as they *show*: a removed color replaced by another goes
+    /// with that one (its pixels keep their own index, so the palette's
+    /// undo still works on them), and pixels replaced by transparency,
+    /// which show nothing, are left out. The pieces take the layer's place,
+    /// in palette order from the bottom, named after it and their color
+    /// ("Lines #1a1c2c"), with its visibility and lock, and new, empty
+    /// histories. If the layer was selected, the bottom piece is.
+    ///
+    /// Returns the pieces' ids, bottom first; empty, changing nothing, if
+    /// the layer has fewer than two colors (nothing to split).
+    pub fn split_layer_by_color(&mut self, id: LayerId) -> Result<Vec<LayerId>, Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        let resolve = self.palette.resolve_table();
+        let source = &self.layers[index];
+        let raster = source.raster();
+        // One pass over the painted tiles: each pixel goes to the tile of
+        // its color's piece, made when first needed. `pieces[c]` is color
+        // c's raster (None until it has a pixel).
+        let mut pieces: Vec<Option<Raster>> = vec![None; MAX_SLOTS];
+        let mut tiles: Vec<Option<Box<Tile>>> = vec![None; MAX_SLOTS];
+        let mut used = Vec::new(); // the colors in this tile, to hand on
+        for t in 0..raster.tile_count() {
+            let Some(tile) = raster.tile(t) else {
+                continue;
+            };
+            for (k, &v) in tile.iter().enumerate() {
+                let color = resolve[v as usize] as usize;
+                if color == TRANSPARENT as usize {
+                    continue;
+                }
+                let piece = tiles[color].get_or_insert_with(|| {
+                    used.push(color);
+                    Box::new([0; TILE_AREA])
+                });
+                piece[k] = v;
+            }
+            for color in used.drain(..) {
+                pieces[color]
+                    .get_or_insert_with(|| Raster::new(self.width, self.height))
+                    .set_tile(t, tiles[color].take());
+            }
+        }
+        let colors: Vec<usize> = (0..MAX_SLOTS).filter(|&c| pieces[c].is_some()).collect();
+        if colors.len() < 2 {
+            return Ok(Vec::new());
+        }
+        if self.layers.len() - 1 + colors.len() > MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
+        let first = self.next_layer_id;
+        let next = u32::try_from(colors.len())
+            .ok()
+            .and_then(|n| first.checked_add(n))
+            .ok_or(Error::LayerIdsExhausted)?;
+        let (name, visible, lock) = (source.name().to_owned(), source.visible(), source.lock());
+        // Pieces in above the layer first, then the layer out: so the list
+        // is never empty along the way (a one-layer document splits too).
+        let mut ops = Vec::with_capacity(colors.len() + 1);
+        let mut ids = Vec::with_capacity(colors.len());
+        for (n, &color) in colors.iter().enumerate() {
+            let id = LayerId(first + n as u32);
+            let hex = self.palette.color(color as u8).map_or(0, Rgb::to_hex);
+            let raster = pieces[color]
+                .take()
+                .expect("a color with pixels has a piece");
+            // (No tiles to mark changed: a new layer list has the host
+            // redraw everything, as for an undone delete.)
+            let layer = Layer::restore(
+                id,
+                piece_name(&name, hex),
+                visible,
+                lock,
+                raster,
+                History::default(),
+            );
+            ops.push(LayerOp::Insert {
+                index: index + 1 + n,
+                layer: Box::new(layer),
+            });
+            ids.push(id);
+        }
+        ops.push(LayerOp::Remove { index });
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Group(ops));
+        if self.active_layer == id {
+            self.active_layer = ids[0];
+        }
+        Ok(ids)
+    }
+
     fn perform_layer_op(&mut self, op: LayerOp) {
         self.layers_history.perform(op, &mut self.layers);
         self.layers_changed();
@@ -1230,6 +1361,134 @@ mod tests {
         d.undo(Chain::Layer(b)).unwrap();
         assert_eq!(pixel(&d, b, 4, 4), 0);
         assert_eq!(pixel(&d, b, 3, 3), 1);
+    }
+
+    /// A layer with ink across row 1 and red across row 2, then a red dot
+    /// over the ink at (0, 1): two colors, in two tiles' worth of width.
+    fn two_color_layer(d: &mut Document) -> LayerId {
+        d.begin_edit().unwrap();
+        d.draw_line((0, 1), (99, 1), 1).unwrap();
+        d.draw_line((0, 2), (99, 2), 2).unwrap();
+        d.set_pixel(0, 1, 2).unwrap();
+        d.end_edit().unwrap();
+        d.active_layer()
+    }
+
+    #[test]
+    fn splitting_a_layer_makes_a_layer_per_color() {
+        let mut d = doc();
+        let below = d.active_layer();
+        d.add_layer().unwrap();
+        let lines = two_color_layer(&mut d);
+        d.rename_layer(lines, "Lines".into()).unwrap();
+        d.set_layer_lock(lines, Lock::Alpha).unwrap();
+        let pieces = d.split_layer_by_color(lines).unwrap();
+        assert_eq!(pieces.len(), 2);
+        // In the layer's place, in palette order from the bottom.
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [below, pieces[0], pieces[1]]);
+        let (ink, red) = (d.layer(pieces[0]).unwrap(), d.layer(pieces[1]).unwrap());
+        assert_eq!(ink.name(), "Lines #222034");
+        assert_eq!(red.name(), "Lines #be3228");
+        assert_eq!((ink.lock(), red.lock()), (Lock::Alpha, Lock::Alpha));
+        // Each holds just its color's pixels.
+        assert_eq!(pixel(&d, pieces[0], 5, 1), 1);
+        assert_eq!(pixel(&d, pieces[0], 0, 1), 0, "the red dot isn't ink");
+        assert_eq!(pixel(&d, pieces[0], 5, 2), 0);
+        assert_eq!(pixel(&d, pieces[1], 0, 1), 2);
+        assert_eq!(pixel(&d, pieces[1], 99, 2), 2);
+        assert_eq!(pixel(&d, pieces[1], 5, 1), 0);
+        assert_eq!(d.active_layer(), pieces[0], "the split layer was selected");
+        // One step: undo puts the layer back, selected, history and all.
+        assert_eq!(d.history_lens(Chain::Layers), Some((3, 0)));
+        assert!(d.undo(Chain::Layers).unwrap());
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [below, lines]);
+        assert_eq!(d.active_layer(), lines);
+        assert_eq!(d.layer(lines).unwrap().lock(), Lock::Alpha);
+        d.set_layer_lock(lines, Lock::None).unwrap(); // (its undo removes paint)
+        assert!(
+            d.undo(Chain::Layer(lines)).unwrap(),
+            "its own history came back"
+        );
+        assert!(d.redo(Chain::Layer(lines)).unwrap());
+        // And redo splits again, selecting the bottom piece.
+        assert!(d.redo(Chain::Layers).unwrap());
+        assert_eq!(d.layers().len(), 3);
+        assert_eq!(d.active_layer(), pieces[0]);
+        assert_eq!(pixel(&d, pieces[1], 0, 1), 2);
+    }
+
+    #[test]
+    fn splitting_the_only_layer_works_and_undoes() {
+        let mut d = doc();
+        let only = two_color_layer(&mut d);
+        let pieces = d.split_layer_by_color(only).unwrap();
+        assert_eq!(d.layers().len(), 2);
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert_eq!(d.layers().len(), 1);
+        assert_eq!(d.active_layer(), only);
+        assert!(d.redo(Chain::Layers).unwrap());
+        assert_eq!(d.active_layer(), pieces[0]);
+    }
+
+    #[test]
+    fn a_layer_of_one_color_has_nothing_to_split() {
+        let mut d = doc();
+        let id = d.active_layer();
+        assert_eq!(d.split_layer_by_color(id).unwrap(), [], "empty");
+        dot(&mut d, 3, 3, 1);
+        dot(&mut d, 30, 30, 1);
+        assert_eq!(d.split_layer_by_color(id).unwrap(), [], "one color");
+        assert_eq!(d.history_lens(Chain::Layers), Some((0, 0)));
+        assert_eq!(d.layers().len(), 1);
+    }
+
+    #[test]
+    fn splitting_goes_by_the_colors_as_they_show() {
+        // A removed color replaced by another goes with that one, keeping
+        // its own index; one replaced by transparency shows nothing and is
+        // left out.
+        let mut d = doc();
+        let gold = d.add_color(Rgb::new(245, 200, 110)).unwrap();
+        let gone = d.add_color(Rgb::new(0, 90, 160)).unwrap();
+        let id = two_color_layer(&mut d);
+        dot(&mut d, 50, 50, gold);
+        dot(&mut d, 60, 60, gone);
+        d.remove_color_replacing(gold, 2).unwrap(); // gold shows red
+        d.remove_color_replacing(gone, TRANSPARENT).unwrap();
+        let pieces = d.split_layer_by_color(id).unwrap();
+        assert_eq!(pieces.len(), 2, "ink and red");
+        assert_eq!(
+            pixel(&d, pieces[1], 50, 50),
+            gold,
+            "with red, as its own index"
+        );
+        assert!(pieces.iter().all(|&p| pixel(&d, p, 60, 60) == 0));
+    }
+
+    #[test]
+    fn splitting_refuses_mid_edit_and_unknown_layers() {
+        let mut d = doc();
+        let id = two_color_layer(&mut d);
+        d.begin_edit().unwrap();
+        assert!(matches!(
+            d.split_layer_by_color(id),
+            Err(Error::EditInProgress)
+        ));
+        d.cancel_edit().unwrap();
+        assert!(matches!(
+            d.split_layer_by_color(LayerId(99)),
+            Err(Error::NoSuchLayer(_))
+        ));
+    }
+
+    #[test]
+    fn a_split_piece_name_fits_the_name_limit() {
+        let long = "é".repeat(MAX_NAME_BYTES / 2);
+        let name = piece_name(&long, 0x1a1c2c);
+        assert!(name.len() <= MAX_NAME_BYTES);
+        assert!(name.ends_with(" #1a1c2c"));
     }
 
     #[test]
