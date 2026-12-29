@@ -22,6 +22,7 @@ import {
   chevronForwardSharp,
   closeSharp,
   cogSharp,
+  colorFillSharp,
   createSharp,
   downloadSharp,
   ellipsisHorizontalSharp,
@@ -76,6 +77,8 @@ export const ICONS = {
   download: svg(downloadSharp),
   eraser,
   eyedrop: svg(eyedropSharp),
+  /** The fill (bucket) tool. */
+  fill: svg(colorFillSharp),
   group: svg(folderSharp),
   hidden: svg(eyeOffSharp),
   layers: svg(layersSharp),

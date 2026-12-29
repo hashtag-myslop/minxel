@@ -16,6 +16,9 @@
 import {
   type Brush,
   type Chain,
+  type FillExtent,
+  type FillOptions,
+  type FillSource,
   type LayerLock,
   MAX_BRUSH_SIZE,
   type MinxelCore,
@@ -118,6 +121,12 @@ export interface Interface {
    * shortcuts should wait, as they would change a drawing out of sight.
    */
   readonly busy: boolean;
+  /**
+   * The fill (bucket) tool, if it's armed: a press on the canvas fills
+   * instead of drawing, with these choices (its options bar). Null when it
+   * isn't armed.
+   */
+  readonly fill: FillOptions | null;
 }
 
 /**
@@ -143,16 +152,34 @@ const wrapDegrees = (degrees: number) => ((((Math.round(degrees) + 180) % 360) +
 interface Settings {
   grid: boolean;
   undoButtons: boolean;
+  /**
+   * Where the fill tool finds its region: the selected layer, or
+   * everything visible (owner, 2026-12-28: the layer by default; both are
+   * useful).
+   */
+  fillSource: FillSource;
+  /** How far the fill tool reaches: the connected area, or every pixel of
+   * the tapped color (owner, 2026-12-28; connected by default). */
+  fillExtent: FillExtent;
+  /** Whether the status line shows the view and autosave info on wider
+   * screens (owner, 2026-12-28; on by default). Problems show regardless. */
+  statusLine: boolean;
   /** Hotbar shortcut ids, top first (hotbar.ts). Cleaned before use. */
   hotbar: string[];
   /** The brush studio's folded editor sections (brush-studio.ts). */
   studioFolded: string[];
 }
+/** How long a problem shows under the top row, when the status line sits
+ * there (owner, 2026-12-29: "coming forward briefly"). */
+const PROBLEM_MS = 4000;
 const SETTINGS_KEY = "minxel-harness-settings";
 function loadSettings(): Settings {
   const defaults: Settings = {
     grid: true,
     undoButtons: false,
+    fillSource: "layer",
+    fillExtent: "connected",
+    statusLine: true,
     hotbar: [...DEFAULT_HOTBAR],
     studioFolded: [],
   };
@@ -200,6 +227,12 @@ export function createInterface(host: InterfaceHost): Interface {
   let size = library.brush(brushId)?.settings.size ?? 12;
   let rotation = 0;
   let eyedropper = false;
+  /**
+   * Whether the fill tool is armed. A mode like the eyedropper (the two
+   * exclude each other), but it keeps the color: with the eraser, a fill
+   * erases. Choosing a brush leaves it, as it leaves the eyedropper.
+   */
+  let filling = false;
   const settings = loadSettings();
   const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -212,6 +245,7 @@ export function createInterface(host: InterfaceHost): Interface {
     actions: el<Panel>("actions-panel"),
     settings: el<Panel>("settings-panel"),
     hotbarAdd: el<Panel>("hotbar-panel"),
+    fill: el<Panel>("fill-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");
@@ -241,6 +275,7 @@ export function createInterface(host: InterfaceHost): Interface {
     size = b.settings.size;
     sizeSlider.value = sliderFrom(size, maxSize);
     eyedropper = false;
+    filling = false;
     render();
   }
   brushes.addEventListener("tile-select", (e) =>
@@ -363,6 +398,18 @@ export function createInterface(host: InterfaceHost): Interface {
       active: () => eyedropper,
       use: () => {
         eyedropper = !eyedropper;
+        if (eyedropper) filling = false;
+      },
+    },
+    // A press on the canvas fills the region there (main.ts); see
+    // `filling`.
+    fill: {
+      label: "fill",
+      icon: "fill",
+      active: () => filling,
+      use: () => {
+        filling = !filling;
+        if (filling) eyedropper = false;
       },
     },
     eraser: {
@@ -406,7 +453,7 @@ export function createInterface(host: InterfaceHost): Interface {
   function slotFor(id: string): HotbarSlot {
     const target = shortcutBrush(id);
     if (target !== null) {
-      const active = brushId === target && color !== 0 && !eyedropper;
+      const active = brushId === target && color !== 0 && !eyedropper && !filling;
       const name = library.brush(target)?.name ?? target;
       return { id, label: `${name} brush`, image: pictureOf(target), active };
     }
@@ -742,6 +789,111 @@ export function createInterface(host: InterfaceHost): Interface {
     }
   });
 
+  // ----- tool options -------------------------------------------------------------
+  // While a tool with a few switches is armed (the fill tool, so far), its
+  // options show in a bar beside the top-right one (owner, 2026-12-28),
+  // and ⋯ there opens its panel, for what doesn't fit (pattern fills,
+  // later). The panel shows the same choices as switches, with fuller
+  // words. All of it is described in the page (index.html, `.tool-options`):
+  // each choice names the setting it sets, so one handler serves every
+  // tool's bar and panel.
+
+  /** The settings a tool option may set (the page names them). */
+  const TOOL_OPTION_SETTINGS = new Set<string>(["fillSource", "fillExtent"]);
+  /** Set one tool option, from its bar or its panel, and keep it. */
+  function setToolOption(setting: string | undefined, value: string | undefined) {
+    if (!setting || value === undefined || !TOOL_OPTION_SETTINGS.has(setting)) return;
+    Object.assign(settings, { [setting]: value });
+    saveSettings();
+    render();
+  }
+  const toolBars = [...document.querySelectorAll<HTMLElement>(".tool-options")];
+  /** A tool's panel, opened by ⋯ on its bar: `#<data-panel>-panel`. */
+  const toolPanel = (bar: HTMLElement) =>
+    el<Panel>(`${bar.querySelector<HTMLElement>(".tool-more")?.dataset.panel}-panel`);
+  for (const bar of toolBars) {
+    bar.addEventListener("click", (e) => {
+      const target = e.target as Element;
+      const choice = target.closest<HTMLElement>("button[role=radio]");
+      if (choice) setToolOption(choice.dataset.setting, choice.dataset.value);
+      if (target.closest(".tool-more")) group.toggle(toolPanel(bar));
+    });
+  }
+  // Panel switches: `data-setting`, and the values for on and off.
+  const toolSwitches = [...document.querySelectorAll<Toggle>("mx-toggle[data-setting]")];
+  for (const toggle of toolSwitches) {
+    toggle.addEventListener("switch", (e) => {
+      const on = (e as CustomEvent<{ on: boolean }>).detail.on;
+      setToolOption(toggle.dataset.setting, on ? toggle.dataset.on : toggle.dataset.off);
+    });
+  }
+  /** A tool option's current value. */
+  const toolOption = (setting: string | undefined) =>
+    setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
+
+  // ----- the top row's layout (index.html, #top) ------------------------------------
+  // Measured here, where CSS can't: whether the armed tool's options fit
+  // on the row, and where panels open. (Owner, 2026-12-29: the options stay
+  // on the row unless it's too narrow; the status line moves under it.)
+  const topRow = el("top");
+  const leftBar = topRow.querySelector<HTMLElement>(".bar.left") ?? topRow;
+  const rightBar = topRow.querySelector<HTMLElement>(".bar.right") ?? topRow;
+  const docName = el("doc-name");
+  const narrow = matchMedia("(max-width: 560px)");
+  const width = (e: HTMLElement) => e.getBoundingClientRect().width;
+  /**
+   * Lay out the row: the status line under it on narrow screens or while
+   * a tool's options show (body.status-under), and the options under the
+   * right bar only if the row can't hold them (body.options-below). Every
+   * measure here is the same wherever the options sit, so setting the
+   * classes never changes the answer (no back and forth).
+   */
+  function placeTop() {
+    const options = toolBars.find((bar) => !bar.hidden);
+    document.body.classList.toggle("status-under", narrow.matches || options !== undefined);
+    let below = false;
+    if (options) {
+      // The left bar at its narrowest: its name cut to a few letters.
+      const leftMin = width(leftBar) - width(docName) + Math.min(docName.scrollWidth, 72);
+      const gaps = 2 * 6; // #top's column gap, and #top-right's
+      below = leftMin + options.scrollWidth + rightBar.scrollWidth + gaps > topRow.clientWidth;
+    }
+    document.body.classList.toggle("options-below", below);
+    placePanels();
+  }
+  /** Panels open just under the row's bars and any tool options, into
+   * --panels-top (index.html's mx-panel). (Not under the status line: it
+   * shows under the row only for a moment, over whatever is there.) */
+  function placePanels() {
+    const parts = [...topRow.querySelectorAll<HTMLElement>(".bar")];
+    // (Hidden parts measure 0. All hidden, say while the studio is open:
+    // keep the last place.)
+    const bottom = Math.max(...parts.map((part) => part.getBoundingClientRect().bottom));
+    if (bottom > 0) document.documentElement.style.setProperty("--panels-top", `${bottom + 6}px`);
+  }
+  new ResizeObserver(placeTop).observe(topRow);
+  window.addEventListener("resize", placeTop);
+  narrow.addEventListener("change", placeTop);
+
+  // Under the row, a problem shows for a moment (body.problem-fresh), from
+  // each time one is set: the same one set again shows again.
+  let freshTimer: ReturnType<typeof setTimeout> | undefined;
+  const problemShown = new MutationObserver(() => {
+    if (!(el("error").textContent || el("notice").textContent)) return;
+    document.body.classList.add("problem-fresh");
+    clearTimeout(freshTimer);
+    freshTimer = setTimeout(() => document.body.classList.remove("problem-fresh"), PROBLEM_MS);
+  });
+  for (const id of ["error", "notice"]) {
+    problemShown.observe(el(id), { childList: true, characterData: true, subtree: true });
+  }
+
+  const statusToggle = el<Toggle>("status-toggle");
+  statusToggle.addEventListener("switch", (e) => {
+    settings.statusLine = (e as CustomEvent<{ on: boolean }>).detail.on;
+    saveSettings();
+    render();
+  });
   const gridToggle = el<Toggle>("grid-toggle");
   gridToggle.addEventListener("switch", (e) => {
     settings.grid = (e as CustomEvent<{ on: boolean }>).detail.on;
@@ -892,6 +1044,22 @@ export function createInterface(host: InterfaceHost): Interface {
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
+    // The armed tool's options bar (only the fill tool has one, so far);
+    // a tool's panel closes when it's put away.
+    const armed = filling ? "fill" : null;
+    for (const bar of toolBars) {
+      bar.hidden = bar.dataset.tool !== armed;
+      if (bar.hidden) toolPanel(bar).open = false;
+      for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio]")) {
+        b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
+      }
+    }
+    placeTop();
+    for (const toggle of toolSwitches) {
+      toggle.on = toolOption(toggle.dataset.setting) === toggle.dataset.on;
+    }
+    statusToggle.on = settings.statusLine;
+    document.body.classList.toggle("status-off", !settings.statusLine);
     el("undo-redo").hidden = !settings.undoButtons;
     undoRedoRemove.hidden = !hotbar.editing;
     // Each pair greys out when its history has nothing it may undo or redo.
@@ -949,6 +1117,15 @@ export function createInterface(host: InterfaceHost): Interface {
     render,
     get busy() {
       return studio.isOpen;
+    },
+    get fill() {
+      if (!filling) return null;
+      // (Settings come from storage: anything unknown is the default.)
+      const options: FillOptions = {
+        source: settings.fillSource === "visible" ? "visible" : "layer",
+        extent: settings.fillExtent === "everywhere" ? "everywhere" : "connected",
+      };
+      return options;
     },
   };
 }

@@ -332,11 +332,26 @@ impl Layer {
                 .raster
                 .locate(x as u32, y as u32)
                 .expect("clipped to canvas");
+            let len = (run_end - x) as usize;
+            // Skip a run this write wouldn't change, before snapshotting its
+            // tile for history: refilling a big area with its own color
+            // shouldn't copy every tile it covers (64 MB at 8192²).
+            let changes = match self.raster.tile(tile) {
+                Some(t) => t[offset..offset + len]
+                    .iter()
+                    .any(|&v| v != value && (!recolor || pending.paint.shows(v))),
+                // An empty tile changes only if paint is added to it, which
+                // recoloring never does.
+                None => value != 0 && !recolor,
+            };
+            if !changes {
+                x = run_end;
+                continue;
+            }
             pending
                 .tiles
                 .entry(tile)
                 .or_insert_with(|| self.raster.tile_slot(tile).clone());
-            let len = (run_end - x) as usize;
             if recolor {
                 self.raster
                     .recolor_run(tile, offset, len, value, &pending.paint);

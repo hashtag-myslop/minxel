@@ -29,6 +29,9 @@ export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from 
 export type {
   Chain,
   DirtyTile,
+  FillExtent,
+  FillOptions,
+  FillSource,
   HistoryDepth,
   LayerInfo,
   LayerLock,

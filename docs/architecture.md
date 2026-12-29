@@ -525,9 +525,48 @@ freely (only the golden hashes need updating).
   given. `BrushLibrary.open` loads both before the interface starts; the
   library itself takes its storage as interfaces (§5), so an embedding host
   can keep brushes anywhere.
-- **Fill tool (owner, 2026-12-26).** A bucket fill. An empty canvas shows
-  the workspace's checkerboard through (transparency); filling makes a
-  background.
+- **Fill tool (owner, 2026-12-26; built 2026-12-28).** A bucket fill. An
+  empty canvas shows the workspace's checkerboard through (transparency);
+  filling makes a background. How it works (`flood.rs`, `Document::fill`):
+  - the region is every pixel reachable by steps up, down, left or right
+    (never diagonally, so a one-pixel diagonal line holds a fill in: the
+    pixel-art convention) through the exact same color, as shown (a removed
+    color counts as its replacement; transparent-replaced counts as empty);
+  - it **sees the selected layer** by default, or **everything visible**,
+    so lineart on one layer holds in a fill on another (owner: the layer by
+    default, both are useful). It only ever paints the selected layer;
+  - it fills the **connected** area by default, or **every pixel** of the
+    tapped color, connected or not (`FillExtent`; owner, 2026-12-28);
+  - it runs inside an ordinary edit, one undo step on the layer's history.
+    The app fills on pen-down (pen, mouse), ending the edit on lift; a
+    finger fills on lift instead, if no second finger joined it, so a
+    finger starting a pinch or a two-finger undo tap fills nothing, and a
+    big fill can't make such a tap too slow to count;
+  - the wrapper and bridge name the choices as the engine does: `source`
+    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`;
+  - locks as for strokes: refused on a hidden or fully locked layer;
+    erasing (the eraser on) refused on an alpha-locked one, where a fill
+    only recolors paint (a region's empty pixels stay empty);
+  - cost: a scanline fill writing spans as it finds them, with one bit per
+    canvas pixel to remember what it has looked at (8 MB at 8192×8192),
+    and a queue of waiting seeds, taken oldest first so it stays small (a
+    stack let seeds pile up to 330 MB around a fine dither at 8192²). A
+    whole 4096×4096 canvas fills in about 0.14 s natively (8192², about
+    0.6 s); seeing everything visible costs more with each layer (8192²
+    with 8 layers, about 1.8 s), and "every pixel" is a plain scan, about
+    5× faster than a connected fill. A fill that changes nothing snapshots
+    no tiles for history;
+- **Later for fill (roadmap):**
+  - **flat colors behind lineart (owner, 2026-12-28)**, something like
+    Krita's Colorize mask: mark regions of a lineart layer roughly with a
+    few colors, and get the flats filled behind it at once, closing small
+    gaps, as **a number of separate layers of flat color**;
+  - closing small gaps in lineart for an ordinary fill;
+  - filling with a texture or a brush;
+  - faster connected fills on big canvases (reading tile rows directly,
+    rather than pixel by pixel);
+  - tool options: a shared segmented control (packages/ui) with arrow-key
+    moves between choices, once a second tool has options.
 - **Select and transform tools (owner, 2026-12-28).** Selecting part of a
   layer, and moving, scaling, rotating or flipping what's selected (or a
   whole layer). To design: how a selection is shown and stored, whether a

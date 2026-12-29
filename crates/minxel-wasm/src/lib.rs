@@ -26,7 +26,9 @@
 //!   TypeScript wrapper (packages/core) assembles them into objects.
 
 use minxel_core::brush::{Brush, Sample};
-use minxel_core::{Chain, Document, Error, LayerId, Lock, Rgb};
+use minxel_core::{
+    Chain, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock, Rgb,
+};
 use wasm_bindgen::prelude::*;
 
 /// Returns minxel-core's version string.
@@ -473,6 +475,40 @@ impl WasmDocument {
         let to = (int(x1, "coordinate")?, int(y1, "coordinate")?);
         self.inner
             .draw_line(from, to, int(color, "palette index")?)
+            .map_err(js)
+    }
+
+    /// Bucket fill at pixel (x, y), inside an edit. `source`: what it
+    /// looks at to find the region, "layer" (the active one) or "visible"
+    /// (everything visible). `extent`: how far it reaches, "connected" (the
+    /// region) or "everywhere" (every pixel of the tapped color). Named, as
+    /// the engine's enums are, so a third choice later breaks nothing.
+    pub fn fill(
+        &mut self,
+        x: f64,
+        y: f64,
+        color: f64,
+        source: &str,
+        extent: &str,
+    ) -> Result<(), JsError> {
+        let source = match source {
+            "layer" => FillSource::Layer,
+            "visible" => FillSource::Visible,
+            other => return Err(JsError::new(&format!("unknown fill source: {other:?}"))),
+        };
+        let extent = match extent {
+            "connected" => FillExtent::Connected,
+            "everywhere" => FillExtent::Everywhere,
+            other => return Err(JsError::new(&format!("unknown fill extent: {other:?}"))),
+        };
+        let (x, y) = (int(x, "coordinate")?, int(y, "coordinate")?);
+        self.inner
+            .fill(
+                x,
+                y,
+                int(color, "palette index")?,
+                FillOptions { source, extent },
+            )
             .map_err(js)
     }
 
