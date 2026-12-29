@@ -534,7 +534,16 @@ freely (only the golden hashes need updating).
     color counts as its replacement; transparent-replaced counts as empty);
   - it **sees the selected layer** by default, or **everything visible**,
     so lineart on one layer holds in a fill on another (owner: the layer by
-    default, both are useful). It only ever paints the selected layer;
+    default, both are useful), or **the reference layers** (owner,
+    2026-12-29): layers marked as lineart (`Layer::reference`, from the
+    layers panel's ⋯; shown by a bookmark on the row), composited, and
+    nothing else, so flats painted on their own layer don't stop each
+    other, only the lines do. Refused with no reference layer visible
+    (`Error::NoReferenceLayers`): it would otherwise fill the whole
+    canvas. The mark is how the user works with the layer, like a lock:
+    saved (format version 5: the manifest, and a flags byte in history's
+    layer blobs, room for colorize's working-layer roles), not history. It
+    only ever paints the selected layer;
   - it fills the **connected** area by default, or **every pixel** of the
     tapped color, connected or not (`FillExtent`; owner, 2026-12-28);
   - it runs inside an ordinary edit, one undo step on the layer's history.
@@ -543,7 +552,7 @@ freely (only the golden hashes need updating).
     finger starting a pinch or a two-finger undo tap fills nothing, and a
     big fill can't make such a tap too slow to count;
   - the wrapper and bridge name the choices as the engine does: `source`
-    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`,
+    `"layer"`, `"visible"` or `"reference"`, `extent` `"connected"` or `"everywhere"`,
     and `closeGaps`, the widest gap to close (0: don't);
   - **closing gaps (owner, 2026-12-29; built 2026-12-29):** a connected
     fill can close gaps in the lines up to a chosen width (2–32 px, in

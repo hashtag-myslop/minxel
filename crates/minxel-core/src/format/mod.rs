@@ -64,7 +64,10 @@ use container::{Method, ZipReader, ZipWriter};
 /// - 4: grouped layers-chain entries (splitting a layer by color is one
 ///   step: `history.bin`'s Group entry). Nothing else changed: earlier
 ///   files load as they are.
-pub const FORMAT_VERSION: u32 = 4;
+/// - 5: reference layers (`reference` in the manifest's layers, and a
+///   flags byte in history's layer blobs, bit 0 the mark). Earlier files
+///   load with no reference layers.
+pub const FORMAT_VERSION: u32 = 5;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -143,6 +146,15 @@ struct ManifestLayer {
     /// files before version 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lock: Option<ManifestLock>,
+    /// A reference layer (`Layer::reference`); left out when not, and
+    /// absent from files before version 5.
+    #[serde(default, skip_serializing_if = "is_false")]
+    reference: bool,
+}
+
+/// For `skip_serializing_if`: leave a `false` out.
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A layer's lock, in the manifest: the strings `"alpha"` and `"full"`.
@@ -319,6 +331,7 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
                 name: l.name().to_string(),
                 visible: l.visible(),
                 lock: ManifestLock::from_lock(l.lock()),
+                reference: l.reference(),
             })
             .collect(),
         active_layer: doc.active_layer.0,
@@ -606,14 +619,16 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
             },
         )?;
         release(&mut budget, pixels);
-        layers.push(Layer::restore(
+        let mut layer = Layer::restore(
             LayerId(info.id),
             info.name.clone(),
             info.visible,
             ManifestLock::to_lock(info.lock),
             raster,
             history,
-        ));
+        );
+        layer.set_reference(info.reference);
+        layers.push(layer);
     }
 
     Ok(Document::from_parts(Parts {

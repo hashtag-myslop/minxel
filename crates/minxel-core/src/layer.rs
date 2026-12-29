@@ -166,6 +166,11 @@ pub struct Layer {
     pub(crate) name: String,
     visible: bool,
     lock: Lock,
+    /// A **reference layer** (owner, 2026-12-29): lineart that fills can
+    /// see from other layers (`FillSource::Reference`), and that colorize
+    /// fills behind. How the user is working with the layer, like its lock:
+    /// saved, not history.
+    reference: bool,
     raster: Raster,
     history: History<TileEdit>,
     /// `Some` while an edit is in progress.
@@ -198,6 +203,7 @@ impl Layer {
             name,
             visible,
             lock,
+            reference: false, // (set after, by `set_reference`)
             raster,
             history,
             pending: None,
@@ -210,6 +216,7 @@ impl Layer {
             name,
             visible: true,
             lock: Lock::None,
+            reference: false,
             raster: Raster::new(width, height),
             history: History::default(),
             pending: None,
@@ -238,6 +245,15 @@ impl Layer {
 
     pub(crate) fn set_lock(&mut self, lock: Lock) {
         self.lock = lock;
+    }
+
+    /// Whether it's a reference layer (see the field).
+    pub fn reference(&self) -> bool {
+        self.reference
+    }
+
+    pub(crate) fn set_reference(&mut self, reference: bool) {
+        self.reference = reference;
     }
 
     /// Whether the next undo (or, with `undo` false, redo) would leave the
