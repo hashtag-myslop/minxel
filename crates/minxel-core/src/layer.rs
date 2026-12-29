@@ -315,9 +315,13 @@ impl Layer {
     /// Replace every pixel, outside history (`pixels`: row by row, the
     /// canvas's size): for colorize's previews, which make the flats layer
     /// whole each time rather than drawing it. Only tiles that change are
-    /// touched (and marked for redrawing). Not during an edit.
+    /// touched (and marked for redrawing). Not during an edit. Any history
+    /// the layer had goes: its steps were for pixels that are gone (a
+    /// preview someone unlocked and drew on), and undoing one now would
+    /// put stale tiles back.
     pub(crate) fn overwrite(&mut self, pixels: &[u8]) {
         debug_assert!(self.pending.is_none());
+        self.history = History::default();
         let (w, h) = (self.raster.width() as usize, self.raster.height() as usize);
         let size = TILE_SIZE as usize;
         let tiles_x = self.raster.tiles_x() as usize;

@@ -605,16 +605,25 @@ freely (only the golden hashes need updating).
     gaps closed as the fill closes them, if asked (owner: available here
     too). Every pixel gets a color (owner: no empty pixels): walls take
     the nearest area's, so flats meet under the lines;
-  - an area's color: its hint's; shared by nearest hint if it has several;
-    without one, a listed palette color (owner: never a new one), not the
-    lineart's, preferably not a hint's, different from every area it
-    touches as far as the palette allows (owner: separate, non-contiguous
-    colors); picked as if at random but the same each time. Unhinted areas
-    smaller than the speck size (16 px by default) merge into their
-    neighbors (owner: within reason);
+  - an area's color: its hint's; shared by nearest hint if it has several
+    (nearest through the area, so a line inside it, open at one end, keeps
+    its sides apart); without one, a listed palette color (owner: never a
+    new one), not the lineart's, preferably not a hint's, different from
+    every area it touches as far as the palette allows (owner: separate,
+    non-contiguous colors); picked as if at random, by where the area
+    starts, so the same each time and kept as other areas come and go.
+    Unhinted areas smaller than the speck size (16 px by default) merge
+    into their neighbors (owner: within reason);
   - **preview** writes the flats into the preview layer outside history
-    (each one whole). The app shows it with the bar's "preview" and remakes
-    it a moment after hints, blockers, lineart, palette or settings change;
+    (each one whole; any history the layer had goes). The app shows it
+    with the bar's "preview" and remakes it a moment after hints,
+    blockers, lineart, palette or settings change: at least 250 ms, and
+    three times as long as the last one took, so a slow preview waits for
+    a longer pause (it runs on the main thread; a worker could take it
+    later);
+  - the working layers **come and go together**: one can't be deleted or
+    split alone (`Error::WorkingLayer`), and a file with only some of them,
+    or two of one, is refused;
   - **apply** makes the flats a new ordinary layer ("Flats", where the
     preview was, selected) and takes every working layer away; **cancel**
     takes them away. Start, apply and cancel are one layers-chain step
@@ -623,7 +632,13 @@ freely (only the golden hashes need updating).
     alpha-lockable pieces, a separate action because it's useful anyway;
   - cost (natively, lineart of 80 long lines): about 0.5 s at 4096², 0.7 s
     closing gaps; about 6 bytes a pixel at the peak (100 MB at 4096²).
-    Room to make it leaner (labels by tile) if big canvases need it.
+    Areas cost by the area: a dithered lineart with specks 0 (an area of
+    every other pixel) peaks near 31 bytes a pixel. Room to make it leaner
+    (labels by tile) if big canvases need it.
+  - **open questions for the owner** (review, 2026-12-29): hidden hints
+    and blockers still count (hidden reference layers don't); and while
+    the fill tool is armed its bar takes colorize's place, hiding apply
+    and preview.
 - **Split a layer by color (owner, 2026-12-29; built 2026-12-29).** The
   layers panel's ⋯ → "split by color" puts one layer per color in the
   selected layer's place (`Document::split_layer_by_color`): each holds

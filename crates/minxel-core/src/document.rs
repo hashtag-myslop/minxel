@@ -853,12 +853,18 @@ impl Document {
         Ok(id)
     }
 
-    /// Delete a layer. It can be restored, history and all, by undo.
+    /// Delete a layer. It can be restored, history and all, by undo. Not
+    /// colorize's working layers (`Error::WorkingLayer`).
     pub fn delete_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
         if self.layers.len() == 1 {
             return Err(Error::LastLayer);
+        }
+        // Colorize's working layers come and go together (a session missing
+        // one couldn't preview or apply, and couldn't restart either).
+        if self.layers[index].role() != Role::None {
+            return Err(Error::WorkingLayer);
         }
         let hint = self.active_index();
         self.perform_layer_op(LayerOp::Remove { index });
@@ -906,10 +912,14 @@ impl Document {
     ///
     /// Returns the pieces' ids, bottom first; empty, changing nothing, if
     /// the layer has fewer than two colors (nothing to split). Refused if
-    /// the pieces would take more than `MAX_SPLIT_TILES` tiles.
+    /// the pieces would take more than `MAX_SPLIT_TILES` tiles, and for
+    /// colorize's working layers (`Error::WorkingLayer`).
     pub fn split_layer_by_color(&mut self, id: LayerId) -> Result<Vec<LayerId>, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
+        if self.layers[index].role() != Role::None {
+            return Err(Error::WorkingLayer); // (see `delete_layer`)
+        }
         let resolve = self.palette.resolve_table();
         let source = &self.layers[index];
         let raster = source.raster();
@@ -1034,7 +1044,10 @@ impl Document {
 
     /// Whether a colorize session is on (its preview layer is there).
     pub fn colorize_on(&self) -> bool {
-        self.role_index(Role::Flats).is_some()
+        // (Any working layer: a session is all three or none, but should
+        // one go missing, from a crafted file, say, it can still be
+        // cancelled.)
+        self.layers.iter().any(|l| l.role() != Role::None)
     }
 
     /// The topmost layer with `role`, by position.
@@ -1959,6 +1972,36 @@ mod tests {
         assert!(d.undo(Chain::Layers).unwrap());
         assert!(d.colorize_on());
         assert_eq!(d.active_layer(), lines);
+    }
+
+    #[test]
+    fn working_layers_are_not_deleted_or_split_one_at_a_time() {
+        let (mut d, _) = colorizing();
+        for layer in d.layers().iter().map(Layer::id).collect::<Vec<_>>() {
+            if d.layer(layer).unwrap().role() == Role::None {
+                continue;
+            }
+            assert_eq!(d.delete_layer(layer), Err(Error::WorkingLayer));
+            assert_eq!(d.split_layer_by_color(layer), Err(Error::WorkingLayer));
+        }
+        assert_eq!(d.layers().len(), 4);
+    }
+
+    #[test]
+    fn a_preview_drops_any_history_its_layer_had() {
+        // The preview, unlocked and drawn on, then remade: undoing the
+        // drawing would put back tiles of a preview that's gone.
+        let (mut d, _) = colorizing();
+        let preview = d.layers()[0].id();
+        d.set_layer_lock(preview, Lock::None).unwrap();
+        d.set_layer_visible(preview, true).unwrap();
+        d.select_layer(preview).unwrap();
+        d.begin_edit().unwrap();
+        d.set_pixel(1, 1, 1).unwrap();
+        d.end_edit().unwrap();
+        assert_eq!(d.layer(preview).unwrap().history().lens().0, 1);
+        d.colorize_preview(ColorizeOptions::default()).unwrap();
+        assert_eq!(d.layer(preview).unwrap().history().lens().0, 0);
     }
 
     #[test]

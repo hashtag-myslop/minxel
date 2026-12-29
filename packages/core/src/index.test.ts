@@ -215,7 +215,7 @@ describe("MinxelDocument", () => {
     doc.beginEdit();
     for (let y = 0; y < 8; y++) doc.setPixel(8, y, 1);
     doc.endEdit();
-    expect(() => doc.startColorize()).toThrow("no reference layers");
+    expect(() => doc.startColorize()).toThrow("no visible reference layers");
     doc.setLayerReference(lines, true);
     doc.startColorize();
     expect(doc.colorizeOn).toBe(true);

@@ -213,8 +213,9 @@ function loadSettings(): Settings {
  *  two, not small shapes. And the slider's top (the engine takes more). */
 const DEFAULT_SPECKS = 16;
 const MAX_SPECKS_SETTING = 256;
-/** How long after the last change a colorize preview is remade: long
- *  enough that a burst of strokes remakes it once. */
+/** How long after the last change a colorize preview is remade, at the
+ *  least: long enough that a burst of strokes remakes it once. (Longer on
+ *  big canvases: see `keepPreviewUpToDate`.) */
 const PREVIEW_DELAY_MS = 250;
 
 /** A gap size from storage (or a slider), even and in range: in twos, as
@@ -974,8 +975,9 @@ export function createInterface(host: InterfaceHost): Interface {
     closeGaps: settings.colorizeCloseGaps ? evenGapSize(settings.colorizeGapSize) : 0,
     specks: speckSetting(),
   });
-  /** The session's working layer with `role` (none, with no session). */
-  const working = (role: LayerRole) => doc.layers().find((l) => l.role === role);
+  /** The session's working layer with `role` (none, with no session).
+   *  The topmost, as the engine's (a session has one of each anyway). */
+  const working = (role: LayerRole) => doc.layers().findLast((l) => l.role === role);
 
   colorizeBar.addEventListener("click", (e) => {
     const pick = (e.target as Element).closest<HTMLElement>("[data-colorize-layer]");
@@ -987,7 +989,7 @@ export function createInterface(host: InterfaceHost): Interface {
     if (!preview) return;
     act(() => {
       if (!preview.visible) {
-        doc.colorizePreview(colorizeOptions()); // worked out before it shows
+        makePreview(); // worked out before it shows
         previewMadeFrom = previewInputs();
       }
       doc.setLayerVisible(preview.id, !preview.visible);
@@ -1016,17 +1018,35 @@ export function createInterface(host: InterfaceHost): Interface {
   /** What the preview showing was made from ("": nothing yet). */
   let previewMadeFrom = "";
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How long the last preview took to make, in ms. */
+  let previewCost = 0;
+  /** Make the preview, timing it. */
+  function makePreview() {
+    const started = performance.now();
+    try {
+      doc.colorizePreview(colorizeOptions());
+    } finally {
+      previewCost = performance.now() - started;
+    }
+  }
   /** While the preview shows, remake it a moment after what it's made from
-   *  changes (from `render`, which every change goes through). */
+   *  changes (from `render`, which every change goes through). The moment
+   *  is at least `PREVIEW_DELAY_MS`, and three times as long as the last
+   *  preview took: making one holds up drawing while it runs (it's on this
+   *  thread), so on a big canvas or a slow device it waits for a longer
+   *  pause, and drawing stays most of the time. */
   function keepPreviewUpToDate() {
     if (!working("flats")?.visible || previewInputs() === previewMadeFrom) return;
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => {
-      // Mid-stroke, wait: the stroke's end renders, and comes back here.
-      if (doc.isEditing || !working("flats")?.visible) return;
-      previewMadeFrom = previewInputs(); // (even if it fails: no retrying in a loop)
-      act(() => doc.colorizePreview(colorizeOptions()));
-    }, PREVIEW_DELAY_MS);
+    previewTimer = setTimeout(
+      () => {
+        // Mid-stroke, wait: the stroke's end renders, and comes back here.
+        if (doc.isEditing || !working("flats")?.visible) return;
+        previewMadeFrom = previewInputs(); // (even if it fails: no retrying in a loop)
+        act(makePreview);
+      },
+      Math.max(PREVIEW_DELAY_MS, 3 * previewCost),
+    );
   }
 
   // ----- the top row's layout (index.html, #top) ------------------------------------
@@ -1255,17 +1275,24 @@ export function createInterface(host: InterfaceHost): Interface {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
     }
-    // Colorize's bar: the working layer drawn on, and the preview.
-    const drawnOn = doc.layers().find((l) => l.id === doc.activeLayer)?.role;
-    for (const b of colorizeBar.querySelectorAll<HTMLElement>("[data-colorize-layer]")) {
-      b.setAttribute("aria-checked", String(b.dataset.colorizeLayer === drawnOn));
+    // Colorize's bar: the working layer drawn on, and the preview. (Only
+    // with a session on: render runs on every slider move, and reading the
+    // layers isn't free.)
+    if (doc.colorizeOn) {
+      const drawnOn = doc.layers().find((l) => l.id === doc.activeLayer)?.role;
+      for (const b of colorizeBar.querySelectorAll<HTMLElement>("[data-colorize-layer]")) {
+        b.setAttribute("aria-checked", String(b.dataset.colorizeLayer === drawnOn));
+      }
+      el("colorize-preview").setAttribute(
+        "aria-pressed",
+        String(working("flats")?.visible ?? false),
+      );
+      colorizeGaps.on = settings.colorizeCloseGaps;
+      colorizeGapSize.value = evenGapSize(settings.colorizeGapSize);
+      colorizeGapSize.disabled = !settings.colorizeCloseGaps;
+      colorizeSpecks.value = speckSetting();
+      keepPreviewUpToDate();
     }
-    el("colorize-preview").setAttribute("aria-pressed", String(working("flats")?.visible ?? false));
-    colorizeGaps.on = settings.colorizeCloseGaps;
-    colorizeGapSize.value = evenGapSize(settings.colorizeGapSize);
-    colorizeGapSize.disabled = !settings.colorizeCloseGaps;
-    colorizeSpecks.value = speckSetting();
-    keepPreviewUpToDate();
     placeTop();
     for (const toggle of toolSwitches) {
       toggle.on = toolOption(toggle.dataset.setting) === toggle.dataset.on;

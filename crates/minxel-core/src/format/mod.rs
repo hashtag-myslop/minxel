@@ -667,6 +667,15 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         layer.set_role(ManifestRole::to_role(info.role));
         layers.push(layer);
     }
+    // A colorize session is all three working layers or none, one of each
+    // (the engine keeps it so: they come and go together).
+    let roles = [Role::Hints, Role::Blockers, Role::Flats]
+        .map(|role| layers.iter().filter(|l| l.role() == role).count());
+    if roles != [0; 3] && roles != [1; 3] {
+        return Err(invalid(
+            "colorize layers: need one each of hints, blockers and flats, or none",
+        ));
+    }
 
     Ok(Document::from_parts(Parts {
         width,

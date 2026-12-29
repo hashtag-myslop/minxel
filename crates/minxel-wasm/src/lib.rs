@@ -138,7 +138,6 @@ fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
     T::try_from(value as i64).map_err(|_| invalid(what, value))
 }
 
-/// The error for a rejected number, written the way JS would print it.
 /// Colorize's options from JS numbers: whole and in range are the engine's
 /// to check (it refuses too-big ones); here, only that they're numbers it
 /// can hold.
@@ -149,6 +148,7 @@ fn colorize_options(close_gaps: f64, specks: f64) -> Result<ColorizeOptions, JsE
     })
 }
 
+/// The error for a rejected number, written the way JS would print it.
 fn invalid(what: &str, value: f64) -> JsError {
     // Rust's own formatting prints infinity as "inf" and 1e300 as a
     // 301-digit integer, so spell values out the JS way instead.

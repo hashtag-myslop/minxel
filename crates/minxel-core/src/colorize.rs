@@ -14,30 +14,37 @@
 //!    halfway, straight across it. Corners and strands the brush can't
 //!    reach join the area they open into; a piece the brush fits nowhere
 //!    (smaller than it) is an area of its own.
+//!    An area with hints of several colors is shared out among them:
+//!    each of its pixels goes to the nearest hint, by steps through the
+//!    area's own open pixels (so a line inside it, open at one end, keeps
+//!    its sides apart), each share an area of its own from then on.
 //! 2. **Specks.** An area smaller than the speck size, with no hint in it,
 //!    isn't worth a color of its own (the gaps between hatching, say): it's
 //!    left to the next step, like a wall, and so merges into its neighbors.
 //! 3. **Under the walls.** Every pixel not in an area (walls, specks) takes
 //!    the nearest area's color, by straight distance: so the flats meet in
 //!    the middle of each line, under it, and **no pixel is left empty**.
-//! 4. **Colors.** An area with hints of one color takes it. One with hints
-//!    of several colors is shared out among them: each pixel takes the
-//!    nearest hint's color, through the area. An area with no hint gets a
-//!    palette color (never a new one, owner): not one the lineart uses,
-//!    preferably not one the hints use, and different from every area it
-//!    touches where the palette has enough colors. Which one is picked from
-//!    those as if at random, but the same every time for the same drawing,
-//!    so previews don't flicker.
+//! 4. **Colors.** An area with a hint takes its color. An area with no
+//!    hint gets a palette color (never a new one, owner): not one the
+//!    lineart uses, preferably not one the hints use, and different from
+//!    every area it touches where the palette has enough colors. Which one
+//!    is picked from those as if at random, by where the area starts: the
+//!    same every time for the same drawing, so previews don't flicker, and
+//!    kept when areas elsewhere come and go (unless its neighbors' colors
+//!    change).
 //!
 //! **Cost.** All the work is over the whole canvas, padded by a pixel each
 //! side (as in `gaps.rs`, so no step needs an edge check): a 4-byte area
 //! label per pixel, a byte of distance, a byte of output, and a few bits
 //! (walls, core, the grow-back's queue: 8 bitsets): about 6 bytes a pixel,
-//! some 100 MB at the peak for a 4096² canvas. Time is a few passes over
-//! the canvas plus the floods: measured natively on lineart of 80 long
-//! lines, about 0.5 s at 4096² (0.7 s closing gaps of 8), 0.14 s at 2048².
-//! A first pass (2026-12-29): there's room to make it leaner (labels by
-//! tile, say) if big canvases need it.
+//! some 100 MB at the peak for a 4096² canvas. Areas cost too, about 10
+//! bytes each and 8 a pair that touch: nothing for lineart, but a dithered
+//! one with specks 0 (an area of every other pixel, the most there can be)
+//! peaks near 31 bytes a pixel. Time is a few passes over the canvas plus
+//! the floods: measured natively on lineart of 80 long lines, about 0.5 s
+//! at 4096² (0.7 s closing gaps of 8), 0.14 s at 2048². A first pass
+//! (2026-12-29): there's room to make it leaner (labels by tile, say) if
+//! big canvases need it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -134,39 +141,85 @@ pub(crate) fn colorize(
     }
     let areas = areas as usize + 1; // (labels 1..areas; 0 unused)
 
-    // Each area's size, and its hint colors: `first`, and the rest for
-    // the few with several (hints on walls don't count).
+    // Each area's size, where it starts (its first pixel, row by row: what
+    // its color is picked by, so it doesn't change when an area elsewhere
+    // comes or goes), and its hint color, `first`; `mixed`, the few areas
+    // with hints of several colors. (Hints on walls don't count.)
     let mut size = vec![0u32; areas];
+    let mut start = vec![0u32; areas];
     let mut first = vec![0u8; areas];
-    let mut several: HashMap<u32, Vec<u8>> = HashMap::new();
+    let mut mixed: HashSet<u32> = HashSet::new();
     for y in 0..h {
         for x in 0..w {
-            let l = label[index(x, y)];
+            let l = label[index(x, y)] as usize;
             if l == 0 {
                 continue;
             }
-            size[l as usize] += 1;
-            let c = hint(x, y);
-            let f = &mut first[l as usize];
-            if c == 0 || c == *f {
-                continue;
+            if size[l] == 0 {
+                start[l] = (y * w + x) as u32;
             }
-            if *f == 0 {
-                *f = c;
-            } else {
-                let list = several.entry(l).or_insert_with(|| vec![*f]);
-                if !list.contains(&c) {
-                    list.push(c);
-                }
+            size[l] += 1;
+            let c = hint(x, y);
+            if c != 0 && first[l] == 0 {
+                first[l] = c;
+            } else if c != 0 && c != first[l] {
+                mixed.insert(l as u32);
             }
         }
     }
 
+    // An area with hints of several colors is shared out among them: each
+    // of its pixels goes to the nearest hint, by steps through the area's
+    // own open pixels (so a line inside it, open at one end, keeps the two
+    // sides apart; owner: hints go where the user put them). A flood from
+    // all the hints at once; each (area, color) a new area of its own, the
+    // first color keeping the area's label (and what the flood can't reach,
+    // a part joined only diagonally).
+    if !mixed.is_empty() {
+        let mut part: HashMap<(u32, u8), u32> = HashMap::new();
+        let mut reached = Marks::new(len);
+        let mut queue: VecDeque<(u32, u32)> = VecDeque::new(); // (pixel, area)
+        for y in 0..h {
+            for x in 0..w {
+                let i = index(x, y);
+                let (l, c) = (label[i], hint(x, y));
+                if c == 0 || !mixed.contains(&l) {
+                    continue;
+                }
+                let sub = *part.entry((l, c)).or_insert_with(|| {
+                    if c == first[l as usize] {
+                        l
+                    } else {
+                        first.push(c);
+                        (first.len() - 1) as u32
+                    }
+                });
+                label[i] = sub;
+                reached.set(i);
+                queue.push_back((i as u32, l));
+            }
+        }
+        while let Some((i, area)) = queue.pop_front() {
+            let i = i as usize;
+            for n in [i - 1, i + 1, i - stride, i + stride] {
+                // Still the area's label: one of its open pixels not reached
+                // yet (padding and walls have none).
+                if !reached.get(n) && label[n] == area {
+                    label[n] = label[i];
+                    reached.set(n);
+                    queue.push_back((n as u32, area));
+                }
+            }
+        }
+    }
+    let areas = first.len(); // (with the shares, which have hints)
+
     // 2. Specks: small areas with no hint lose their label, to be merged
     // into their neighbors with the walls.
     let speck: Vec<bool> = (0..areas)
-        .map(|l| l > 0 && first[l] == 0 && size[l] < options.specks)
+        .map(|l| l > 0 && first[l] == 0 && size.get(l).is_some_and(|&n| n < options.specks))
         .collect();
+    drop(size);
     for l in label.iter_mut() {
         if speck[*l as usize] {
             *l = 0;
@@ -224,95 +277,77 @@ pub(crate) fn colorize(
     }
     drop(distance);
 
-    // 4. Colors. Which areas touch (side by side, once every pixel has
-    // one), for picking colors that differ from the neighbors'.
-    let mut touching: HashSet<(u32, u32)> = HashSet::new();
+    // 4. Colors. Hinted areas have theirs; the rest are picked in label
+    // order, each avoiding what its neighbors already have (`pick`): the
+    // hinted ones, and those picked before it (lower labels). So each area
+    // needs only that list of neighbors: which areas touch (side by side,
+    // once every pixel has one), as pairs (area to pick for, neighbor) in
+    // one sorted list of u64s, area in the high half: 8 bytes a pair, with
+    // no list per area (a dithered lineart can make an area of nearly every
+    // other pixel). Repeats are dropped as they come (the same pair along a
+    // border) and by sorting now and then, so the list stays near its
+    // final size.
+    let hinted = |l: u32| first[l as usize] != 0;
+    let mut pairs: Vec<u64> = Vec::new();
+    let mut tidy_at = 1 << 16;
+    let mut push = |pairs: &mut Vec<u64>, pick_for: u32, neighbor: u32| {
+        let pair = (pick_for as u64) << 32 | neighbor as u64;
+        if pairs.last() != Some(&pair) {
+            pairs.push(pair);
+        }
+        if pairs.len() >= tidy_at {
+            pairs.sort_unstable();
+            pairs.dedup();
+            tidy_at = (2 * pairs.len()).max(1 << 16);
+        }
+    };
     for y in 0..h {
         for x in 0..w {
             let (i, l) = (index(x, y), label[index(x, y)]);
             for n in [i + 1, i + stride] {
                 let m = label[n];
-                if m != 0 && m != l {
-                    touching.insert((l.min(m), l.max(m)));
+                if m == 0 || m == l {
+                    continue; // padding, or the same area
+                }
+                let (low, high) = (l.min(m), l.max(m));
+                if !hinted(high) {
+                    push(&mut pairs, high, low); // `low` has its color first
+                } else if !hinted(low) {
+                    push(&mut pairs, low, high); // `high` has one from the start
                 }
             }
         }
     }
-    let mut neighbors: Vec<Vec<u32>> = vec![Vec::new(); areas];
-    for &(a, b) in &touching {
-        neighbors[a as usize].push(b);
-        neighbors[b as usize].push(a);
-    }
-    drop(touching);
-    // Hinted areas first (their colors are given), then the rest, in
-    // order, each avoiding what its neighbors have (`pick`).
-    let mut color = first.clone();
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut color = first;
+    let mut taken = Vec::new();
+    let mut next = 0; // into `pairs`, which are in label order
     for l in 1..areas {
+        taken.clear();
+        while let Some(&pair) = pairs.get(next)
+            && (pair >> 32) as usize == l
+        {
+            taken.push(color[(pair & 0xffff_ffff) as usize]);
+            next += 1;
+        }
         if color[l] == 0 && !speck[l] {
-            let taken: Vec<u8> = neighbors[l]
-                .iter()
-                .flat_map(|&n| {
-                    several
-                        .get(&n)
-                        .cloned()
-                        .unwrap_or_else(|| vec![color[n as usize]])
-                })
-                .collect();
-            color[l] = colors.pick(l as u32, &taken);
+            color[l] = colors.pick(start[l], &taken);
         }
     }
-    drop(neighbors);
+    drop(pairs);
 
-    // The flats: each pixel its area's color. With no area at all (every
-    // pixel a wall or a speck), one color for the lot.
+    // The flats: each pixel its area's color, row by row, without the
+    // padding. With no area at all (every pixel a wall or a speck), one
+    // color for the lot.
     let fallback = colors.pick(0, &[]);
-    let mut flats = vec![0u8; len];
-    for (f, &l) in flats.iter_mut().zip(&label) {
-        *f = if l == 0 { fallback } else { color[l as usize] };
-    }
-    // Areas with hints of several colors: shared out by the nearest hint,
-    // through the area (and its share of the walls): a flood from all its
-    // hints at once.
-    if !several.is_empty() {
-        let mut queue = VecDeque::new();
-        for (f, &l) in flats.iter_mut().zip(&label) {
-            if several.contains_key(&l) {
-                *f = 0;
-            }
-        }
-        for y in 0..h {
-            for x in 0..w {
-                let i = index(x, y);
-                let c = hint(x, y);
-                if c != 0 && open.get(i) && several.contains_key(&label[i]) {
-                    flats[i] = c;
-                    queue.push_back(i as u32);
-                }
-            }
-        }
-        while let Some(i) = queue.pop_front() {
-            let i = i as usize;
-            for n in [i - 1, i + 1, i - stride, i + stride] {
-                if flats[n] == 0 && label[n] == label[i] {
-                    flats[n] = flats[i];
-                    queue.push_back(n as u32);
-                }
-            }
-        }
-        // (Padding has label 0, never in such an area: never reached.)
-        // Any of an area the flood didn't reach (a part only joined to it
-        // diagonally): its first hint's color.
-        for (f, &l) in flats.iter_mut().zip(&label) {
-            if *f == 0 {
-                *f = if l == 0 { fallback } else { first[l as usize] };
-            }
-        }
-    }
-
-    // Row by row, without the padding.
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
-        out.extend_from_slice(&flats[index(0, y)..index(0, y) + w]);
+        out.extend(
+            label[index(0, y)..index(0, y) + w]
+                .iter()
+                .map(|&l| if l == 0 { fallback } else { color[l as usize] }),
+        );
     }
     out
 }
@@ -326,12 +361,13 @@ pub(crate) struct AutoColors {
 }
 
 impl AutoColors {
-    /// A color for area `l`, avoiding `taken` (its neighbors'): from the
+    /// A color for an area, avoiding `taken` (its neighbors'): from the
     /// preferred colors if any is free, else the fallback ones, else any
     /// (no palette is big enough). Among the free ones, one chosen as if
-    /// at random, by a hash of `l`: the same area gets the same color each
-    /// time, and neighbors don't all get the first color in the list.
-    pub fn pick(&self, l: u32, taken: &[u8]) -> u8 {
+    /// at random, by a hash of `seed` (where the area starts): the same
+    /// area gets the same color each time, and neighbors don't all get the
+    /// first color in the list.
+    pub fn pick(&self, seed: u32, taken: &[u8]) -> u8 {
         let all = || self.preferred.iter().chain(&self.fallback).copied();
         let free = |list: &[u8]| -> Vec<u8> {
             list.iter()
@@ -340,7 +376,7 @@ impl AutoColors {
                 .collect()
         };
         debug_assert!(!self.preferred.is_empty() || !self.fallback.is_empty());
-        let choose = |list: &[u8]| list[(mix(l) % list.len() as u64) as usize];
+        let choose = |list: &[u8]| list[(mix(seed) % list.len() as u64) as usize];
         let preferred = free(&self.preferred);
         if !preferred.is_empty() {
             return choose(&preferred);
@@ -545,6 +581,73 @@ mod tests {
     fn an_area_with_several_hints_is_shared_out_by_the_nearest() {
         let flats = run(&["1........2"], palette(&[7]), ColorizeOptions::default());
         assert_eq!(flats, ["1111122222"]);
+    }
+
+    #[test]
+    fn hints_sharing_an_area_go_around_a_line_inside_it() {
+        // One area (the line is open below), hint 1 left of the line, 2
+        // far right. The right of the line is nearer 1 straight across, but
+        // through the area it's around the line's end: it goes to 2.
+        let picture = [
+            "1..#.....",
+            "...#.....",
+            "...#.....",
+            "...#.....",
+            ".........",
+            "........2",
+        ];
+        let flats = run(&picture, palette(&[7]), ColorizeOptions::default());
+        for row in &flats[..3] {
+            assert_eq!(&row[..3], "111", "{flats:#?}");
+            assert_eq!(&row[4..], "22222", "{flats:#?}");
+        }
+    }
+
+    #[test]
+    fn an_unhinted_area_keeps_its_color_when_another_comes_before_it() {
+        // Colors are picked by where an area starts, not by its number. A
+        // blocker splitting the top area makes one more area before the
+        // bottom one (renumbering it), but the bottom one starts where it
+        // did and touches only the hinted middle: it keeps its color.
+        let colors = || palette(&[2, 3, 4, 5, 6, 7, 8, 9]);
+        let before = ["........", "########", "...1....", "########", "........"];
+        let after = ["...#....", "########", "...1....", "########", "........"];
+        for seed in 0..4 {
+            // (Several layouts, so it isn't one lucky hash.)
+            let shift = |p: &[&str]| -> Vec<String> {
+                p.iter()
+                    .map(|r| format!("{}{r}", ".".repeat(seed)))
+                    .collect()
+            };
+            let (b, a) = (shift(&before), shift(&after));
+            let b: Vec<&str> = b.iter().map(String::as_str).collect();
+            let a: Vec<&str> = a.iter().map(String::as_str).collect();
+            let b = run(&b, colors(), ColorizeOptions::default());
+            let a = run(&a, colors(), ColorizeOptions::default());
+            assert_eq!(b[4], a[4], "{b:#?} {a:#?}");
+        }
+    }
+
+    #[test]
+    fn a_dithered_lineart_stays_within_its_memory() {
+        // A checkerboard of walls (50% dither): every open pixel an area of
+        // its own, with specks 0, the most areas a canvas can have. Areas
+        // cost by the area, so bound them: well under 40 bytes a pixel.
+        let (w, h) = (512, 512);
+        let colors = palette(&[2, 3, 4, 5]);
+        let (flats, peak) = crate::test_alloc::peak_during(|| {
+            colorize(
+                w,
+                h,
+                |x, y| (x + y) % 2 == 0,
+                |_, _| 0,
+                &colors,
+                ColorizeOptions::default(),
+            )
+        });
+        assert!(flats.iter().all(|&c| c != 0));
+        let per_pixel = peak / (w * h);
+        assert!(per_pixel < 40, "{per_pixel} bytes a pixel");
     }
 
     #[test]

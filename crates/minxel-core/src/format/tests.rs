@@ -424,6 +424,26 @@ fn a_colorize_session_is_saved_and_undoes_after_loading() {
 }
 
 #[test]
+fn a_broken_colorize_session_is_refused() {
+    let mut d = Document::new(40, 30, &[INK]).unwrap();
+    let lines = d.active_layer();
+    stroke(&mut d, (20, 0), (20, 29), 1);
+    d.set_layer_reference(lines, true).unwrap();
+    d.start_colorize().unwrap();
+    let bytes = d.to_bytes().unwrap();
+    // Order is preview, lines, blockers, hints: one role missing...
+    let bad = with_manifest(&bytes, |m| m["layers"][2]["role"] = serde_json::Value::Null);
+    assert!(
+        load_error(&bad).contains("colorize layers"),
+        "{}",
+        load_error(&bad)
+    );
+    // ...or one twice.
+    let bad = with_manifest(&bytes, |m| m["layers"][2]["role"] = "hints".into());
+    assert!(load_error(&bad).contains("colorize layers"));
+}
+
+#[test]
 fn rejects_unknown_locks() {
     let (bytes, at) = deleted_locked_layer();
     let bad = repack(&bytes, |name, mut data| {

@@ -63,6 +63,9 @@ pub enum Error {
     NoColorizeSession,
     /// Starting colorize with a session already on.
     ColorizeInProgress,
+    /// Deleting or splitting one of colorize's working layers: they go
+    /// together, by applying or cancelling.
+    WorkingLayer,
     /// A pen sample holding NaN or infinity. (Finite values out of range
     /// are clamped instead.)
     InvalidSample,
@@ -142,6 +145,10 @@ impl fmt::Display for Error {
             Error::ColorizeInProgress => {
                 write!(f, "colorize is already on: apply or cancel it first")
             }
+            Error::WorkingLayer => write!(
+                f,
+                "a colorize layer: it goes when colorize is applied or cancelled"
+            ),
             Error::InvalidGapSize(gap) => write!(
                 f,
                 "invalid gap size {gap} (at most {})",
