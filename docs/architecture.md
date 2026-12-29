@@ -53,10 +53,18 @@ A document has several independent history **chains**:
 | palette chain | adding, recoloring and removing palette colors   | one           |
 | layers chain  | structural operations: add, delete, move, rename | one           |
 
-- **Undo and redo act on the active chain.** Performing an action makes its
-  chain active: selecting or drawing on a layer activates that layer's chain,
-  editing the palette activates the palette chain, and a layer operation
-  activates the layers chain.
+- **Each chain is undone by its own controls (owner, 2026-12-28).** Undo and
+  redo name the chain they act on (`Document::undo(chain)`). The app gives
+  each chain one obvious place: the gestures (two-finger tap undo,
+  three-finger redo), the keyboard and the side bar's buttons undo the
+  active layer's drawing only, and the palette and layers panels each have
+  undo and redo buttons in their title bars for their own chains. So what a
+  gesture undoes never depends on what was done last, and structural
+  operations to come (merging, grouping) are undone from the layers panel,
+  never mixed with strokes. (Until then, the most recent action decided an
+  "active chain" that undo and redo acted on: renaming a layer, say, made
+  the next two-finger tap undo the rename. Files still carry an
+  `activeChain`, for older readers: `docs/file-format.md`.)
 - **A new action discards that chain's redo entries**, as in most apps. Other
   chains are untouched. Branching history may come later.
 - **Chains never invalidate each other.** That's what makes them safe to undo
@@ -69,9 +77,9 @@ A document has several independent history **chains**:
   - _Deleting a layer keeps the whole layer_, pixels and history chain included,
     inside the layers-chain entry. Undoing the delete brings it back exactly as
     it was, history and all.
-- **Edits that leave no trace don't claim a chain (owner, 2026-12-24).** A
-  cancelled edit, or one that changed no pixels (a no-op tap), restores
-  whichever chain was active before it, so it can't redirect the next undo.
+- **Edits that leave no trace aren't history (owner, 2026-12-24).** A
+  cancelled edit, or one that changed no pixels (a no-op tap), records
+  nothing, so there's no empty step for undo to walk back through.
 - **Not recorded in any chain:** view state such as layer visibility and
   locks, the selected layer and the selected color. (Visibility and locks
   are saved in the file all the same.)
@@ -520,6 +528,12 @@ freely (only the golden hashes need updating).
 - **Fill tool (owner, 2026-12-26).** A bucket fill. An empty canvas shows
   the workspace's checkerboard through (transparency); filling makes a
   background.
+- **Select and transform tools (owner, 2026-12-28).** Selecting part of a
+  layer, and moving, scaling, rotating or flipping what's selected (or a
+  whole layer). To design: how a selection is shown and stored, whether a
+  transform is one step on the layer's chain, how a transform resamples
+  hard palette pixels (nearest neighbor, with pixel-art care for scaling
+  and rotating), and how it treats locked layers.
 - **Real UI (owner, 2026-12-26).** Visual language and layout decisions live
   in `docs/ui-design.md`.
 - **Document navigator window (owner).** A small overview of the whole

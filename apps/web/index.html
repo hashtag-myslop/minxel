@@ -161,9 +161,40 @@
          side bar (~2 × 46px): it stays clear of the top-right buttons. */
       --mx-hotbar-max-height: max(70px, calc(100dvh - 400px));
     }
-    #undo-redo { display: flex; flex-direction: column; gap: var(--mx-gap); padding-top: 4px; }
+    #undo-redo { position: relative; display: flex; flex-direction: column; gap: var(--mx-gap); padding-top: 4px; }
+    /* Its ×, while the hotbar is arranged: the hotbar's own (a 16 px ink
+       badge in a bigger, invisible 22 px button) on the pair's top left
+       corner, as on a slot. */
+    #undo-redo-remove {
+      position: absolute;
+      top: -2px;
+      left: -8px;
+      width: 22px;
+      height: 22px;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      border: none;
+      background: none;
+      cursor: pointer;
+      z-index: 2;
+    }
+    #undo-redo-remove span {
+      width: 16px;
+      height: 16px;
+      padding: 2px;
+      background: var(--mx-ink);
+      color: var(--mx-paper);
+      display: block;
+    }
+    /* (Inside the components, a shared rule colors icons: `.ionicon`. The
+       page has none, so this glyph takes the badge's paper color here.) */
+    #undo-redo-remove svg { display: block; width: 100%; height: 100%; fill: currentColor; }
     #undo-redo[hidden] { display: none; }
     mx-icon-button[disabled] { opacity: 0.35; pointer-events: none; }
+    /* A panel's undo / redo pair stands a little apart from the panel's
+       own buttons after it. */
+    mx-icon-button.history + mx-icon-button:not(.history) { margin-left: 8px; }
     [hidden] { display: none !important; }
 
     /* The brush tip, shown beside the side bar while its sliders move
@@ -606,6 +637,9 @@
     <div id="undo-redo" hidden>
       <mx-icon-button id="undo" icon="undo" quiet label="undo"></mx-icon-button>
       <mx-icon-button id="redo" icon="redo" quiet label="redo"></mx-icon-button>
+      <!-- While the hotbar is arranged: hides the pair, as a slot's ×
+           removes it (interface.ts). -->
+      <button id="undo-redo-remove" aria-label="remove undo / redo" title="remove" hidden></button>
     </div>
   </aside>
 
@@ -614,6 +648,10 @@
 
   <!-- Panels. -->
   <mx-panel id="palette-panel" heading="palette">
+    <!-- Undo / redo for the palette's own history (colors added, edited,
+         removed or replaced), and nothing else (interface.ts). -->
+    <mx-icon-button slot="actions" id="palette-undo" class="history" icon="undo" quiet label="undo palette change"></mx-icon-button>
+    <mx-icon-button slot="actions" id="palette-redo" class="history" icon="redo" quiet label="redo palette change"></mx-icon-button>
     <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet toggle label="edit color"></mx-icon-button>
     <mx-icon-button slot="actions" id="remove-color" icon="trash" quiet label="remove color"></mx-icon-button>
     <mx-palette id="palette"></mx-palette>
@@ -626,6 +664,10 @@
   </mx-panel>
 
   <mx-panel id="layers-panel" heading="layers">
+    <!-- Undo / redo for the layer list's history (layers added, deleted,
+         moved or renamed), not any layer's drawing (interface.ts). -->
+    <mx-icon-button slot="actions" id="layers-undo" class="history" icon="undo" quiet label="undo layer change"></mx-icon-button>
+    <mx-icon-button slot="actions" id="layers-redo" class="history" icon="redo" quiet label="redo layer change"></mx-icon-button>
     <mx-icon-button slot="actions" id="add-layer" icon="add" quiet label="add layer"></mx-icon-button>
     <mx-icon-button slot="actions" id="delete-layer" icon="trash" quiet label="delete layer"></mx-icon-button>
     <mx-layers id="layers"></mx-layers>

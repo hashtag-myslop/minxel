@@ -9,8 +9,11 @@
 //! - the **palette** chain records adding, recoloring and removing colors
 //! - the **layers** chain records adding, deleting, moving and renaming layers
 //!
-//! Whatever you did most recently decides which chain is *active*, and
-//! [`Document::undo`] and [`Document::redo`] act on that chain only.
+//! [`Document::undo`] and [`Document::redo`] name the chain they act on, and
+//! touch nothing else. Which chain a control undoes is the host's choice; the
+//! app gives each its own (owner, 2026-12-28): gestures and the side bar's
+//! buttons undo the active layer's drawing, and the palette and layers
+//! panels have undo and redo buttons for their own chains.
 //!
 //! The chains can never invalidate each other, which is what makes them safe to
 //! undo independently:
@@ -54,7 +57,7 @@ pub const MAX_LAYERS: usize = 1000;
 /// firm bound on how large a saved file's manifest can get).
 pub const MAX_NAME_BYTES: usize = 256;
 
-/// Which history chain undo and redo currently act on.
+/// One of the document's history chains: what undo and redo act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chain {
     /// One layer's pixel edits.
@@ -123,10 +126,6 @@ pub struct Document {
     pub(crate) layers: Vec<Layer>,
     pub(crate) layers_history: History<LayerOp>,
     pub(crate) active_layer: LayerId,
-    pub(crate) active_chain: Chain,
-    /// While an edit is open: the chain that was active before it began, so
-    /// cancelling the edit can put it back (see `cancel_edit`).
-    pub(crate) chain_before_edit: Option<Chain>,
     /// Next id to hand out. Ids are never reused within a document.
     pub(crate) next_layer_id: u32,
     /// Bumped on every change worth saving. See "Change tracking".
@@ -152,7 +151,6 @@ pub(crate) struct Parts {
     pub layers: Vec<Layer>,
     pub layers_history: History<LayerOp>,
     pub active_layer: LayerId,
-    pub active_chain: Chain,
     pub next_layer_id: u32,
 }
 
@@ -169,8 +167,6 @@ impl Document {
             layers: p.layers,
             layers_history: p.layers_history,
             active_layer: p.active_layer,
-            active_chain: p.active_chain,
-            chain_before_edit: None,
             next_layer_id: p.next_layer_id,
             palette_version: 0,
             layers_version: 0,
@@ -207,8 +203,6 @@ impl Document {
             layers: vec![Layer::new(first, "Layer 1".into(), width, height)],
             layers_history: History::default(),
             active_layer: first,
-            active_chain: Chain::Layer(first),
-            chain_before_edit: None,
             next_layer_id: 2,
             palette_version: 0,
             layers_version: 0,
@@ -245,11 +239,6 @@ impl Document {
         self.active_layer
     }
 
-    /// The chain that undo and redo act on.
-    pub fn active_chain(&self) -> Chain {
-        self.active_chain
-    }
-
     /// Whether a stroke is in progress.
     pub fn is_editing(&self) -> bool {
         self.active().is_editing()
@@ -257,7 +246,7 @@ impl Document {
 
     /// (undo entries, redo entries) for any chain, as stored. `None` if the
     /// chain is a layer that doesn't exist. (What can be undone right now
-    /// is `active_history_lens`.)
+    /// is `available_steps`.)
     pub fn history_lens(&self, chain: Chain) -> Option<(usize, usize)> {
         match chain {
             Chain::Layer(id) => Some(self.layer(id)?.history().lens()),
@@ -266,9 +255,9 @@ impl Document {
         }
     }
 
-    /// How many steps undo and redo can take right now, on the active
-    /// chain: none if its next step would be refused (a hidden layer's, a
-    /// locked one's: `step_refusal`) or it's a layer that doesn't exist.
+    /// How many steps undo and redo can take right now, on `chain`: none if
+    /// its next step would be refused (a hidden layer's, a locked one's:
+    /// `step_refusal`) or it's a layer that doesn't exist.
     ///
     /// On an alpha-locked layer, at most 1 each way: whether the next step
     /// is allowed. Each step there is allowed or not by what it changes
@@ -276,13 +265,13 @@ impl Document {
     /// against the layer as it is: the ones past it were made from states
     /// the layer isn't in now. (So the count doesn't promise more steps
     /// than undo will take; nothing needs more than "is there one".)
-    pub fn active_history_lens(&self) -> (usize, usize) {
-        let (undo, redo) = self.history_lens(self.active_chain).unwrap_or((0, 0));
-        let alpha_locked = match self.active_chain {
+    pub fn available_steps(&self, chain: Chain) -> (usize, usize) {
+        let (undo, redo) = self.history_lens(chain).unwrap_or((0, 0));
+        let alpha_locked = match chain {
             Chain::Layer(id) => self.layer(id).is_some_and(|l| l.lock() == Lock::Alpha),
             _ => false,
         };
-        let count = |len: usize, undo| match self.step_refusal(undo) {
+        let count = |len: usize, undo| match self.step_refusal(chain, undo) {
             Some(_) => 0,
             None if alpha_locked => len.min(1),
             None => len,
@@ -290,24 +279,16 @@ impl Document {
         (count(undo, true), count(redo, false))
     }
 
-    pub fn can_undo(&self) -> bool {
-        self.active_history_lens().0 > 0
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.active_history_lens().1 > 0
-    }
-
-    /// Why the active chain's next undo (or, with `undo` false, redo) is
-    /// refused, if it is: on a layer's own history, when that layer is
+    /// Why `chain`'s next undo (or, with `undo` false, redo) is refused, if
+    /// it is: on a layer's own history, when that layer is
     /// hidden or fully locked, or alpha-locked and the step would add or
     /// remove paint. Structural layer operations (the layers chain) and the
     /// palette are never refused: they act on rows and swatches the user
     /// can see, and aren't the layer's pixels. (A palette change can still
     /// recolor a locked layer's pixels, or replace a color with
     /// transparency: the palette is the whole document's.)
-    fn step_refusal(&self, undo: bool) -> Option<Error> {
-        let Chain::Layer(id) = self.active_chain else {
+    fn step_refusal(&self, chain: Chain, undo: bool) -> Option<Error> {
+        let Chain::Layer(id) = chain else {
             return None;
         };
         let layer = self.layer(id)?;
@@ -329,23 +310,27 @@ impl Document {
 
     // ----- undo / redo -----------------------------------------------------
 
-    /// Undo the latest entry in the active chain. Returns whether anything
-    /// was undone.
-    pub fn undo(&mut self) -> Result<bool, Error> {
-        self.step(true)
+    /// Undo the latest entry in `chain`. Returns whether anything was
+    /// undone (false when there's nothing to undo). Refused while an edit is
+    /// open, and on a hidden or locked layer's chain (`step_refusal`);
+    /// `NoSuchLayer` for a layer that doesn't exist. (The refusals' messages
+    /// say "selected layer": the app only undoes the selected layer's chain.
+    /// A host undoing others would want them reworded.)
+    pub fn undo(&mut self, chain: Chain) -> Result<bool, Error> {
+        self.step(chain, true)
     }
 
-    /// Redo the latest undone entry in the active chain.
-    pub fn redo(&mut self) -> Result<bool, Error> {
-        self.step(false)
+    /// Redo the latest undone entry in `chain` (see `undo`).
+    pub fn redo(&mut self, chain: Chain) -> Result<bool, Error> {
+        self.step(chain, false)
     }
 
-    fn step(&mut self, undo: bool) -> Result<bool, Error> {
+    fn step(&mut self, chain: Chain, undo: bool) -> Result<bool, Error> {
         self.ensure_idle()?;
-        if let Some(refusal) = self.step_refusal(undo) {
+        if let Some(refusal) = self.step_refusal(chain, undo) {
             return Err(refusal);
         }
-        let changed = match self.active_chain {
+        let changed = match chain {
             Chain::Layer(id) => {
                 // Look the index up first: `self.layers[...]` borrows `self`
                 // mutably, so we can't also read `self` inside the brackets.
@@ -381,7 +366,7 @@ impl Document {
 
     // ----- selection -------------------------------------------------------
 
-    /// Make `id` the active layer, and its history the active chain.
+    /// Make `id` the active layer: the one drawing goes to.
     pub fn select_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         self.index_of(id)?;
@@ -389,7 +374,6 @@ impl Document {
             self.active_layer = id;
             self.touched(); // the active layer is saved with the document
         }
-        self.set_chain(Chain::Layer(id));
         Ok(())
     }
 
@@ -439,8 +423,6 @@ impl Document {
         self.ensure_editable(LayerAction::Draw)?;
         let paint = self.palette.paint_mask();
         self.active_mut().begin_edit(paint)?;
-        self.chain_before_edit = Some(self.active_chain);
-        self.active_chain = Chain::Layer(self.active_layer);
         Ok(())
     }
 
@@ -498,39 +480,28 @@ impl Document {
     ///
     /// An edit that changed nothing (e.g. tapping a pixel already that color,
     /// or erasing empty space) is treated like a cancelled one: no history
-    /// entry, and the chain that was active before it comes back. Accidental
-    /// no-op taps are common, and shouldn't redirect the next undo away from,
-    /// say, a palette edit the user just made. (Owner decision, 2026-12-24.)
+    /// entry, so nothing for undo to step back through. (Owner decision,
+    /// 2026-12-24.)
     ///
     /// During a brush stroke, use `end_stroke` instead: ending the edit here
     /// would drop the stroke's unpainted last segment, so it's an error.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
         self.check_no_stroke()?;
         let changed = self.active_mut().end_edit()?;
-        let before = self.chain_before_edit.take();
         if changed {
             self.touched();
-        } else if let Some(chain) = before {
-            self.active_chain = chain;
         }
         Ok(changed)
     }
 
-    /// Abandon the edit: restore every pixel it changed and record nothing.
-    ///
-    /// Also restores the chain that was active before the edit began, so a
-    /// cancelled edit leaves no trace at all. (Otherwise, e.g., a cancelled
-    /// finger stroke followed by undo would undo a stroke instead of the
-    /// palette edit the user had just made.)
+    /// Abandon the edit: restore every pixel it changed and record nothing,
+    /// so it leaves no trace at all.
     ///
     /// During a brush stroke, this abandons the stroke too (the same as
     /// `cancel_stroke`).
     pub fn cancel_edit(&mut self) -> Result<(), Error> {
         self.stroke = None;
         self.active_mut().cancel_edit()?;
-        if let Some(chain) = self.chain_before_edit.take() {
-            self.active_chain = chain;
-        }
         Ok(())
     }
 
@@ -721,17 +692,6 @@ impl Document {
                 .perform(SlotChange { index, slot }, &mut self.palette);
             self.palette_changed();
         }
-        self.set_chain(Chain::Palette);
-    }
-
-    /// Make `chain` active. Counts as a saveable change only if it differs:
-    /// the active chain is saved with the document, but re-selecting the
-    /// current one changes nothing.
-    fn set_chain(&mut self, chain: Chain) {
-        if self.active_chain != chain {
-            self.active_chain = chain;
-            self.touched();
-        }
     }
 
     fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
@@ -789,8 +749,6 @@ impl Document {
         }
         if from != to {
             self.perform_layer_op(LayerOp::Move { from, to });
-        } else {
-            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
@@ -803,8 +761,6 @@ impl Document {
         let index = self.index_of(id)?;
         if self.layers[index].name() != name {
             self.perform_layer_op(LayerOp::Rename { index, name });
-        } else {
-            self.set_chain(Chain::Layers);
         }
         Ok(())
     }
@@ -812,7 +768,6 @@ impl Document {
     fn perform_layer_op(&mut self, op: LayerOp) {
         self.layers_history.perform(op, &mut self.layers);
         self.layers_changed();
-        self.active_chain = Chain::Layers;
     }
 
     /// After the layer list changes, make sure the active layer still exists.
@@ -1067,8 +1022,8 @@ impl Document {
     /// Refuse `action` if the active layer can't take it: hidden or fully
     /// locked (no changes at all), or alpha-locked and erasing. For pixel
     /// edits, which always go to the active layer; undo and redo check the
-    /// active chain's layer instead (`step_refusal`), which may not be a
-    /// layer at all.
+    /// layer of the chain they name instead (`step_refusal`), which may not
+    /// be a layer at all.
     fn ensure_editable(&self, action: LayerAction) -> Result<(), Error> {
         let layer = self.active();
         if !layer.visible() {
@@ -1140,6 +1095,11 @@ mod tests {
         d.layer(id).unwrap().raster().get(x, y)
     }
 
+    /// The active layer's chain: what the app's gestures undo.
+    fn drawing(d: &Document) -> Chain {
+        Chain::Layer(d.active_layer())
+    }
+
     #[test]
     fn rejects_bad_sizes() {
         assert!(Document::new(0, 10, &[]).is_err());
@@ -1154,28 +1114,38 @@ mod tests {
         let top = d.add_layer().unwrap();
         dot(&mut d, 2, 2, 2);
 
-        // Selecting the bottom layer makes its chain active: undo hits only it.
-        d.select_layer(bottom).unwrap();
-        assert!(d.undo().unwrap());
+        // Undo on the bottom layer's chain hits only it.
+        assert!(d.undo(Chain::Layer(bottom)).unwrap());
         assert_eq!(pixel(&d, bottom, 1, 1), 0);
         assert_eq!(pixel(&d, top, 2, 2), 2);
     }
 
     #[test]
-    fn the_latest_action_picks_the_chain() {
+    fn undo_acts_on_the_chain_it_names() {
         let mut d = doc();
         let layer = d.active_layer();
         dot(&mut d, 1, 1, 1);
-        assert_eq!(d.active_chain(), Chain::Layer(layer));
-
         d.set_color(1, RED).unwrap();
-        assert_eq!(d.active_chain(), Chain::Palette);
-        d.undo().unwrap(); // undoes the recolor, not the dot
+        d.add_layer().unwrap();
+
+        // The palette's undo takes back the recolor, nothing else.
+        assert!(d.undo(Chain::Palette).unwrap());
         assert_eq!(d.palette().color(1), Some(INK));
         assert_eq!(pixel(&d, layer, 1, 1), 1);
-
-        d.add_layer().unwrap();
-        assert_eq!(d.active_chain(), Chain::Layers);
+        assert_eq!(d.layers().len(), 2);
+        // The layer's, the dot; the layer list's, the add.
+        assert!(d.undo(Chain::Layer(layer)).unwrap());
+        assert_eq!(pixel(&d, layer, 1, 1), 0);
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert_eq!(d.layers().len(), 1);
+        // Nothing left on any of them; a layer that's gone is an error.
+        assert!(!d.undo(Chain::Palette).unwrap());
+        assert!(!d.undo(Chain::Layers).unwrap());
+        assert!(!d.undo(Chain::Layer(layer)).unwrap());
+        assert_eq!(
+            d.undo(Chain::Layer(LayerId(99))),
+            Err(Error::NoSuchLayer(LayerId(99)))
+        );
     }
 
     #[test]
@@ -1183,10 +1153,8 @@ mod tests {
         let mut d = doc();
         let added = d.add_color(Rgb::new(1, 2, 3)).unwrap();
         dot(&mut d, 0, 0, added);
-        // Undo the add, from the palette chain: the color is unlisted...
-        d.add_color(Rgb::new(9, 9, 9)).unwrap(); // make the palette chain active
-        d.undo().unwrap();
-        d.undo().unwrap();
+        // Undo the add, on the palette chain: the color is unlisted...
+        d.undo(Chain::Palette).unwrap();
         assert!(!d.palette().slot(added).unwrap().listed);
         // ...but the pixel still composites in that color.
         assert_eq!(&d.composite_rgba()[0..4], &[1, 2, 3, 255]);
@@ -1207,12 +1175,11 @@ mod tests {
         assert!(d.layer(b).is_none());
         assert_eq!(d.active_layer(), a); // the layer that was below b
 
-        d.undo().unwrap(); // layers chain: restore b
+        d.undo(Chain::Layers).unwrap(); // restore b
         assert_eq!(pixel(&d, b, 4, 4), 2);
 
         // b's own history survived: undo its strokes one by one.
-        d.select_layer(b).unwrap();
-        d.undo().unwrap();
+        d.undo(Chain::Layer(b)).unwrap();
         assert_eq!(pixel(&d, b, 4, 4), 0);
         assert_eq!(pixel(&d, b, 3, 3), 1);
     }
@@ -1233,11 +1200,11 @@ mod tests {
         let ids = |d: &Document| d.layers().iter().map(|l| l.id()).collect::<Vec<_>>();
         assert_eq!(ids(&d), vec![b, a]);
 
-        d.undo().unwrap(); // rename
+        d.undo(Chain::Layers).unwrap(); // rename
         assert_eq!(d.layer(a).unwrap().name(), "Layer 1");
-        d.undo().unwrap(); // move
+        d.undo(Chain::Layers).unwrap(); // move
         assert_eq!(ids(&d), vec![a, b]);
-        d.redo().unwrap();
+        d.redo(Chain::Layers).unwrap();
         assert_eq!(ids(&d), vec![b, a]);
     }
 
@@ -1249,7 +1216,7 @@ mod tests {
         d.select_layer(a).unwrap();
         let b = d.add_layer().unwrap(); // [a, b, c]: b went above a, below c
         assert_eq!(d.active_layer(), b);
-        d.undo().unwrap();
+        d.undo(Chain::Layers).unwrap();
         assert_eq!(d.active_layer(), a); // not c, the layer above
         assert!(d.layer(c).is_some());
     }
@@ -1283,7 +1250,7 @@ mod tests {
         // Add and undo 255 times: every slot is used, none listed.
         for _ in 0..255 {
             d.add_color(RED).unwrap();
-            d.undo().unwrap();
+            d.undo(Chain::Palette).unwrap();
         }
         assert_eq!(d.add_color(RED), Err(Error::PaletteFull { listed: 0 }));
     }
@@ -1320,10 +1287,10 @@ mod tests {
         );
         assert!(d.palette().listed().all(|(i, _)| i != 2));
         // Palette chain only: the layer's history wasn't touched.
-        assert_eq!(d.active_chain(), Chain::Palette);
+        assert_eq!(d.history_lens(Chain::Palette), Some((1, 0)));
         assert_eq!(d.history_lens(Chain::Layer(layer)), Some((1, 0)));
 
-        assert!(d.undo().unwrap());
+        assert!(d.undo(Chain::Palette).unwrap());
         assert_eq!(d.color_at(3, 3), 2);
         assert_eq!(&d.palette_rgba()[8..12], &[190, 50, 40, 255]);
     }
@@ -1385,18 +1352,17 @@ mod tests {
         let mut d = doc();
         let layer = d.active_layer();
         dot(&mut d, 1, 1, 1);
-        d.undo().unwrap(); // layer chain now has a redo entry
+        d.undo(Chain::Layer(layer)).unwrap(); // a redo entry on the layer
         d.set_color(1, RED).unwrap(); // palette action, different chain
         assert_eq!(d.history_lens(Chain::Layer(layer)), Some((0, 1)));
-        d.select_layer(layer).unwrap();
-        assert!(d.can_redo());
+        assert_eq!(d.available_steps(Chain::Layer(layer)), (0, 1));
     }
 
     #[test]
     fn most_operations_wait_for_the_stroke_to_end() {
         let mut d = doc();
         d.begin_edit().unwrap();
-        assert_eq!(d.undo(), Err(Error::EditInProgress));
+        assert_eq!(d.undo(Chain::Palette), Err(Error::EditInProgress));
         assert_eq!(d.add_layer(), Err(Error::EditInProgress));
         assert_eq!(d.add_color(RED), Err(Error::EditInProgress));
         d.end_edit().unwrap();
@@ -1433,7 +1399,7 @@ mod tests {
         assert_eq!(d.take_dirty_tiles(), vec![(id, 0), (id, 1)]);
         assert!(d.take_dirty_tiles().is_empty());
 
-        d.undo().unwrap();
+        d.undo(Chain::Layer(id)).unwrap();
         assert_eq!(d.take_dirty_tiles(), vec![(id, 0), (id, 1)]);
 
         d.begin_edit().unwrap();
@@ -1444,35 +1410,24 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_an_edit_restores_the_previous_chain() {
+    fn cancelled_edits_and_edits_that_change_nothing_leave_no_history() {
         let mut d = doc();
-        d.set_color(1, RED).unwrap();
-        assert_eq!(d.active_chain(), Chain::Palette);
+        let layer = Chain::Layer(d.active_layer());
+        let before = d.revision();
         d.begin_edit().unwrap();
-        assert_eq!(d.active_chain(), Chain::Layer(d.active_layer()));
         d.set_pixel(1, 1, 1).unwrap();
         d.cancel_edit().unwrap();
-        assert_eq!(d.active_chain(), Chain::Palette);
-        // So undo now hits the recolor, as the user would expect.
-        d.undo().unwrap();
-        assert_eq!(d.palette().color(1), Some(INK));
-    }
-
-    #[test]
-    fn an_edit_that_changes_nothing_restores_the_previous_chain() {
-        let mut d = doc();
-        let layer = d.active_layer();
-        d.set_color(1, RED).unwrap();
         d.begin_edit().unwrap();
         d.set_pixel(5, 5, 0).unwrap(); // erase where nothing is drawn
         assert!(!d.end_edit().unwrap());
-        assert_eq!(d.active_chain(), Chain::Palette);
+        assert_eq!(d.history_lens(layer), Some((0, 0)));
+        assert_eq!(d.revision(), before);
 
-        // A stroke that does change something still claims its layer's chain.
+        // An edit that does change something is a step.
         d.begin_edit().unwrap();
         d.set_pixel(5, 5, 1).unwrap();
         assert!(d.end_edit().unwrap());
-        assert_eq!(d.active_chain(), Chain::Layer(layer));
+        assert_eq!(d.history_lens(layer), Some((1, 0)));
     }
 
     #[test]
@@ -1485,7 +1440,7 @@ mod tests {
         d.set_color(1, RED).unwrap();
         assert_ne!(d.palette_version(), p);
         let p = d.palette_version();
-        d.undo().unwrap();
+        d.undo(Chain::Palette).unwrap();
         assert_ne!(d.palette_version(), p);
 
         let id = d.add_layer().unwrap();
@@ -1530,21 +1485,26 @@ mod tests {
         let id = d.active_layer();
         dot(&mut d, 1, 1, 1);
         dot(&mut d, 2, 2, 1);
-        d.undo().unwrap(); // one to undo, one to redo
-        assert_eq!(d.active_history_lens(), (1, 1));
+        d.undo(drawing(&d)).unwrap(); // one to undo, one to redo
+        assert_eq!(d.available_steps(drawing(&d)), (1, 1));
         d.set_layer_visible(id, false).unwrap();
         // Nothing can be undone or redone, and trying changes nothing.
-        assert_eq!(d.active_history_lens(), (0, 0));
-        assert!(!d.can_undo() && !d.can_redo());
-        assert_eq!(d.undo(), Err(Error::LayerHidden(LayerAction::Undo)));
-        assert_eq!(d.redo(), Err(Error::LayerHidden(LayerAction::Redo)));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
+        assert_eq!(
+            d.undo(drawing(&d)),
+            Err(Error::LayerHidden(LayerAction::Undo))
+        );
+        assert_eq!(
+            d.redo(drawing(&d)),
+            Err(Error::LayerHidden(LayerAction::Redo))
+        );
         assert_eq!(pixel(&d, id, 1, 1), 1);
         assert_eq!(pixel(&d, id, 2, 2), 0);
         assert_eq!(d.history_lens(Chain::Layer(id)), Some((1, 1))); // kept
         // Shown again, both work.
         d.set_layer_visible(id, true).unwrap();
-        assert!(d.redo().unwrap());
-        assert!(d.undo().unwrap() && d.undo().unwrap());
+        assert!(d.redo(drawing(&d)).unwrap());
+        assert!(d.undo(drawing(&d)).unwrap() && d.undo(drawing(&d)).unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 0);
     }
 
@@ -1554,7 +1514,7 @@ mod tests {
         let id = d.active_layer();
         dot(&mut d, 1, 1, 1);
         dot(&mut d, 2, 2, 1);
-        d.undo().unwrap(); // one to undo, one to redo
+        d.undo(drawing(&d)).unwrap(); // one to undo, one to redo
         d.set_layer_lock(id, Lock::Full).unwrap();
         let before = d.revision();
         let locked = |action| Error::LayerLocked(action, Lock::Full);
@@ -1567,11 +1527,11 @@ mod tests {
             d.begin_stroke(&round_brush(6.0), TRANSPARENT),
             Err(locked(LayerAction::Erase))
         );
-        assert_eq!(d.active_history_lens(), (0, 0));
-        assert_eq!(d.undo(), Err(locked(LayerAction::Undo)));
-        assert_eq!(d.redo(), Err(locked(LayerAction::Redo)));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
+        assert_eq!(d.undo(drawing(&d)), Err(locked(LayerAction::Undo)));
+        assert_eq!(d.redo(drawing(&d)), Err(locked(LayerAction::Redo)));
         assert_eq!(
-            d.undo().unwrap_err().to_string(),
+            d.undo(drawing(&d)).unwrap_err().to_string(),
             "can't undo, selected layer is locked"
         );
         assert!(!d.is_editing());
@@ -1580,9 +1540,8 @@ mod tests {
         // The layer list still works on it (renaming, here), and unlocked,
         // everything is allowed again.
         d.rename_layer(id, "ink".into()).unwrap();
-        d.select_layer(id).unwrap();
         d.set_layer_lock(id, Lock::None).unwrap();
-        assert!(d.redo().unwrap());
+        assert!(d.redo(drawing(&d)).unwrap());
         dot(&mut d, 3, 3, 1);
         assert_eq!(pixel(&d, id, 3, 3), 1);
     }
@@ -1594,9 +1553,9 @@ mod tests {
         dot(&mut d, 1, 1, 1); // paint where there was none
         d.set_layer_lock(id, Lock::Alpha).unwrap();
         // Undoing that would remove paint: refused, and so shown as none.
-        assert_eq!(d.active_history_lens(), (0, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
         assert_eq!(
-            d.undo(),
+            d.undo(drawing(&d)),
             Err(Error::LayerLocked(LayerAction::Undo, Lock::Alpha))
         );
         // Strokes recolor the paint there and add none.
@@ -1616,15 +1575,15 @@ mod tests {
         );
         // The recolor undoes and redoes; the first dot still can't be undone.
         // (Under an alpha lock, only the next step is counted.)
-        assert_eq!(d.active_history_lens(), (1, 0));
-        assert!(d.undo().unwrap());
+        assert_eq!(d.available_steps(drawing(&d)), (1, 0));
+        assert!(d.undo(drawing(&d)).unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 1);
-        assert_eq!(d.active_history_lens(), (0, 1));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 1));
         assert_eq!(
-            d.undo().unwrap_err().to_string(),
+            d.undo(drawing(&d)).unwrap_err().to_string(),
             "can't undo, it would add or remove paint on an alpha-locked layer"
         );
-        assert!(d.redo().unwrap());
+        assert!(d.redo(drawing(&d)).unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 2);
     }
 
@@ -1633,19 +1592,19 @@ mod tests {
         let mut d = doc();
         let id = d.active_layer();
         dot(&mut d, 1, 1, 1);
-        d.undo().unwrap(); // the dot, waiting to be redone
+        d.undo(drawing(&d)).unwrap(); // the dot, waiting to be redone
         d.set_layer_lock(id, Lock::Alpha).unwrap();
         // Redoing it would add paint: refused, and so shown as none.
-        assert_eq!(d.active_history_lens(), (0, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
         assert_eq!(
-            d.redo(),
+            d.redo(drawing(&d)),
             Err(Error::LayerLocked(LayerAction::Redo, Lock::Alpha))
         );
         assert_eq!(pixel(&d, id, 1, 1), 0);
         // With the dot back, single pixels and lines can't erase it either,
         // but can still recolor it.
         d.set_layer_lock(id, Lock::None).unwrap();
-        d.redo().unwrap();
+        d.redo(drawing(&d)).unwrap();
         d.set_layer_lock(id, Lock::Alpha).unwrap();
         d.begin_edit().unwrap();
         let erase = || Err(Error::LayerLocked(LayerAction::Erase, Lock::Alpha));
@@ -1667,15 +1626,14 @@ mod tests {
         dot(&mut d, 1, 1, 1); // ink: about to show nothing
         d.set_layer_lock(id, Lock::Alpha).unwrap();
         // Undoing the ink dot would remove paint: refused.
-        assert_eq!(d.active_history_lens(), (0, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
 
         // Ink replaced by transparency: the dot shows nothing, so undoing it
         // changes no paint and is allowed (the kept answer, worked out
         // under the old palette, is worked out again).
         d.remove_color_replacing(1, TRANSPARENT).unwrap();
         let gold = d.add_color(Rgb::new(220, 170, 40)).unwrap();
-        d.select_layer(id).unwrap();
-        assert_eq!(d.active_history_lens(), (1, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (1, 0));
 
         // A stroke over both recolors only what shows: the red dot.
         let mut brush = round_brush(9.0);
@@ -1694,20 +1652,17 @@ mod tests {
         assert!(!d.end_edit().unwrap());
 
         // The stroke undoes, and so does the ink dot; the red one can't.
-        assert!(d.undo().unwrap());
-        assert!(d.undo().unwrap());
+        assert!(d.undo(drawing(&d)).unwrap());
+        assert!(d.undo(drawing(&d)).unwrap());
         assert_eq!(pixel(&d, id, 1, 1), 0);
-        assert_eq!(d.active_history_lens(), (0, 1));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 1));
 
         // Ink back (its removal undone, on the palette's chain): redoing
         // the ink dot would add paint again, so it's refused again.
-        d.add_color(Rgb::new(0, 90, 160)).unwrap(); // the palette chain, active
-        for _ in 0..3 {
-            assert!(d.undo().unwrap()); // that add, gold's add, ink's removal
-        }
+        assert!(d.undo(Chain::Palette).unwrap()); // gold's add
+        assert!(d.undo(Chain::Palette).unwrap()); // ink's removal
         assert!(d.palette().slot(1).unwrap().listed);
-        d.select_layer(id).unwrap();
-        assert_eq!(d.active_history_lens(), (0, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
     }
 
     #[test]
@@ -1721,8 +1676,7 @@ mod tests {
         dot(&mut d, 1, 1, 1); // ink, in a tile that was empty
         d.set_layer_lock(id, Lock::Alpha).unwrap();
         d.remove_color_replacing(1, TRANSPARENT).unwrap();
-        d.select_layer(id).unwrap();
-        assert_eq!(d.active_history_lens(), (1, 0));
+        assert_eq!(d.available_steps(drawing(&d)), (1, 0));
         d.begin_edit().unwrap();
         d.set_pixel(1, 1, 2).unwrap();
         d.draw_line((0, 1), (3, 1), 2).unwrap();
@@ -1783,7 +1737,10 @@ mod tests {
         d.set_layer_lock(id, Lock::Full).unwrap();
         d.set_layer_visible(id, false).unwrap();
         assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
-        assert_eq!(d.undo(), Err(Error::LayerHidden(LayerAction::Undo)));
+        assert_eq!(
+            d.undo(drawing(&d)),
+            Err(Error::LayerHidden(LayerAction::Undo))
+        );
     }
 
     #[test]
@@ -1817,20 +1774,19 @@ mod tests {
         d.select_layer(hidden).unwrap();
         d.set_layer_visible(hidden, false).unwrap();
 
-        d.set_color(1, RED).unwrap(); // the palette chain
-        assert_eq!(d.active_history_lens(), (1, 0));
-        assert!(d.undo().unwrap());
+        d.set_color(1, RED).unwrap();
+        assert_eq!(d.available_steps(Chain::Palette), (1, 0));
+        assert!(d.undo(Chain::Palette).unwrap());
         assert_eq!(d.palette().color(1), Some(INK));
 
-        d.rename_layer(other, "sky".into()).unwrap(); // the layers chain
-        assert_eq!(d.active_history_lens().0, 2); // the add, and the rename
-        assert!(d.undo().unwrap());
+        d.rename_layer(other, "sky".into()).unwrap();
+        assert_eq!(d.available_steps(Chain::Layers).0, 2); // the add, and the rename
+        assert!(d.undo(Chain::Layers).unwrap());
         assert_eq!(d.layer(other).unwrap().name(), "Layer 2");
 
-        // Back on the hidden layer's chain, a refusal changes nothing.
-        d.select_layer(hidden).unwrap();
+        // On the hidden layer's own chain, a refusal changes nothing.
         let before = d.revision();
-        assert!(d.undo().is_err());
+        assert!(d.undo(Chain::Layer(hidden)).is_err());
         assert_eq!(d.revision(), before);
     }
 
@@ -1865,7 +1821,7 @@ mod tests {
         d.end_edit().unwrap();
         assert_eq!(d.revision(), r1);
 
-        d.undo().unwrap();
+        d.undo(drawing(&d)).unwrap();
         assert_ne!(d.revision(), r1);
         let r2 = d.revision();
         d.set_color(2, INK).unwrap();
@@ -1877,12 +1833,9 @@ mod tests {
         let mut d = doc();
         let id = d.active_layer();
         let r = d.revision();
-        d.select_layer(id).unwrap(); // already active, chain already its own
+        d.select_layer(id).unwrap(); // already active
         assert_eq!(d.revision(), r);
-        d.rename_layer(id, "Layer 1".into()).unwrap(); // same name: only the chain moves
-        assert_ne!(d.revision(), r);
-        let r = d.revision();
-        d.rename_layer(id, "Layer 1".into()).unwrap(); // and now not even that
+        d.rename_layer(id, "Layer 1".into()).unwrap(); // same name
         assert_eq!(d.revision(), r);
     }
 
@@ -1939,7 +1892,7 @@ mod tests {
         assert!(d.end_stroke().unwrap());
         assert_eq!(pixel(&d, layer, 30, 12), 2);
         assert_eq!(d.history_lens(Chain::Layer(layer)), Some((1, 0)));
-        d.undo().unwrap();
+        d.undo(Chain::Layer(layer)).unwrap();
         assert_eq!(pixel(&d, layer, 30, 12), 0);
     }
 
@@ -1947,12 +1900,11 @@ mod tests {
     fn cancelling_a_stroke_leaves_no_trace() {
         let mut d = doc();
         let layer = d.active_layer();
-        d.set_color(1, RED).unwrap(); // the palette chain is active
         d.begin_stroke(&round_brush(6.0), 1).unwrap();
         d.add_samples(&[pen(10.0, 10.0), pen(40.0, 10.0)]).unwrap();
         d.cancel_stroke().unwrap();
         assert_eq!(pixel(&d, layer, 20, 10), 0);
-        assert_eq!(d.active_chain(), Chain::Palette);
+        assert_eq!(d.history_lens(Chain::Layer(layer)), Some((0, 0)));
         assert_eq!(
             d.add_samples(&[pen(1.0, 1.0)]),
             Err(Error::NoStrokeInProgress)
@@ -1979,7 +1931,7 @@ mod tests {
         // A stroke entirely off the canvas paints nothing and records nothing.
         d.add_samples(&[pen(-500.0, -500.0)]).unwrap();
         assert!(!d.end_stroke().unwrap());
-        assert!(!d.can_undo());
+        assert_eq!(d.available_steps(drawing(&d)), (0, 0));
     }
 
     #[test]
@@ -2060,7 +2012,7 @@ mod tests {
         assert_ne!(version(&d, top), t0);
         assert_eq!(version(&d, bottom), b0);
         let t1 = version(&d, top);
-        d.undo().unwrap();
+        d.undo(Chain::Layer(top)).unwrap();
         assert_ne!(version(&d, top), t1, "undo changes pixels too");
         // Selecting, hiding or renaming isn't a pixel change.
         let t2 = version(&d, top);

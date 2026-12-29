@@ -193,6 +193,16 @@ reach. (Procreate has the same option as "right-hand interface".)
 Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
 two-finger tap undo, three-finger tap redo.
 
+**Each history has its own undo (owner, 2026-12-28).** The gestures, the
+keyboard and the side bar's undo / redo buttons (when turned on) undo the
+selected layer's drawing, and only that. The palette and layers panels have
+undo and redo buttons of their own in their title bars, before the panel's
+other buttons and a little apart from them: the palette's undo colors
+added, edited, removed or replaced; the layers panel's, layers added,
+deleted, moved or renamed (and merges and groups, when they come). The
+buttons sit where the action was done, and each pair greys out when its
+history has nothing it may undo or redo.
+
 ## 4. Open questions
 
 - **Phones:** a bottom bar instead of the side bar is likely (a later UX pass,
@@ -258,10 +268,18 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Shortcuts:** the eyedropper, the eraser, and any brush in the library
   (shown by its stroke preview). Default: eyedropper, eraser, pixel, round. At most 8.
   Tapping a brush shortcut also leaves the eraser.
+- **Undo / redo (owner, 2026-12-28):** listed with the tools in "add to
+  hotbar", but it isn't a slot: it shows the side bar's undo and redo
+  pair below the rotation slider, the same pair the setting shows (both
+  ways stay, and agree). While arranging, the pair gets a × like a slot's,
+  which hides it, and its buttons rest as the slots do. Taking no slot, it
+  can be added to a full bar: "+" stays until there's nothing left to add.
 - **Arranging:** long-press a shortcut (or right-click, or settings → "edit
   hotbar", which works even when the bar is empty). Each shortcut gets a ×;
   dragging reorders (a long press then a drag does it in one gesture); "+"
-  opens "add to hotbar", listing what isn't on the bar; ✓, or a tap on the
+  opens "add to hotbar", listing what isn't on the bar, in sections
+  (owner, 2026-12-28): **tools**, then **brushes**; palette
+  colors get a section of their own when they can be shortcuts. ✓, or a tap on the
   drawing, finishes. The tap that finishes draws nothing, and neither do
   fingers that join it (they pan and zoom). The ×, + and ✓ only count when
   pressed after editing began, so the opening long press can't hit them.

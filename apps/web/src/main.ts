@@ -20,7 +20,7 @@ import { loadCore, type MinxelCore, type MinxelDocument, type StrokeSample } fro
 import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
 import { applyTheme, LIGHT_THEME, noTapZoom, TAP_MAX_MOVE, TAP_MAX_MS } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
-import { createInterface } from "./interface";
+import { createInterface, drawingHistory } from "./interface";
 import {
   currentId,
   type DocData,
@@ -419,10 +419,11 @@ async function main() {
     if (e.metaKey || e.ctrlKey) {
       if (key === "z") {
         e.preventDefault();
-        act(() => (e.shiftKey ? doc.redo() : doc.undo()));
+        // The drawing's history, as the gestures (`drawingHistory`).
+        act(() => (e.shiftKey ? doc.redo(drawingHistory(doc)) : doc.undo(drawingHistory(doc))));
       } else if (key === "y") {
         e.preventDefault();
-        act(() => doc.redo());
+        act(() => doc.redo(drawingHistory(doc)));
       }
       return;
     }
@@ -670,8 +671,9 @@ async function main() {
       performance.now() - g.startTime < TAP_MAX_MS;
     if (isTap) {
       renderer.viewport.setState(g.view);
-      if (g.maxFingers === 2) act(() => doc.undo());
-      else if (g.maxFingers === 3) act(() => doc.redo());
+      // Two fingers undo, three redo: the drawing's history only.
+      if (g.maxFingers === 2) act(() => doc.undo(drawingHistory(doc)));
+      else if (g.maxFingers === 3) act(() => doc.redo(drawingHistory(doc)));
     } else if (g && (focus || g.interruptedSnap)) {
       // A pinch that decisively zoomed out past "fit" snaps near where it
       // ended. A gesture that grabbed the canvas mid-glide (even a one-finger

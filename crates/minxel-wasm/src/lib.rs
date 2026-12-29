@@ -152,6 +152,20 @@ fn layer_id(value: f64) -> Result<LayerId, JsError> {
     int(value, "layer id").map(LayerId)
 }
 
+/// A history chain, as it crosses the boundary: a kind (`"layer"`,
+/// `"palette"` or `"layers"`) and, for `"layer"`, the layer's id (ignored
+/// for the others).
+fn chain(kind: &str, layer: f64) -> Result<Chain, JsError> {
+    match kind {
+        "layer" => Ok(Chain::Layer(layer_id(layer)?)),
+        "palette" => Ok(Chain::Palette),
+        "layers" => Ok(Chain::Layers),
+        _ => Err(JsError::new(&format!(
+            "unknown history chain kind {kind:?}"
+        ))),
+    }
+}
+
 /// A minxel document, as seen from JavaScript. Wraps `minxel_core::Document`.
 ///
 /// Layer ids cross the boundary as plain numbers, and colors as `0xRRGGBB`
@@ -468,8 +482,7 @@ impl WasmDocument {
         self.inner.end_edit().map_err(js)
     }
 
-    /// Abandon the edit: restore its pixels, record nothing, and make the
-    /// chain that was active before `beginEdit` active again.
+    /// Abandon the edit: restore its pixels and record nothing.
     #[wasm_bindgen(js_name = cancelEdit)]
     pub fn cancel_edit(&mut self) -> Result<(), JsError> {
         self.inner.cancel_edit().map_err(js)
@@ -531,42 +544,24 @@ impl WasmDocument {
 
     // ----- history ---------------------------------------------------------
 
-    /// The active chain's kind: `"layer"`, `"palette"` or `"layers"`. For
-    /// `"layer"`, the layer is the one `activeChainLayer` returns.
-    #[wasm_bindgen(js_name = activeChainKind)]
-    pub fn active_chain_kind(&self) -> String {
-        match self.inner.active_chain() {
-            Chain::Layer(_) => "layer",
-            Chain::Palette => "palette",
-            Chain::Layers => "layers",
-        }
-        .to_string()
+    // A chain is passed as `kind` and `layer` (see `chain`).
+
+    /// `[undoCount, redoCount]` the chain can take right now (none when its
+    /// next step would be refused, as on a hidden or locked layer, or for a
+    /// layer that doesn't exist; at most 1 each on an alpha-locked layer:
+    /// `available_steps`).
+    #[wasm_bindgen(js_name = availableSteps)]
+    pub fn available_steps(&self, kind: &str, layer: f64) -> Result<Vec<u32>, JsError> {
+        let (undo, redo) = self.inner.available_steps(chain(kind, layer)?);
+        Ok(vec![undo as u32, redo as u32])
     }
 
-    /// The layer whose chain is active, or `undefined` if it's not a layer chain.
-    #[wasm_bindgen(js_name = activeChainLayer)]
-    pub fn active_chain_layer(&self) -> Option<u32> {
-        match self.inner.active_chain() {
-            Chain::Layer(id) => Some(id.0),
-            _ => None,
-        }
+    pub fn undo(&mut self, kind: &str, layer: f64) -> Result<bool, JsError> {
+        self.inner.undo(chain(kind, layer)?).map_err(js)
     }
 
-    /// `[undoCount, redoCount]` the active chain can take right now (none
-    /// when its next step would be refused, as on a hidden or locked layer;
-    /// at most 1 each on an alpha-locked layer: `active_history_lens`).
-    #[wasm_bindgen(js_name = activeChainLengths)]
-    pub fn active_chain_lengths(&self) -> Vec<u32> {
-        let (undo, redo) = self.inner.active_history_lens();
-        vec![undo as u32, redo as u32]
-    }
-
-    pub fn undo(&mut self) -> Result<bool, JsError> {
-        self.inner.undo().map_err(js)
-    }
-
-    pub fn redo(&mut self) -> Result<bool, JsError> {
-        self.inner.redo().map_err(js)
+    pub fn redo(&mut self, kind: &str, layer: f64) -> Result<bool, JsError> {
+        self.inner.redo(chain(kind, layer)?).map_err(js)
     }
 
     // ----- change tracking (for renderers) ---------------------------------

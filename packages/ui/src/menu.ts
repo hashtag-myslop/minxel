@@ -3,8 +3,12 @@
  * between them. A row can offer `choices` (e.g. export scales), shown as
  * small buttons at its end.
  *
- * Property: `items` (`{ id, label, icon?, image?, choices? }`; `image` is a
- * picture URL shown in place of an icon, e.g. a brush stroke).
+ * Property: `items` (`{ id, label, icon?, image?, choices?, section? }`;
+ * `image` is a picture URL shown in place of an icon, e.g. a brush stroke).
+ * Items may be sorted into **sections**: each item names its own, and a
+ * small heading shows wherever the section changes from the item before.
+ * (So the host lists a section's items together; items without one have
+ * no heading, as in a plain menu.)
  * Event: `choose` `{ id, choice? }` (`choice` when a choice button was tapped).
  */
 import { css, html, LitElement, nothing } from "lit";
@@ -18,6 +22,8 @@ export interface MenuItem {
   readonly icon?: IconName;
   readonly image?: string;
   readonly choices?: readonly string[];
+  /** The heading this item sits under (see the class docs). */
+  readonly section?: string;
 }
 
 export class Menu extends LitElement {
@@ -85,12 +91,29 @@ export class Menu extends LitElement {
       button:active {
         background: var(--mx-sky);
       }
+      /* A section's heading: small and quiet, on the glass between rows,
+         with a little more room above it than between rows (none above
+         the first). */
+      h3 {
+        margin: 6px 2px 0;
+        font-family: var(--mx-font-small);
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--mx-slate);
+      }
+      h3:first-child {
+        margin-top: 0;
+      }
     `,
   ];
 
   override render() {
     return html`${this.items.map(
-      (item) => html`<div class="row">
+      (item, i) => html`${
+        item.section !== undefined && item.section !== this.items[i - 1]?.section
+          ? html`<h3>${item.section}</h3>`
+          : nothing
+      }<div class="row">
         <button class="main" @click=${() => emit(this, "choose", { id: item.id })}>
           ${item.image ? html`<img src=${item.image} alt="" />` : item.icon ? unsafeSVG(ICONS[item.icon]) : nothing}${item.label}
         </button>
