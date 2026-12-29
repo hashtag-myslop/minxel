@@ -62,8 +62,12 @@ pub struct FillOptions {
     pub extent: FillExtent,
     /// Close gaps in the lines around the region up to this many pixels
     /// wide (0: don't), so a fill doesn't leak out through a small break
-    /// in a lineart (owner, 2026-12-29). Connected fills only; at most
-    /// `MAX_FILL_GAP`. See `gaps.rs`.
+    /// in a lineart (owner, 2026-12-29). Connected fills only. More than
+    /// `MAX_FILL_GAP` is refused (`Error::InvalidGapSize`). See `gaps.rs`.
+    ///
+    /// Gaps come in steps of two: the brush that closes them has a radius
+    /// of whole pixels, half the gap rounded up, so a setting of 3 behaves
+    /// exactly as 4 does (the app's slider goes in twos).
     pub close_gaps: u32,
 }
 
@@ -125,11 +129,15 @@ impl Bits {
         (i / 64, 1 << (i % 64))
     }
 
-    /// Whether (x, y) is in the set. (Outside the rectangle: never.)
+    /// Whether (x, y), which is inside the rectangle, is in the set. Not
+    /// checked in release builds: a fill looks at every pixel, and the
+    /// check cost a plain fill about 8%. (Outside the rectangle, x past its
+    /// width would silently read the next row.)
     pub fn get(&self, x: u32, y: u32) -> bool {
-        if !self.area.contains(x, y) {
-            return false;
-        }
+        debug_assert!(
+            self.area.contains(x, y),
+            "({x}, {y}) outside the bits' area"
+        );
         let (word, bit) = self.index(x, y);
         self.bits[word] & bit != 0
     }
@@ -292,7 +300,7 @@ pub(crate) fn flood(
     }
 
     let mut visited = Bits::new(canvas);
-    let gap = options.close_gaps.min(MAX_FILL_GAP);
+    let gap = options.close_gaps; // at most MAX_FILL_GAP: `Document::fill` checked
     if gap == 0 {
         // The plain region, painted span by span as it's found.
         return scan(
@@ -756,16 +764,67 @@ mod tests {
     #[test]
     fn closing_gaps_keeps_its_memory_to_a_few_bytes_a_pixel() {
         // A whole 1024² canvas: a plain fill keeps the painted tiles (1 MB)
-        // and visited bits (128 KB); closing gaps adds a byte and four bits
-        // a pixel of its box (1.5 MB), and little else.
+        // and visited bits (128 KB); closing gaps works in its own memory
+        // first, about 2.5 bytes a pixel of its box (see `gaps.rs`), freed
+        // before painting. However busy the drawing: dense hatching, where
+        // nearly every pixel is near a line, once took 10+ bytes a pixel
+        // (review, 2026-12-29), so it's measured here as well as an empty
+        // canvas.
         const SIDE: u32 = 1024;
-        let mut d =
-            Document::new(SIDE, SIDE, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
-        let (changed, peak) =
-            crate::test_alloc::peak_during(|| fill_with(&mut d, 5, 5, RED, closing(16)));
-        assert!(changed);
         let pixels = (SIDE * SIDE) as usize;
-        assert!(peak < pixels * 3 + pixels / 8 + 512 * 1024, "peak {peak}");
+        for hatching in [None, Some(5), Some(9)] {
+            let mut d =
+                Document::new(SIDE, SIDE, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+            if let Some(spacing) = hatching {
+                // Lines down the canvas, `spacing` apart, joined along the
+                // top: one comb-shaped region of narrow strips.
+                edit(&mut d, |d| {
+                    for x in (0..SIDE as i32).step_by(spacing) {
+                        d.draw_line((x, 1), (x, SIDE as i32 - 1), INK).unwrap();
+                    }
+                });
+            }
+            let gap = if hatching.is_some() { 2 } else { 16 };
+            let (changed, peak) =
+                crate::test_alloc::peak_during(|| fill_with(&mut d, 3, 0, RED, closing(gap)));
+            assert!(changed);
+            assert!(peak < pixels * 3, "hatching {hatching:?}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn closing_gaps_counts_the_canvas_edge_as_a_line() {
+        // A line stopping 4 pixels short of the canvas's right edge: a
+        // 4-pixel gap, closed at a setting of 4, as between two lines.
+        let mut d = Document::new(40, 40, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        let layer = d.active_layer();
+        edit(&mut d, |d| d.draw_line((0, 20), (35, 20), INK).unwrap());
+        fill_with(&mut d, 10, 10, RED, closing(4));
+        assert_eq!(pixel(&d, layer, 10, 10), RED);
+        assert_eq!(pixel(&d, layer, 10, 30), 0, "leaked past the line's end");
+        // And the thin strip along the edge, beside the gap, still fills
+        // above the line (a pocket): no unpainted corners.
+        assert_eq!(pixel(&d, layer, 0, 0), RED);
+    }
+
+    #[test]
+    fn a_tap_in_a_narrow_passage_paints_where_it_was_tapped() {
+        // A thick wall down the middle with a one-pixel tunnel through it,
+        // tapped inside the tunnel: the tap itself is always painted
+        // (before review, the tunnel could go to the far side's leftovers).
+        for gap in [2, 4] {
+            let mut d =
+                Document::new(60, 30, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+            let layer = d.active_layer();
+            edit(&mut d, |d| {
+                for x in 25..=35 {
+                    d.draw_line((x, 0), (x, 14), INK).unwrap();
+                    d.draw_line((x, 16), (x, 29), INK).unwrap();
+                }
+            });
+            fill_with(&mut d, 29, 15, RED, closing(gap));
+            assert_eq!(pixel(&d, layer, 29, 15), RED, "gap {gap}");
+        }
     }
 
     #[test]

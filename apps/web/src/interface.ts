@@ -850,10 +850,12 @@ export function createInterface(host: InterfaceHost): Interface {
     saveSettings();
     render();
   });
-  /** The gap size setting, whole and in range (it comes from storage). */
+  /** The gap size setting, even and in range (it comes from storage). In
+   *  twos: the engine's brush has a radius of whole pixels, half the gap
+   *  rounded up, so an odd size acts as the even one above it. */
   const gapSizeSetting = () => {
-    const size = Math.round(Number(settings.fillGapSize));
-    return Number.isFinite(size) ? Math.min(Math.max(size, 1), MAX_FILL_GAP) : 4;
+    const size = Math.ceil(Number(settings.fillGapSize) / 2) * 2;
+    return Number.isFinite(size) ? Math.min(Math.max(size, 2), MAX_FILL_GAP) : 4;
   };
   /** The widest gap a fill closes now: 0 when closing gaps is off. */
   const closeGaps = () => (settings.fillCloseGaps ? gapSizeSetting() : 0);

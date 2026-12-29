@@ -510,10 +510,8 @@ impl WasmDocument {
             "everywhere" => FillExtent::Everywhere,
             other => return Err(JsError::new(&format!("unknown fill extent: {other:?}"))),
         };
+        // Over `MAX_FILL_GAP` is the engine's to refuse ("invalid gap size").
         let close_gaps: u32 = int(close_gaps, "gap size")?;
-        if close_gaps > MAX_FILL_GAP {
-            return Err(invalid("gap size", close_gaps as f64));
-        }
         let options = FillOptions {
             source,
             extent,

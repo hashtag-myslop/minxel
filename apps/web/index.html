@@ -293,6 +293,9 @@
     /* Settings that go together, dimmed (and untouchable) as a whole when
        they don't apply. */
     .panel-group[inert] { opacity: 0.4; }
+    /* Dimmed once, not twice: inside a dimmed group, a disabled slider
+       would dim itself again (its own 0.4), to about 0.16. */
+    .panel-group[inert] mx-range[disabled] { opacity: 1; }
     #fill-gap-size { padding: 0 8px 6px; }
     .panel-note {
       margin: 8px;
@@ -803,7 +806,7 @@
          The size is the widest break closed (interface.ts). -->
     <div id="fill-gaps" class="panel-group">
       <mx-toggle id="fill-gaps-toggle" label="close gaps in lines"></mx-toggle>
-      <mx-range id="fill-gap-size" label="up to" min="1" step="1" unit="px"></mx-range>
+      <mx-range id="fill-gap-size" label="up to" min="2" step="2" unit="px"></mx-range>
     </div>
     <p class="panel-note">Pattern and texture fills will live here.</p>
   </mx-panel>

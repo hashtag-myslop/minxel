@@ -13,13 +13,18 @@
 //!
 //! 1. **Distance to the lines.** For every pixel of the region, how far it
 //!    is from the nearest pixel outside it (a line, or whatever the region
-//!    stops at). The canvas edge doesn't count as a line: a thin strip
-//!    along the edge isn't a gap.
+//!    stops at). The canvas edge counts as a line too: the brush can't hang
+//!    off the canvas, so a line stopping 4 pixels short of the edge is a
+//!    4-pixel gap, closed at a setting of 4, as it would be between two
+//!    lines. (Before review, the edge didn't count, and such a gap needed
+//!    about twice the setting.)
 //! 2. **Core.** The pixels farther than `r` from any line: where the
 //!    brush's center may go. A gap narrower than `2r` has no core in it,
 //!    so the core on either side of a gap is cut apart there.
 //! 3. **The tapped part of the core.** Flood the core from the tapped
-//!    pixel (or, tapped close to a line, from the nearest core pixel).
+//!    pixel (or, tapped close to a line, from the nearest core pixel). A
+//!    tapped pixel that isn't core grows back with it (step 4), so the tap
+//!    itself is always painted, even inside a narrow passage.
 //! 4. **Grow back to the lines.** Add every region pixel within `r` of
 //!    that core, measured by paths inside the region (not straight lines,
 //!    which would jump a thin line to the far side of it): the brush's
@@ -40,20 +45,28 @@
 //! If the region has no core at all (it's thinner than the brush
 //! everywhere), there's nothing to close: the plain region is painted.
 //!
+//! **A limit:** the brush has to fit inside the shape being filled. Tapped
+//! inside a shape narrower than the brush (an eye, a button), the shape has
+//! no core, so the nearest core is found *outside* it, through its gap,
+//! and the fill leaks just as a plain fill would. Keep the setting below
+//! the smallest shape's width.
+//!
 //! **Distances** are *chamfer* distances: steps between neighboring pixels
 //! cost 5 straight and 7 diagonally (about 5 × √2), so 5 units are about
 //! one pixel, within a few percent of true distance in every direction,
 //! using whole numbers only.
 //!
-//! **Cost.** All the work is in the box around the plain region, grown by
-//! `r + 1` (and a pixel more each side, so every pixel has 8 neighbors to
-//! look at without checking for the edge): one byte per pixel of it for
-//! distances, and five bits for which pixels are region, core, fill, the
-//! far side's and looked at (for a whole 4096×4096 canvas, 16 MB and
-//! 10 MB; at 8192², 64 MB and 40 MB). Each step is a pass or two over the box, or a flood
-//! through part of it, written so the processor can work on many pixels at
-//! once where it can: a whole 4096² canvas takes about 0.4 s natively,
-//! against 0.17 s for a plain fill (8192²: 1.5 s against 0.66 s).
+//! **Cost.** All the work is in the box around the plain region, padded
+//! by a pixel each side (so every pixel has 8 neighbors to look at without
+//! checking for the edge). At most about 2.5 bytes per pixel of it, however
+//! busy the lineart: a byte for distances, a byte for the grow-back's
+//! queue (8 bitsets, see step 4), and four bits for which pixels are
+//! region, core, fill and the far side's: for a whole 4096×4096 canvas,
+//! about 44 MB at the peak; at 8192², 176 MB. Each step is a pass or two over the box,
+//! or a flood through part of it, written so the processor can work on
+//! many pixels at once where it can. Time depends on the drawing: a whole
+//! empty 4096² canvas takes about 0.34 s natively, against 0.16 s for a
+//! plain fill; with busy lines, up to about 4× a plain fill.
 
 use std::collections::VecDeque;
 
@@ -64,7 +77,10 @@ use crate::flood::{Bits, Rect};
 const STRAIGHT: u16 = 5;
 const DIAGONAL: u16 = 7;
 
-/// One bit per pixel of the padded box, by index (see `Box`).
+/// One bit per pixel of the padded box, by index (see `close`'s "working
+/// box"). `flood::Bits` is the same idea by (x, y) in a rectangle; this one
+/// works by index, so a neighbor is just an offset (±1, ±stride) and the
+/// padding means no step needs an edge check.
 struct Marks(Vec<u64>);
 
 impl Marks {
@@ -112,6 +128,16 @@ fn words_where<'a>(
     })
 }
 
+/// Set each byte of `values` to `on` where `marks` has a mark, else `off`,
+/// a word of 64 at a time.
+fn spread(marks: &Marks, values: &mut [u8], on: u8, off: u8) {
+    for (chunk, &bits) in values.chunks_mut(64).zip(&marks.0) {
+        for (k, v) in chunk.iter_mut().enumerate() {
+            *v = if bits >> k & 1 == 1 { on } else { off };
+        }
+    }
+}
+
 /// The pixels a fill closing gaps paints: some of the box around its
 /// plain region (`close`).
 pub(crate) struct Closed {
@@ -147,14 +173,16 @@ pub(crate) fn close(
     let r = gap.div_ceil(2).max(1);
     let reach = r as u16 * STRAIGHT; // r pixels, in chamfer units
 
-    // The working box: the region's box, plus room for the lines around
-    // it, then padded by a pixel each side. Pixel (x, y) of the canvas is
-    // index (y - y0 + 1) * stride + (x - x0 + 1); padding is never region.
-    let grow = r + 1;
-    let x0 = bbox.x.saturating_sub(grow);
-    let y0 = bbox.y.saturating_sub(grow);
-    let x1 = (bbox.x + bbox.w + grow).min(canvas.w);
-    let y1 = (bbox.y + bbox.h + grow).min(canvas.h);
+    // The working box: the region's box and a pixel around it (on the
+    // canvas), then padded by a pixel each side. Pixel (x, y) of the canvas
+    // is index (y - y0 + 1) * stride + (x - x0 + 1); padding is never
+    // region. One pixel around is enough: every pixel just outside the
+    // region's box is a line (not region), and any path farther out
+    // crosses that ring, so nothing beyond it could change a distance.
+    let x0 = bbox.x.saturating_sub(1);
+    let y0 = bbox.y.saturating_sub(1);
+    let x1 = (bbox.x + bbox.w + 1).min(canvas.w);
+    let y1 = (bbox.y + bbox.h + 1).min(canvas.h);
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let stride = w + 2;
     let len = stride * (h + 2);
@@ -181,18 +209,14 @@ pub(crate) fn close(
     // two goes: first from the row already done (above going down, below
     // going up), all of the row at once; then along the row, from the
     // pixel beside it already done (left going down, right going up).
-    // Lines stay 0 by themselves (nothing is less). Padding stays 255:
-    // beyond the box is never a line. Capped at 255 (`saturating_add`):
-    // only "farther than `reach`" matters, and `reach` is at most 80.
-    let mut distance = vec![u8::MAX; len];
-    for row in 1..=h {
-        for c in 1..=w {
-            let i = row * stride + c;
-            if !in_region.get(i) {
-                distance[i] = 0;
-            }
-        }
-    }
+    // Lines stay 0 by themselves (nothing is less). The padding is 0 too,
+    // a line: where the box meets the canvas edge, that's the edge counting
+    // as a line (see the module docs); elsewhere the ring around the
+    // region's box is lines already, so it changes nothing. Capped at 255
+    // (`saturating_add`): only "farther than `reach`" matters, and `reach`
+    // is at most 80.
+    let mut distance = vec![0u8; len];
+    spread(&in_region, &mut distance, u8::MAX, 0);
     let (straight_step, diagonal_step) = (STRAIGHT as u8, DIAGONAL as u8);
     // From the row already done: each pixel of `this` (unpadded) against
     // the three pixels of `next` above or below it (a window of 3).
@@ -245,82 +269,100 @@ pub(crate) fn close(
     // core along paths inside the region. All the *other* core grows back
     // too, at the same time (the far side of each closed gap), and each
     // pixel goes to whichever reaches it first (`theirs` marks the other
-    // core's): so in a closed gap the two meet halfway, along a line
-    // straight across it between the line ends, and the fill ends there
-    // rather than bulging out through the gap (owner, 2026-12-29: "a
-    // straight edge is a reasonable default").
+    // core's; a tie goes to the fill): so in a closed gap the two meet
+    // halfway, along a line straight across it between the line ends, and
+    // the fill ends there rather than bulging out through the gap (owner,
+    // 2026-12-29: "a straight edge is a reasonable default"). A tapped
+    // pixel that isn't core grows back with the fill's own, so the tap is
+    // always painted.
     //
-    // Nearest first, with a bucket queue (one bucket per distance). The
-    // distance buffer is reused, now as distance from the nearest core: 0
-    // in it, unknown (255) elsewhere. Only the cores' edges can reach
-    // anything, so the search starts from there: core pixels within a
-    // diagonal step of a non-core one, the fill's own first (so a pixel
-    // exactly halfway goes to the fill).
+    // Nearest first, a distance at a time (Dial's algorithm). The distance
+    // buffer is reused, now as distance from the nearest core: 0 in it,
+    // unknown (255) elsewhere. What waits at each distance is a bitset, not
+    // a list: a step costs 5 or 7, so while distance d is worked through,
+    // only d + 1 to d + 7 can be waiting, and 8 bitsets, reused round and
+    // round (`d % 8`), hold everything. That's one byte a pixel whatever the
+    // drawing: a list of indices could reach 10 bytes a pixel in dense
+    // hatching (review, 2026-12-29), where nearly every pixel is near a
+    // line and is queued, some twice.
+    let seed = index(seed.0, seed.1);
     let mut theirs = Marks::new(len);
     for ((word, &core), &ours) in theirs.0.iter_mut().zip(&core.0).zip(&fill.0) {
         *word = core & !ours;
     }
-    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); reach as usize + 1];
-    for side in [&fill, &theirs] {
-        for (word, &bits) in side.0.iter().enumerate() {
-            let mut bits = bits;
-            while bits != 0 {
-                let i = word * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if distance[i] as u16 <= reach + DIAGONAL {
-                    buckets[0].push(i);
-                }
-            }
-        }
+    let mut waiting: Vec<Marks> = (0..8).map(|_| Marks::new(len)).collect();
+    // Distance 0: only the cores' edges can reach anything, so just core
+    // pixels within a diagonal step of a non-core one (near enough a line),
+    // and the tap.
+    let edge = words_where(&distance, |d| d as u16 <= reach + DIAGONAL);
+    for ((word, edge), &core) in waiting[0].0.iter_mut().zip(edge).zip(&core.0) {
+        *word = edge & core;
     }
-    for (chunk, &bits) in distance.chunks_mut(64).zip(&core.0) {
-        for (k, d) in chunk.iter_mut().enumerate() {
-            *d = if bits >> k & 1 == 1 { 0 } else { u8::MAX };
-        }
-    }
+    waiting[0].set(seed);
+    spread(&core, &mut distance, 0, u8::MAX);
+    distance[seed] = 0;
     let reached = &mut distance;
     for d in 0..=reach {
-        for i in std::mem::take(&mut buckets[d as usize]) {
-            if reached[i] as u16 != d {
-                continue; // reached sooner by another path since queued
-            }
-            // Through the region only; and a diagonal step only past
-            // region on both sides of the corner (the straight neighbors
-            // it passes between), so it can't slip between the pixels of
-            // a one-pixel diagonal line.
-            for (dx, dy) in [
-                (-1, 0),
-                (1, 0),
-                (0, -1),
-                (0, 1),
-                (-1, -1),
-                (1, -1),
-                (-1, 1),
-                (1, 1),
-            ] {
-                let n = at(i, dy * s + dx);
-                if !in_region.get(n) {
-                    continue;
+        // Take the bitset for d out to read it while queuing into others
+        // (never itself: steps cost at least 5); it comes back empty.
+        let slot = d as usize % 8;
+        let mut now = std::mem::replace(&mut waiting[slot], Marks(Vec::new()));
+        for (word, bits) in now.0.iter_mut().enumerate() {
+            while *bits != 0 {
+                let i = word * 64 + bits.trailing_zeros() as usize;
+                *bits &= *bits - 1;
+                if reached[i] as u16 != d {
+                    continue; // queued, then reached sooner another way
                 }
-                let diagonal = dx != 0 && dy != 0;
-                if diagonal && !(in_region.get(at(i, dx)) && in_region.get(at(i, dy * s))) {
-                    continue;
-                }
-                let cost = if diagonal { DIAGONAL } else { STRAIGHT };
-                let nd = d + cost;
-                if nd <= reach && nd < reached[n] as u16 {
-                    reached[n] = nd as u8;
-                    theirs.put(n, theirs.get(i)); // the same side as its way here
-                    buckets[nd as usize].push(n);
+                let ours = !theirs.get(i);
+                // Through the region only; and a diagonal step only past
+                // region on both sides of the corner (the straight
+                // neighbors it passes between), so it can't slip between
+                // the pixels of a one-pixel diagonal line.
+                for (dx, dy) in [
+                    (-1, 0),
+                    (1, 0),
+                    (0, -1),
+                    (0, 1),
+                    (-1, -1),
+                    (1, -1),
+                    (-1, 1),
+                    (1, 1),
+                ] {
+                    let n = at(i, dy * s + dx);
+                    if !in_region.get(n) {
+                        continue;
+                    }
+                    let diagonal = dx != 0 && dy != 0;
+                    if diagonal && !(in_region.get(at(i, dx)) && in_region.get(at(i, dy * s))) {
+                        continue;
+                    }
+                    let nd = d + if diagonal { DIAGONAL } else { STRAIGHT };
+                    if nd > reach {
+                        continue;
+                    }
+                    let was = reached[n] as u16;
+                    if nd < was {
+                        reached[n] = nd as u8;
+                        theirs.put(n, !ours); // the same side as its way here
+                        waiting[nd as usize % 8].set(n);
+                    } else if nd == was && ours && theirs.get(n) {
+                        // A tie: the fill's. (Already waiting at nd.)
+                        theirs.put(n, false);
+                    }
                 }
             }
         }
+        waiting[slot] = now;
     }
+    drop(waiting);
     // The fill's: reached, and not by the other core.
     let near = words_where(reached, |d| d as u16 <= reach);
     for ((word, near), &theirs) in fill.0.iter_mut().zip(near).zip(&theirs.0) {
         *word |= near & !theirs;
     }
+    drop(distance);
+    drop(theirs);
 
     // 5. Pockets: each leftover piece of the region with no core of its
     // own. Looked at once each (`looked`), then, if a pocket, flooded into

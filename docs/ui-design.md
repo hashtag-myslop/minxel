@@ -250,7 +250,7 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   **connected · every pixel** (how far it reaches; connected by default),
   remembered in this browser. Its panel ("fill") repeats them in fuller
   words, holds **close gaps in lines** (off by default) with an **up to**
-  size slider (1–32 px, dimmed while off; both dimmed for "every pixel",
+  size slider (2–32 px in twos, dimmed while off; both dimmed for "every pixel",
   which doesn't close gaps; owner, 2026-12-29), and is where pattern and
   texture fills will go.
 

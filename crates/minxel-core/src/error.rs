@@ -47,6 +47,8 @@ pub enum Error {
     LayerIdsExhausted,
     /// A brush description with unusable values. The message says which.
     InvalidBrush(String),
+    /// A fill asked to close gaps wider than `flood::MAX_FILL_GAP`.
+    InvalidGapSize(u32),
     /// A pen sample holding NaN or infinity. (Finite values out of range
     /// are clamped instead.)
     InvalidSample,
@@ -108,6 +110,11 @@ impl fmt::Display for Error {
             ),
             Error::LayerIdsExhausted => write!(f, "no more layer ids available"),
             Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
+            Error::InvalidGapSize(gap) => write!(
+                f,
+                "invalid gap size {gap} (at most {})",
+                crate::flood::MAX_FILL_GAP
+            ),
             Error::InvalidSample => write!(f, "invalid pen sample (not a finite number)"),
             Error::NoStrokeInProgress => {
                 write!(f, "no stroke in progress (call begin_stroke first)")
