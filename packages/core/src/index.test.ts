@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   maxBrushSize,
+  maxFillGap,
   maxTextureScale,
   maxTextureSide,
   maxTipBoxPx,
@@ -18,6 +19,7 @@ import {
   type FillSource,
   loadCore,
   MAX_BRUSH_SIZE,
+  MAX_FILL_GAP,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
   MAX_TIP_BOX_PX,
@@ -94,6 +96,35 @@ describe("MinxelDocument", () => {
     // Whole pixels only.
     doc.beginEdit();
     expect(() => doc.fill(2.5, 2, 2)).toThrow("invalid coordinate");
+    // Closing gaps: a 12×12 outline broken by a one-pixel gap holds a fill
+    // in only with gaps closed. (Its own document: see the engine's tests
+    // for the rules.)
+    const boxed = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
+    boxed.beginEdit();
+    for (let i = 2; i <= 13; i++) {
+      for (const [x, y] of [
+        [i, 2],
+        [i, 13],
+        [2, i],
+        [13, i],
+      ] as const) {
+        if (!(x === 13 && y === 8)) boxed.setPixel(x, y, 1); // the gap: (13, 8)
+      }
+    }
+    boxed.endEdit();
+    const boxedLayer = boxed.activeLayer;
+    const redOutside = () => boxed.colorAt(15, 15) === 2;
+    boxed.beginEdit();
+    boxed.fill(7, 7, 2);
+    boxed.endEdit();
+    expect(redOutside()).toBe(true);
+    boxed.undo({ kind: "layer", layerId: boxedLayer });
+    boxed.beginEdit();
+    boxed.fill(7, 7, 2, { closeGaps: 2 });
+    boxed.endEdit();
+    expect(redOutside()).toBe(false);
+    expect(() => boxed.fill(7, 7, 2, { closeGaps: MAX_FILL_GAP + 1 })).toThrow("invalid gap size");
+    boxed.dispose();
     // A choice the engine doesn't know is refused, not guessed at.
     expect(() => doc.fill(2, 2, 2, { source: "all" as FillSource })).toThrow("unknown fill source");
     doc.cancelEdit();
@@ -228,6 +259,7 @@ describe("MinxelDocument", () => {
   it("reports dirty tiles and views tile bytes in place", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
+    expect(MAX_FILL_GAP).toBe(maxFillGap());
     expect(MAX_TIP_BOX_PX).toBe(maxTipBoxPx());
     expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());
     expect(MAX_TEXTURE_SCALE).toBe(maxTextureScale());

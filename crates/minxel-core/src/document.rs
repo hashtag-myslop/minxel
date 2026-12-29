@@ -34,7 +34,7 @@
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
 use crate::error::{Error, LayerAction};
-use crate::flood::{FillOptions, flood};
+use crate::flood::{FillOptions, MAX_FILL_GAP, flood};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -462,6 +462,11 @@ impl Document {
     pub fn fill(&mut self, x: i32, y: i32, color: u8, options: FillOptions) -> Result<(), Error> {
         self.check_no_stroke()?;
         self.check_pixel_color(color)?;
+        // Bad options are refused whatever the state or the tap (even one
+        // off the canvas, which otherwise does nothing).
+        if options.close_gaps > MAX_FILL_GAP {
+            return Err(Error::InvalidGapSize(options.close_gaps));
+        }
         self.check_erase(color)?;
         if !self.active().is_editing() {
             return Err(Error::NoEditInProgress);

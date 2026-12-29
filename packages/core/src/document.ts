@@ -68,6 +68,10 @@ export const TILE_SIZE = 64;
  */
 export const MAX_BRUSH_SIZE = 1024;
 
+/** The widest gap a fill closes (`FillOptions.closeGaps`), in pixels. (A
+ * plain constant, checked against the engine by a test.) */
+export const MAX_FILL_GAP = 32;
+
 /**
  * The most pixels one tip unit may cover in a brush (its size, at the
  * pressure and squash that make it biggest): also the finest `tipOutline`
@@ -310,7 +314,10 @@ export class MinxelDocument {
    * lineart on another layer holds the fill in). Either way only the active
    * layer is painted. `options.extent`: `"connected"` (the region, the
    * default) or `"everywhere"` (every pixel of the tapped color, connected
-   * or not).
+   * or not). `options.closeGaps`: close gaps in the lines around the
+   * region up to this many pixels wide (0, the default: don't; connected
+   * fills only; whole, at most `MAX_FILL_GAP`), so a lineart with a small
+   * break still holds the fill in.
    *
    * Inside an edit (`beginEdit`, then `endEdit` or `cancelEdit`), so a
    * host can open it on pen-down and take it back if the touch becomes a
@@ -318,7 +325,14 @@ export class MinxelDocument {
    * recolors paint. A point off the canvas fills nothing.
    */
   fill(x: number, y: number, color: number, options: FillOptions = {}): void {
-    this.#wasm.fill(x, y, color, options.source ?? "layer", options.extent ?? "connected");
+    this.#wasm.fill(
+      x,
+      y,
+      color,
+      options.source ?? "layer",
+      options.extent ?? "connected",
+      options.closeGaps ?? 0,
+    );
   }
 
   /**
@@ -608,6 +622,8 @@ export interface FillOptions {
   readonly source?: FillSource;
   /** How far it reaches: the connected region (default) or every pixel of the color. */
   readonly extent?: FillExtent;
+  /** Close gaps in the lines up to this many pixels wide (default 0: don't). */
+  readonly closeGaps?: number;
 }
 /** What a fill looks at to find its region. */
 export type FillSource = "layer" | "visible";

@@ -37,7 +37,14 @@ export type {
   LayerLock,
   PaletteColor,
 } from "./document";
-export { MAX_BRUSH_SIZE, MAX_TIP_BOX_PX, MinxelDocument, randomSeed, TILE_SIZE } from "./document";
+export {
+  MAX_BRUSH_SIZE,
+  MAX_FILL_GAP,
+  MAX_TIP_BOX_PX,
+  MinxelDocument,
+  randomSeed,
+  TILE_SIZE,
+} from "./document";
 
 export interface NewDocumentOptions {
   width: number;

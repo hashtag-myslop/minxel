@@ -543,7 +543,31 @@ freely (only the golden hashes need updating).
     finger starting a pinch or a two-finger undo tap fills nothing, and a
     big fill can't make such a tap too slow to count;
   - the wrapper and bridge name the choices as the engine does: `source`
-    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`;
+    `"layer"` or `"visible"`, `extent` `"connected"` or `"everywhere"`,
+    and `closeGaps`, the widest gap to close (0: don't);
+  - **closing gaps (owner, 2026-12-29; built 2026-12-29):** a connected
+    fill can close gaps in the lines up to a chosen width (2–32 px, in
+    twos: whole-pixel geometry makes an odd width act as the next even
+    one; over 32 is refused, `Error::InvalidGapSize`), so a
+    lineart with small breaks still holds it in. A morphological opening
+    (`gaps.rs`): a round brush of half that width goes wherever it fits
+    inside the region, starting from the tap; what it reaches is filled,
+    up to the lines. The far side of each closed gap grows back too, and
+    the two meet halfway, so the fill ends straight across the gap between
+    the line ends (owner: "a straight edge is a reasonable default"; if it
+    doesn't work, the lineart probably needs refinement).
+    Corners too sharp for it and thin spikes of the region with no wide
+    part of their own are filled too; the far side of a closed gap has
+    one, so it isn't. (A far side thinner than the brush everywhere would
+    be filled: the one way through.) The canvas edge counts as a line (a
+    line stopping short of it leaves a gap like any other), and the tap
+    itself is always painted. A shape narrower than the brush can't close
+    its own gap: tapped inside it, the fill leaks as a plain fill would.
+    About 2–4× a plain fill's time, depending on how busy the lines are
+    (a whole empty 4096² canvas, 0.34 s natively), and at most about 2.5
+    bytes a pixel of the region's box, however dense the lineart (the
+    grow-back's queue is 8 bitsets, not a list, which on dense hatching
+    had reached 10+ bytes a pixel; review, 2026-12-29);
   - locks as for strokes: refused on a hidden or fully locked layer;
     erasing (the eraser on) refused on an alpha-locked one, where a fill
     only recolors paint (a region's empty pixels stay empty);
@@ -561,7 +585,6 @@ freely (only the golden hashes need updating).
     Krita's Colorize mask: mark regions of a lineart layer roughly with a
     few colors, and get the flats filled behind it at once, closing small
     gaps, as **a number of separate layers of flat color**;
-  - closing small gaps in lineart for an ordinary fill;
   - filling with a texture or a brush;
   - faster connected fills on big canvases (reading tile rows directly,
     rather than pixel by pixel);

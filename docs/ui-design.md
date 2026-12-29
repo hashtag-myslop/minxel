@@ -249,7 +249,10 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   first: **layer · visible** (what it sees; the layer by default) and
   **connected · every pixel** (how far it reaches; connected by default),
   remembered in this browser. Its panel ("fill") repeats them in fuller
-  words, and is where pattern and texture fills will go.
+  words, holds **close gaps in lines** (off by default) with an **up to**
+  size slider (2–32 px in twos, dimmed while off; both dimmed for "every pixel",
+  which doesn't close gaps; owner, 2026-12-29), and is where pattern and
+  texture fills will go.
 
 **Second round (owner feedback, 2026-12-26):**
 

@@ -27,7 +27,7 @@
 
 use minxel_core::brush::{Brush, Sample};
 use minxel_core::{
-    Chain, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock, Rgb,
+    Chain, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock, MAX_FILL_GAP, Rgb,
 };
 use wasm_bindgen::prelude::*;
 
@@ -75,6 +75,12 @@ pub fn tip_outline(points: &[f64], px_per_unit: f64) -> Result<Vec<f64>, JsError
         .map(|&[x, y, radius]| minxel_core::brush::TipPoint { x, y, radius })
         .collect();
     minxel_core::brush::tip_outline(&tip, px_per_unit).map_err(js)
+}
+
+/// The widest gap a fill closes, in pixels (32).
+#[wasm_bindgen(js_name = maxFillGap)]
+pub fn max_fill_gap() -> f64 {
+    MAX_FILL_GAP as f64
 }
 
 /// The largest brush `size` the engine accepts, in document pixels (1024).
@@ -483,6 +489,8 @@ impl WasmDocument {
     /// (everything visible). `extent`: how far it reaches, "connected" (the
     /// region) or "everywhere" (every pixel of the tapped color). Named, as
     /// the engine's enums are, so a third choice later breaks nothing.
+    /// `close_gaps`: close gaps in the lines up to this many pixels wide
+    /// (0: don't; connected fills only; at most `MAX_FILL_GAP`).
     pub fn fill(
         &mut self,
         x: f64,
@@ -490,6 +498,7 @@ impl WasmDocument {
         color: f64,
         source: &str,
         extent: &str,
+        close_gaps: f64,
     ) -> Result<(), JsError> {
         let source = match source {
             "layer" => FillSource::Layer,
@@ -501,14 +510,16 @@ impl WasmDocument {
             "everywhere" => FillExtent::Everywhere,
             other => return Err(JsError::new(&format!("unknown fill extent: {other:?}"))),
         };
+        // Over `MAX_FILL_GAP` is the engine's to refuse ("invalid gap size").
+        let close_gaps: u32 = int(close_gaps, "gap size")?;
+        let options = FillOptions {
+            source,
+            extent,
+            close_gaps,
+        };
         let (x, y) = (int(x, "coordinate")?, int(y, "coordinate")?);
         self.inner
-            .fill(
-                x,
-                y,
-                int(color, "palette index")?,
-                FillOptions { source, extent },
-            )
+            .fill(x, y, int(color, "palette index")?, options)
             .map_err(js)
     }
 
