@@ -550,13 +550,16 @@ freely (only the golden hashes need updating).
     lineart with small breaks still holds it in. A morphological opening
     (`gaps.rs`): a round brush of half that width goes wherever it fits
     inside the region, starting from the tap; what it reaches is filled,
-    up to the lines and a little way into each closed gap's mouth.
+    up to the lines. The far side of each closed gap grows back too, and
+    the two meet halfway, so the fill ends straight across the gap between
+    the line ends (owner: "a straight edge is a reasonable default"; if it
+    doesn't work, the lineart probably needs refinement).
     Corners too sharp for it and thin spikes of the region with no wide
     part of their own are filled too; the far side of a closed gap has
     one, so it isn't. (A far side thinner than the brush everywhere would
-    be filled: the one way through.) About 2.3× a plain fill's time (a
-    whole 4096² canvas, 0.38 s natively), and 1.5 bytes a pixel of the
-    region's box;
+    be filled: the one way through.) About 2.3–2.6× a plain fill's time
+    (a whole 4096² canvas, 0.4 s natively), and under 2 bytes a pixel of
+    the region's box;
   - locks as for strokes: refused on a hidden or fully locked layer;
     erasing (the eraser on) refused on an alpha-locked one, where a fill
     only recolors paint (a region's empty pixels stay empty);

@@ -669,6 +669,32 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_gap_ends_the_fill_straight_across_it() {
+        // A 4-pixel gap closed by a brush wider than it (gaps up to 8):
+        // the fill ends straight across the gap, in line with the box's
+        // side (column 24), not bulging out through it. And from outside,
+        // the same edge from the other side: the two fills meet there.
+        for gap in [3, 4, 6] {
+            let mut d = box_with_gap(gap);
+            let layer = d.active_layer();
+            fill_with(&mut d, 12, 12, RED, closing(8));
+            assert!(inside_is(&d, RED), "gap {gap}");
+            let beyond = (0..40)
+                .flat_map(|y| (25..40).map(move |x| (x, y)))
+                .filter(|&(x, y)| pixel(&d, layer, x, y) == RED)
+                .count();
+            assert_eq!(beyond, 0, "gap {gap}: filled beyond the box's side");
+            let mut d = box_with_gap(gap);
+            fill_with(&mut d, 35, 35, RED, closing(8));
+            let within = (6..24)
+                .flat_map(|y| (6..24).map(move |x| (x, y)))
+                .filter(|&(x, y)| pixel(&d, layer, x, y) == RED)
+                .count();
+            assert_eq!(within, 0, "gap {gap}: filled into the box from outside");
+        }
+    }
+
+    #[test]
     fn closing_gaps_works_tapped_beside_a_line_and_from_outside() {
         // Tapped right beside the line (too close to be the brush's
         // middle): the nearest wide part is filled from.

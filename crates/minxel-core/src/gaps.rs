@@ -22,9 +22,13 @@
 //!    pixel (or, tapped close to a line, from the nearest core pixel).
 //! 4. **Grow back to the lines.** Add every region pixel within `r` of
 //!    that core, measured by paths inside the region (not straight lines,
-//!    which would jump a thin line to the far side of it). This is the
-//!    brush's reach: the fill comes up to the lines again, and a little way
-//!    into the mouth of each closed gap, but no further.
+//!    which would jump a thin line to the far side of it): the brush's
+//!    reach, so the fill comes up to the lines again. The rest of the core
+//!    (the far side of each closed gap) grows back at the same time, and
+//!    each pixel goes to whichever side is nearer: in a closed gap the two
+//!    meet halfway, so the fill ends along a line straight across the gap
+//!    between the line ends, rather than bulging out into it (owner,
+//!    2026-12-29).
 //! 5. **Pockets.** The brush can't reach into corners sharper than it, or
 //!    along thin spikes of the region (a strand of hair). Every leftover
 //!    piece of the region with no core of its own is such a pocket, and is
@@ -44,11 +48,11 @@
 //! **Cost.** All the work is in the box around the plain region, grown by
 //! `r + 1` (and a pixel more each side, so every pixel has 8 neighbors to
 //! look at without checking for the edge): one byte per pixel of it for
-//! distances, and four bits for which pixels are region, core, fill and
-//! looked at (for a whole 4096×4096 canvas, 16 MB and 8 MB; at 8192²,
-//! 64 MB and 32 MB). Each step is a pass or two over the box, or a flood
+//! distances, and five bits for which pixels are region, core, fill, the
+//! far side's and looked at (for a whole 4096×4096 canvas, 16 MB and
+//! 10 MB; at 8192², 64 MB and 40 MB). Each step is a pass or two over the box, or a flood
 //! through part of it, written so the processor can work on many pixels at
-//! once where it can: a whole 4096² canvas takes about 0.38 s natively,
+//! once where it can: a whole 4096² canvas takes about 0.4 s natively,
 //! against 0.17 s for a plain fill (8192²: 1.5 s against 0.66 s).
 
 use std::collections::VecDeque;
@@ -72,6 +76,15 @@ impl Marks {
     }
     fn set(&mut self, i: usize) {
         self.0[i / 64] |= 1 << (i % 64);
+    }
+    /// Mark or unmark index `i`.
+    fn put(&mut self, i: usize, on: bool) {
+        let bit = 1 << (i % 64);
+        if on {
+            self.0[i / 64] |= bit;
+        } else {
+            self.0[i / 64] &= !bit;
+        }
     }
     /// Add `n` (1 to 64) marks at once, from index `i` on: bit k of `bits`
     /// is index i + k.
@@ -229,23 +242,38 @@ pub(crate) fn close(
     flood(start, &mut fill, stride, |i| core.get(i));
 
     // 4. Grow back to the lines: the region pixels within `reach` of that
-    // core along paths inside the region, nearest first (a bucket queue,
-    // one bucket per distance). The distance buffer is reused, now as
-    // distance from the core: 0 in it, unknown (255) elsewhere. Only the
-    // core's edge can reach anything, so the search starts from there:
-    // core pixels within a diagonal step of a non-core one.
+    // core along paths inside the region. All the *other* core grows back
+    // too, at the same time (the far side of each closed gap), and each
+    // pixel goes to whichever reaches it first (`theirs` marks the other
+    // core's): so in a closed gap the two meet halfway, along a line
+    // straight across it between the line ends, and the fill ends there
+    // rather than bulging out through the gap (owner, 2026-12-29: "a
+    // straight edge is a reasonable default").
+    //
+    // Nearest first, with a bucket queue (one bucket per distance). The
+    // distance buffer is reused, now as distance from the nearest core: 0
+    // in it, unknown (255) elsewhere. Only the cores' edges can reach
+    // anything, so the search starts from there: core pixels within a
+    // diagonal step of a non-core one, the fill's own first (so a pixel
+    // exactly halfway goes to the fill).
+    let mut theirs = Marks::new(len);
+    for ((word, &core), &ours) in theirs.0.iter_mut().zip(&core.0).zip(&fill.0) {
+        *word = core & !ours;
+    }
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); reach as usize + 1];
-    for (word, &bits) in fill.0.iter().enumerate() {
-        let mut bits = bits;
-        while bits != 0 {
-            let i = word * 64 + bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            if distance[i] as u16 <= reach + DIAGONAL {
-                buckets[0].push(i);
+    for side in [&fill, &theirs] {
+        for (word, &bits) in side.0.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let i = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if distance[i] as u16 <= reach + DIAGONAL {
+                    buckets[0].push(i);
+                }
             }
         }
     }
-    for (chunk, &bits) in distance.chunks_mut(64).zip(&fill.0) {
+    for (chunk, &bits) in distance.chunks_mut(64).zip(&core.0) {
         for (k, d) in chunk.iter_mut().enumerate() {
             *d = if bits >> k & 1 == 1 { 0 } else { u8::MAX };
         }
@@ -282,14 +310,16 @@ pub(crate) fn close(
                 let nd = d + cost;
                 if nd <= reach && nd < reached[n] as u16 {
                     reached[n] = nd as u8;
+                    theirs.put(n, theirs.get(i)); // the same side as its way here
                     buckets[nd as usize].push(n);
                 }
             }
         }
     }
+    // The fill's: reached, and not by the other core.
     let near = words_where(reached, |d| d as u16 <= reach);
-    for (word, near) in fill.0.iter_mut().zip(near) {
-        *word |= near;
+    for ((word, near), &theirs) in fill.0.iter_mut().zip(near).zip(&theirs.0) {
+        *word |= near & !theirs;
     }
 
     // 5. Pockets: each leftover piece of the region with no core of its
