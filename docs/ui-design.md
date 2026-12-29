@@ -177,13 +177,15 @@ reach. (Procreate has the same option as "right-hand interface".)
   saved, and problems (a refused edit, a failed save), small, on the bars'
   row (owner, 2026-12-28; it was bottom left). It's centered in the window
   when the bars leave it room, and a long message wraps between them
-  rather than run under one. Which parts show (owner, 2026-12-28):
-  problems always; the view and save info on wider screens unless turned
-  off in settings, and never on narrow ones (phones held upright, 560 px
-  and under), where a problem takes its own row under the bars. The view
-  and save info are always at the top of the drawing menu (⋯ in the title
-  chip) too. On narrow screens the drawing's name ends in "…" so both
-  bars fit.
+  rather than run under one. Which parts show (owner, 2026-12-28): in the
+  row, problems always, and the view and save info unless turned off in
+  settings. On narrow screens (phones held upright, 560 px and under) and
+  while a tool's options show, the row has no room for it: it moves under
+  the row's right side and shows only problems, each for a moment (4 s),
+  over the canvas and any panel (owner, 2026-12-29: "coming forward
+  briefly"). The view and save info are always at the top of the drawing
+  menu (⋯ in the title chip) too. When the row is crowded the drawing's
+  name ends in "…" so the bars fit.
 - **Right edge, mid-height (the side bar):** **size** slider, the **hotbar**
   (§2), **brush rotation** slider (where Procreate has opacity, which hard
   pixels don't need).
@@ -237,9 +239,11 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   default; wider screens only), kept in this browser.
 - **Tool options (owner, 2026-12-28):** a tool with a few switches shows
   them while it's armed, in a bar just left of the top-right bar (close to
-  the tools, in the corner), pushing the status line over, all on one
-  row. On small screens they go under the top-right bar, in the corner,
-  and panels open below them. Each choice of two is one joined control in
+  the tools, in the corner), on the same row (the status line moves
+  under it). Only when the row can't hold them, even with the drawing's
+  name shortened (measured, not a fixed width: owner, 2026-12-29), do
+  they drop under the top-right bar, still in the corner. Panels open
+  below whatever the row holds. Each choice of two is one joined control in
   a shared border. A ⋯ at the bar's end opens the tool's panel, for
   settings too big for the bar. The fill tool is the
   first: **layer · visible** (what it sees; the layer by default) and

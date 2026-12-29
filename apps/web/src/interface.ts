@@ -169,6 +169,9 @@ interface Settings {
   /** The brush studio's folded editor sections (brush-studio.ts). */
   studioFolded: string[];
 }
+/** How long a problem shows under the top row, when the status line sits
+ * there (owner, 2026-12-29: "coming forward briefly"). */
+const PROBLEM_MS = 4000;
 const SETTINGS_KEY = "minxel-harness-settings";
 function loadSettings(): Settings {
   const defaults: Settings = {
@@ -828,22 +831,62 @@ export function createInterface(host: InterfaceHost): Interface {
   const toolOption = (setting: string | undefined) =>
     setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
 
-  // Panels open just under whatever the top row holds: its bars, any tool
-  // options (a row of their own under 900 px), and on narrow screens a
-  // problem line (a row of its own). Measured whenever the row changes
-  // size, into --panels-top (index.html's mx-panel).
+  // ----- the top row's layout (index.html, #top) ------------------------------------
+  // Measured here, where CSS can't: whether the armed tool's options fit
+  // on the row, and where panels open. (Owner, 2026-12-29: the options stay
+  // on the row unless it's too narrow; the status line moves under it.)
   const topRow = el("top");
+  const leftBar = topRow.querySelector<HTMLElement>(".bar.left") ?? topRow;
+  const rightBar = topRow.querySelector<HTMLElement>(".bar.right") ?? topRow;
+  const docName = el("doc-name");
   const narrow = matchMedia("(max-width: 560px)");
+  const width = (e: HTMLElement) => e.getBoundingClientRect().width;
+  /**
+   * Lay out the row: the status line under it on narrow screens or while
+   * a tool's options show (body.status-under), and the options under the
+   * right bar only if the row can't hold them (body.options-below). Every
+   * measure here is the same wherever the options sit, so setting the
+   * classes never changes the answer (no back and forth).
+   */
+  function placeTop() {
+    const options = toolBars.find((bar) => !bar.hidden);
+    document.body.classList.toggle("status-under", narrow.matches || options !== undefined);
+    let below = false;
+    if (options) {
+      // The left bar at its narrowest: its name cut to a few letters.
+      const leftMin = width(leftBar) - width(docName) + Math.min(docName.scrollWidth, 72);
+      const gaps = 2 * 6; // #top's column gap, and #top-right's
+      below = leftMin + options.scrollWidth + rightBar.scrollWidth + gaps > topRow.clientWidth;
+    }
+    document.body.classList.toggle("options-below", below);
+    placePanels();
+  }
+  /** Panels open just under the row's bars and any tool options, into
+   * --panels-top (index.html's mx-panel). (Not under the status line: it
+   * shows under the row only for a moment, over whatever is there.) */
   function placePanels() {
     const parts = [...topRow.querySelectorAll<HTMLElement>(".bar")];
-    if (narrow.matches) parts.push(el("status"));
     // (Hidden parts measure 0. All hidden, say while the studio is open:
     // keep the last place.)
     const bottom = Math.max(...parts.map((part) => part.getBoundingClientRect().bottom));
     if (bottom > 0) document.documentElement.style.setProperty("--panels-top", `${bottom + 6}px`);
   }
-  new ResizeObserver(placePanels).observe(topRow);
-  window.addEventListener("resize", placePanels);
+  new ResizeObserver(placeTop).observe(topRow);
+  window.addEventListener("resize", placeTop);
+  narrow.addEventListener("change", placeTop);
+
+  // Under the row, a problem shows for a moment (body.problem-fresh), from
+  // each time one is set: the same one set again shows again.
+  let freshTimer: ReturnType<typeof setTimeout> | undefined;
+  const problemShown = new MutationObserver(() => {
+    if (!(el("error").textContent || el("notice").textContent)) return;
+    document.body.classList.add("problem-fresh");
+    clearTimeout(freshTimer);
+    freshTimer = setTimeout(() => document.body.classList.remove("problem-fresh"), PROBLEM_MS);
+  });
+  for (const id of ["error", "notice"]) {
+    problemShown.observe(el(id), { childList: true, characterData: true, subtree: true });
+  }
 
   const statusToggle = el<Toggle>("status-toggle");
   statusToggle.addEventListener("switch", (e) => {
@@ -1011,7 +1054,7 @@ export function createInterface(host: InterfaceHost): Interface {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
     }
-    document.body.classList.toggle("has-tool-options", armed !== null);
+    placeTop();
     for (const toggle of toolSwitches) {
       toggle.on = toolOption(toggle.dataset.setting) === toggle.dataset.on;
     }

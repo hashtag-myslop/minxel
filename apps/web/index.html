@@ -68,8 +68,9 @@
        (When one bar is wider than half of what's left, its column keeps its
        own width and the middle shifts toward the other side. A word too
        long for the middle breaks rather than spill under a bar: #status's
-       overflow-wrap.) The right column also holds the armed tool's options
-       (.tool-options), beside its bar, so they push the middle over. */
+       overflow-wrap.)
+       While a tool's options show, they sit beside the right bar and the
+       status line moves under them (body.status-under, below). */
     #top {
       position: fixed;
       top: max(6px, env(safe-area-inset-top));
@@ -113,30 +114,27 @@
       gap: 6px;
       min-width: 0;
     }
-    /* Under 900 px the bars and the options leave the status line too
-       little room (or don't fit at all): the options drop to a row of their
-       own under the right bar, still in the corner. */
-    @media (max-width: 900px) {
-      body.has-tool-options #top-right { display: contents; }
-      body.has-tool-options .bar.right { grid-row: 1; grid-column: -2; }
-      .tool-options { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
-    }
-    /* Narrow screens (phones held upright) can't fit both bars and the
-       status line in one row: the bars share the row, the left one giving
-       up room by shortening the drawing's name (#doc-name), and the status
-       line (only problems, here) takes a row of its own under them and any
-       tool options, still centered. */
-    @media (max-width: 560px) {
-      #top { grid-template-columns: minmax(0, 1fr) max-content; }
-      /* No wider than its column, so the name inside it shrinks. */
-      .bar.left { max-width: 100%; }
-      #top-right { display: contents; }
-      .bar.right { grid-row: 1; grid-column: -2; }
-      #status { grid-row: 2; grid-column: 1 / -1; }
-      body.has-tool-options #status { grid-row: 3; }
-      /* The setting for the status line's info does nothing here. */
-      #status-toggle { display: none; }
-    }
+    /* The status line moves under the row (owner, 2026-12-29) when the
+       row has no room for it: on narrow screens (phones held upright), and
+       while a tool's options show. interface.ts sets body.status-under.
+       Then the bars share the row, the left one giving up room by
+       shortening the drawing's name (#doc-name), and the status line shows
+       only problems, for a moment each (body.problem-fresh), under the
+       right side, over the canvas and any panel (not pushing them down). */
+    body.status-under #top { grid-template-columns: minmax(0, 1fr) max-content; }
+    /* No wider than its column, so the name inside it shrinks. */
+    body.status-under .bar.left { max-width: 100%; }
+    body.status-under #status { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
+    /* Only when the row can't hold the options too (interface.ts measures:
+       body.options-below), they drop to a row of their own under the right
+       bar, still in the corner, and the status line under them. */
+    body.options-below #top-right { display: contents; }
+    body.options-below .bar.right { grid-row: 1; grid-column: -2; }
+    body.options-below .tool-options { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
+    body.options-below #status { grid-row: 3; }
+    /* The setting for the status line's info does nothing on narrow
+       screens (it never shows there). */
+    @media (max-width: 560px) { #status-toggle { display: none; } }
     /* The smallest phones (320 px): tighter options, so ⋯ stays on screen. */
     @media (max-width: 340px) {
       .tool-options { gap: 6px; }
@@ -254,10 +252,10 @@
     mx-panel {
       position: fixed;
       right: calc(max(6px, env(safe-area-inset-right)) + var(--mx-tap) + 6px);
-      /* Just under what the top row holds: its bars, any tool options, and
-         on narrow screens a problem line (--panels-top, measured by
-         interface.ts as those change; before that, under the bars). Down
-         to 44 px above the bottom, scrolling if taller. */
+      /* Just under what the top row holds: its bars and any tool options
+         (--panels-top, measured by interface.ts as those change; before
+         that, under the bars). Down to 44 px above the bottom, scrolling
+         if taller. */
       top: var(--panels-top, calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px));
       max-height: calc(100vh - var(--panels-top, calc(max(6px, env(safe-area-inset-top)) + var(--mx-tap) + 6px)) - 44px);
       width: 264px;
@@ -317,17 +315,16 @@
     }
     #status .error { color: #b3261e; }
     #status span:empty { display: none; }
-    /* What shows (owner, 2026-12-28): problems always; the view and save
-       info only on wider screens with the setting on (body.status-off when
-       it's off; it's in the drawing menu anyway). With nothing to show,
-       the box goes too. */
-    @media (max-width: 560px) { #status .info { display: none; } }
-    body.status-off #status .info { display: none; }
+    /* What shows (owner, 2026-12-28/29): in the row, problems always, and
+       the view and save info with the setting on (body.status-off when
+       it's off; it's in the drawing menu anyway). Under the row
+       (body.status-under), only problems, for a moment after each one
+       (body.problem-fresh). With nothing to show, the box goes too. */
+    body.status-off #status .info, body.status-under #status .info { display: none; }
     #status { display: none; }
-    #status:has(> .error:not(:empty)) { display: block; }
-    @media (min-width: 561px) {
-      body:not(.status-off) #status:has(> .info:not(:empty)) { display: block; }
-    }
+    body:not(.status-under) #status:has(> .error:not(:empty)),
+    body.status-under.problem-fresh #status:has(> .error:not(:empty)) { display: block; }
+    body:not(.status-off):not(.status-under) #status:has(> .info:not(:empty)) { display: block; }
 
     /* ----- the brush studio: a full-window panel, three columns ----- */
     #studio {
