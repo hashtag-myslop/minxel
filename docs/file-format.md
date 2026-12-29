@@ -213,7 +213,9 @@ Applying each kind of entry:
 
 A Group is several layer changes taken as one step: splitting a layer by
 color inserts its pieces and removes it, all undone at once. Within a group
-every position is checked as it applies, just as single entries are.
+every position is checked as it applies, just as single entries are, and so
+is the layer limit: the list may never hold more than 1000 layers, even for
+a moment in the middle of a group. A group inside a group is refused.
 
 So the most recent undo entry, applied to the current document, gives the
 state before the last action. Deleted layers have no PNG. They live,

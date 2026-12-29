@@ -788,6 +788,8 @@ fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> 
                     return Err("rename position out of range".into());
                 }
             }
+            // (Unreachable from a file, whose reader refuses it first; kept
+            // so the replay is total.)
             LayerOp::Group(_) => return Err("a layer group inside a group".into()),
         }
     }

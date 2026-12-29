@@ -683,7 +683,7 @@ fn nested_or_empty_layer_groups_are_refused() {
     let nested = LayerOp::Group(vec![LayerOp::Group(vec![LayerOp::Move { from: 0, to: 0 }])]);
     d.layers_history = History::from_stacks(vec![nested], vec![]);
     let why = load_error(&d.to_bytes().unwrap());
-    assert!(why.contains("unknown layer operation"), "{why}");
+    assert!(why.contains("a layer group inside a group"), "{why}");
     d.layers_history = History::from_stacks(vec![LayerOp::Group(vec![])], vec![]);
     let why = load_error(&d.to_bytes().unwrap());
     assert!(why.contains("empty layer group"), "{why}");

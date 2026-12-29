@@ -597,7 +597,14 @@ freely (only the golden hashes need updating).
     way back is each inverse in reverse order). Undo brings the layer back
     whole, history and all, and selects it. Saved as format version 4;
   - a layer of fewer than two colors has nothing to split: nothing
-    changes, and the app says so.
+    changes, and the app says so;
+  - **limits**: the pieces go in before the layer comes out, so there must
+    be room for all of them and it at once (the layer limit holds inside
+    a group too: loading checks every entry). And each painted tile
+    becomes a tile per color in it, so a noisy or dithered layer could
+    take up to 255 times its memory; a split making more than
+    `MAX_SPLIT_TILES` (256 MiB of tiles) is refused before anything is
+    made. Flats split whole even at 8192².
 - **Later for fill (roadmap):**
   - **flat colors behind lineart (owner, 2026-12-28)**, something like
     Krita's Colorize mask: mark regions of a lineart layer roughly with a

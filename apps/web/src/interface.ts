@@ -682,6 +682,10 @@ export function createInterface(host: InterfaceHost): Interface {
   // The selected layer's other actions: ⋯ shows them over the list, and
   // choosing one (or ⋯ again) puts them away.
   const layerMenu = el<Menu>("layer-menu");
+  // Closing the panel puts the menu away too (it's for that moment's layer).
+  new MutationObserver(() => {
+    if (!panels.layers.open) layerMenu.hidden = true;
+  }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
   layerMenu.items = [{ id: "split", label: "split by color", icon: "layers" }];
   el("layer-more").onclick = () => {
     layerMenu.hidden = !layerMenu.hidden;

@@ -40,6 +40,10 @@ pub enum Error {
     NoEditInProgress,
     /// The document already has `document::MAX_LAYERS` layers.
     TooManyLayers,
+    /// Splitting the layer by color would take more memory than
+    /// `document::MAX_SPLIT_TILES` tiles: a layer with many colors in every
+    /// tile (a noisy or dithered one) makes a full tile per color per tile.
+    SplitTooBig,
     /// A layer name longer than `document::MAX_NAME_BYTES` bytes.
     NameTooLong,
     /// Every layer id has been used. (Practically unreachable: ids are
@@ -109,6 +113,10 @@ impl fmt::Display for Error {
                 "layer name too long (the limit is {MAX_NAME_BYTES} bytes)"
             ),
             Error::LayerIdsExhausted => write!(f, "no more layer ids available"),
+            Error::SplitTooBig => write!(
+                f,
+                "too many colors to split: the pieces would take too much memory"
+            ),
             Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
             Error::InvalidGapSize(gap) => write!(
                 f,

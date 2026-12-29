@@ -376,6 +376,11 @@ fn read_layer_op_in(
             index: r.len(usize::MAX)?,
             name: read_name(r, budget)?,
         },
+        GROUP if in_group => {
+            return Err(Error::InvalidFile(
+                "history: a layer group inside a group".into(),
+            ));
+        }
         tag => {
             return Err(Error::InvalidFile(format!(
                 "history: unknown layer operation {tag}"

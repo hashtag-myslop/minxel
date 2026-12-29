@@ -55,6 +55,15 @@ pub const MAX_DIMENSION: u32 = 8192;
 /// layer history that's quadratically slow to validate.
 pub const MAX_LAYERS: usize = 1000;
 
+/// The most tiles a split by color may make (`split_layer_by_color`):
+/// 65,536 tiles of 4 KiB, 256 MiB. Each painted tile becomes one tile per
+/// color in it, so flats (a color or two a tile) split whole at the
+/// largest canvas (16,384 tiles at 8192²), while a noisy layer, every
+/// color everywhere, would need up to 255 times its own memory: past what
+/// a browser tab can hold, which would end the engine, unsaved work and
+/// all. Refused instead.
+pub const MAX_SPLIT_TILES: usize = 65_536;
+
 /// Longest layer name, in bytes of UTF-8 (256: plenty for a name, and a
 /// firm bound on how large a saved file's manifest can get).
 pub const MAX_NAME_BYTES: usize = 256;
@@ -88,13 +97,20 @@ pub(crate) enum LayerOp {
     /// in the list as the one before it left it, so the way back is each
     /// one's inverse in reverse order: applying a group turns every entry
     /// into its inverse and reverses the list. Never nested: groups hold
-    /// only single operations (the file format relies on it).
+    /// only single operations (the file format relies on it). The layer
+    /// limit holds at every moment inside a group, both ways, not just at
+    /// its end: loading checks each entry (so a group that inserts before
+    /// it removes needs room for the extra layers in between).
     Group(Vec<LayerOp>),
 }
 
-/// A split piece's name: the layer's, then its color as `#rrggbb`. Cut
-/// short (at a character boundary) to fit `MAX_NAME_BYTES`.
+/// A split piece's name: the layer's, then its color as `#rrggbb` (just
+/// the color, for a layer with no name). Cut short (at a character
+/// boundary) to fit `MAX_NAME_BYTES`.
 fn piece_name(layer: &str, hex: u32) -> String {
+    if layer.is_empty() {
+        return format!("#{hex:06x}");
+    }
     let color = format!(" #{hex:06x}");
     let mut end = layer.len().min(MAX_NAME_BYTES - color.len());
     while !layer.is_char_boundary(end) {
@@ -384,10 +400,11 @@ impl Document {
                 if changed {
                     self.layers_changed();
                 }
-                // If the active layer went, and the step brought one back in
-                // its place, select that: undoing a split selects the layer
-                // that was split, and redoing it, its first piece (as the
-                // split itself did). Otherwise the usual fallback.
+                // If the active layer went, and the step brought one back,
+                // select that (the lowest, if several): undoing a split
+                // selects the layer that was split, and redoing it, its
+                // first piece (as the split itself did). Otherwise the usual
+                // fallback. (Only a group both removes and brings back.)
                 if self.layer(self.active_layer).is_none()
                     && let Some(back) = self.layers.iter().find(|l| !before.contains(&l.id()))
                 {
@@ -862,15 +879,56 @@ impl Document {
     /// histories. If the layer was selected, the bottom piece is.
     ///
     /// Returns the pieces' ids, bottom first; empty, changing nothing, if
-    /// the layer has fewer than two colors (nothing to split).
+    /// the layer has fewer than two colors (nothing to split). Refused if
+    /// the pieces would take more than `MAX_SPLIT_TILES` tiles.
     pub fn split_layer_by_color(&mut self, id: LayerId) -> Result<Vec<LayerId>, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
         let resolve = self.palette.resolve_table();
         let source = &self.layers[index];
         let raster = source.raster();
-        // One pass over the painted tiles: each pixel goes to the tile of
-        // its color's piece, made when first needed. `pieces[c]` is color
+        // First, count, allocating nothing: which colors show, and how many
+        // piece tiles they'd make (one per color per tile it's in). A
+        // tile's colors as a 256-bit set: four words.
+        let mut present = [0u64; 4];
+        let mut piece_tiles = 0usize;
+        for t in 0..raster.tile_count() {
+            let Some(tile) = raster.tile(t) else {
+                continue;
+            };
+            let mut here = [0u64; 4];
+            for &v in tile.iter() {
+                let color = resolve[v as usize] as usize;
+                here[color / 64] |= 1 << (color % 64);
+            }
+            here[0] &= !(1 << TRANSPARENT); // (transparent shows nothing)
+            for (all, word) in present.iter_mut().zip(here) {
+                *all |= word;
+                piece_tiles += word.count_ones() as usize;
+            }
+        }
+        let colors: Vec<usize> = (0..MAX_SLOTS)
+            .filter(|&c| present[c / 64] & (1 << (c % 64)) != 0)
+            .collect();
+        if colors.len() < 2 {
+            return Ok(Vec::new());
+        }
+        // The pieces go in before the layer comes out (below), so for a
+        // moment there's one more layer than at the end: room for it too
+        // (see `LayerOp::Group`).
+        if self.layers.len() + colors.len() > MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
+        if piece_tiles > MAX_SPLIT_TILES {
+            return Err(Error::SplitTooBig);
+        }
+        let first = self.next_layer_id;
+        let next = u32::try_from(colors.len())
+            .ok()
+            .and_then(|n| first.checked_add(n))
+            .ok_or(Error::LayerIdsExhausted)?;
+        // Then, one pass over the painted tiles: each pixel goes to the tile
+        // of its color's piece, made when first needed. `pieces[c]` is color
         // c's raster (None until it has a pixel).
         let mut pieces: Vec<Option<Raster>> = vec![None; MAX_SLOTS];
         let mut tiles: Vec<Option<Box<Tile>>> = vec![None; MAX_SLOTS];
@@ -896,18 +954,6 @@ impl Document {
                     .set_tile(t, tiles[color].take());
             }
         }
-        let colors: Vec<usize> = (0..MAX_SLOTS).filter(|&c| pieces[c].is_some()).collect();
-        if colors.len() < 2 {
-            return Ok(Vec::new());
-        }
-        if self.layers.len() - 1 + colors.len() > MAX_LAYERS {
-            return Err(Error::TooManyLayers);
-        }
-        let first = self.next_layer_id;
-        let next = u32::try_from(colors.len())
-            .ok()
-            .and_then(|n| first.checked_add(n))
-            .ok_or(Error::LayerIdsExhausted)?;
         let (name, visible, lock) = (source.name().to_owned(), source.visible(), source.lock());
         // Pieces in above the layer first, then the layer out: so the list
         // is never empty along the way (a one-layer document splits too).
@@ -1485,10 +1531,52 @@ mod tests {
 
     #[test]
     fn a_split_piece_name_fits_the_name_limit() {
-        let long = "é".repeat(MAX_NAME_BYTES / 2);
+        // An odd byte first, so the cut (at 248) lands mid-"é" and backs off.
+        let long = format!("x{}", "é".repeat(MAX_NAME_BYTES / 2 - 1));
         let name = piece_name(&long, 0x1a1c2c);
         assert!(name.len() <= MAX_NAME_BYTES);
+        assert_eq!(name.len(), 247 + 8);
         assert!(name.ends_with(" #1a1c2c"));
+        assert_eq!(piece_name("", 0x1a1c2c), "#1a1c2c");
+    }
+
+    #[test]
+    fn a_split_needs_room_for_its_pieces_and_the_layer_at_once() {
+        let mut d = Document::new(100, 8, &[INK, RED]).unwrap();
+        let lines = two_color_layer(&mut d);
+        for _ in 2..MAX_LAYERS {
+            d.add_layer().unwrap();
+        }
+        // 999 layers: 2 pieces in before the layer comes out would be 1001.
+        assert_eq!(d.split_layer_by_color(lines), Err(Error::TooManyLayers));
+        d.delete_layer(d.active_layer()).unwrap();
+        // 998: the moment in between is 1000, which saves and loads.
+        assert_eq!(d.split_layer_by_color(lines).unwrap().len(), 2);
+        let back = Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.layers().len(), MAX_LAYERS - 1);
+        d.undo(Chain::Layers).unwrap();
+        assert!(Document::from_bytes(&d.to_bytes().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_split_too_big_for_memory_is_refused_before_making_anything() {
+        // Noise in many colors: every tile holds them all.
+        // 512 tiles of 254 colors: 130,048 piece tiles, twice the limit.
+        let mut d = Document::new(2048, 1024, &[INK; 254]).unwrap();
+        d.begin_edit().unwrap();
+        for y in 0..1024 {
+            for x in 0..2048 {
+                d.set_pixel(x, y, 1 + ((x * 7 + y * 13) % 254) as u8)
+                    .unwrap();
+            }
+        }
+        d.end_edit().unwrap();
+        let before = d.layers().len();
+        assert_eq!(
+            d.split_layer_by_color(d.active_layer()),
+            Err(Error::SplitTooBig)
+        );
+        assert_eq!(d.layers().len(), before);
     }
 
     #[test]
