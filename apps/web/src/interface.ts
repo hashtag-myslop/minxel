@@ -717,9 +717,10 @@ export function createInterface(host: InterfaceHost): Interface {
   }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
   /** The menu's items, for the selected layer (whether it's a reference). */
   const layerMenuItems = (): MenuItem[] => {
-    const reference = doc.layers().find((l) => l.id === doc.activeLayer)?.reference ?? false;
+    // (Never for colorize's working layers: ⋯ rests on them, see render.)
+    const layer = doc.layers().find((l) => l.id === doc.activeLayer);
     return [
-      reference
+      layer?.reference
         ? { id: "unreference", label: "stop using as reference", icon: "reference" }
         : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
       { id: "split", label: "split by color", icon: "split" },
@@ -1026,6 +1027,8 @@ export function createInterface(host: InterfaceHost): Interface {
     try {
       doc.colorizePreview(colorizeOptions());
     } finally {
+      // (The engine's part only: redrawing the new flats, on the next
+      // frame, costs more on top, so on big canvases this is low.)
       previewCost = performance.now() - started;
     }
   }
@@ -1252,8 +1255,16 @@ export function createInterface(host: InterfaceHost): Interface {
     ) {
       panels.layers.dismiss();
     }
-    // The engine refuses to delete the last layer.
-    el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
+    // The engine refuses to delete the last layer, or one of colorize's
+    // working layers (they go when it's applied or cancelled).
+    const activeRole = layers.layers.find((l) => l.id === doc.activeLayer)?.role ?? "none";
+    el("delete-layer").toggleAttribute(
+      "disabled",
+      layers.layers.length <= 1 || activeRole !== "none",
+    );
+    // Nor do they have other actions (`layerMenuItems`): ⋯ rests.
+    el("layer-more").toggleAttribute("disabled", activeRole !== "none");
+    if (activeRole !== "none") layerMenu.hidden = true;
 
     // The size the pen paints at: the slider's, within the brush's limit.
     sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;

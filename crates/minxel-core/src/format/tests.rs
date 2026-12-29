@@ -424,6 +424,22 @@ fn a_colorize_session_is_saved_and_undoes_after_loading() {
 }
 
 #[test]
+fn a_history_that_would_break_a_colorize_session_is_refused() {
+    // A deleted layer, made a lone hints layer in history: undoing the
+    // delete would bring back a session of one. (Flags byte: bit 0 the
+    // reference mark, bits 1-2 the role; 1 is hints.)
+    let (bytes, at) = deleted_locked_layer();
+    let bad = repack(&bytes, |name, mut data| {
+        if name == "history.bin" {
+            data[at + 1] = 1 | 1 << 1;
+        }
+        Some(data)
+    });
+    let why = load_error(&bad);
+    assert!(why.contains("undo history: colorize layers"), "{why}");
+}
+
+#[test]
 fn a_broken_colorize_session_is_refused() {
     let mut d = Document::new(40, 30, &[INK]).unwrap();
     let lines = d.active_layer();

@@ -1042,11 +1042,12 @@ impl Document {
     // Starting, applying and cancelling are one layers-chain step each, so
     // each can be undone, and the session is saved with the document.
 
-    /// Whether a colorize session is on (its preview layer is there).
+    /// Whether a colorize session is on (any of its working layers is
+    /// there).
     pub fn colorize_on(&self) -> bool {
-        // (Any working layer: a session is all three or none, but should
-        // one go missing, from a crafted file, say, it can still be
-        // cancelled.)
+        // (A session is all three or none: the engine keeps it so, and
+        // loading refuses a file that doesn't. "Any" is only in case: a
+        // session missing a layer could still be cancelled.)
         self.layers.iter().any(|l| l.role() != Role::None)
     }
 
@@ -1163,7 +1164,7 @@ impl Document {
             return Err(Error::NoColorizeSession);
         }
         if ops.len() == self.layers.len() {
-            return Err(Error::LastLayer); // (only from a crafted file)
+            return Err(Error::LastLayer); // (only in case: never with a whole session)
         }
         let hint = self.active_index();
         self.perform_layer_op(LayerOp::Group(ops));

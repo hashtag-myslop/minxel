@@ -325,6 +325,12 @@ pub(crate) fn colorize(
     let mut next = 0; // into `pairs`, which are in label order
     for l in 1..areas {
         taken.clear();
+        // (Every key is a real area, 1 on, so none is skipped over.)
+        debug_assert!(
+            pairs
+                .get(next)
+                .is_none_or(|&pair| (pair >> 32) as usize >= l)
+        );
         while let Some(&pair) = pairs.get(next)
             && (pair >> 32) as usize == l
         {
