@@ -4,9 +4,9 @@
  * this module only knows the ids' shapes and the rules for lists of them,
  * so it can be tested without a page.
  *
- * Ids: `"eyedropper"`, `"eraser"`, and `"brush:<brush id>"` (an id in the
- * brush library; the starting brushes' ids are the old preset names).
- * (More tools, like fill, join as they're built.)
+ * Ids: tools (`"eyedropper"`, `"eraser"`, `"fill"`: the interface's
+ * TOOLS), and `"brush:<brush id>"` (an id in the brush library; the
+ * starting brushes' ids are the old preset names).
  */
 
 /** Most shortcuts the bar holds: what fits beside the sliders on an iPad. */

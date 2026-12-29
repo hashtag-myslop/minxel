@@ -16,7 +16,9 @@
 import {
   type Brush,
   type Chain,
+  type FillExtent,
   type FillOptions,
+  type FillSource,
   type LayerLock,
   MAX_BRUSH_SIZE,
   type MinxelCore,
@@ -151,14 +153,14 @@ interface Settings {
   grid: boolean;
   undoButtons: boolean;
   /**
-   * Whether the fill tool finds its region in everything visible rather
-   * than the selected layer alone (owner, 2026-12-28: the layer by default;
-   * both are useful).
+   * Where the fill tool finds its region: the selected layer, or
+   * everything visible (owner, 2026-12-28: the layer by default; both are
+   * useful).
    */
-  fillAllLayers: boolean;
-  /** Whether the fill tool fills every pixel of the tapped color, not just
-   * the connected area (owner, 2026-12-28; off by default). */
-  fillEveryPixel: boolean;
+  fillSource: FillSource;
+  /** How far the fill tool reaches: the connected area, or every pixel of
+   * the tapped color (owner, 2026-12-28; connected by default). */
+  fillExtent: FillExtent;
   /** Whether the status line shows the view and autosave info on wider
    * screens (owner, 2026-12-28; on by default). Problems show regardless. */
   statusLine: boolean;
@@ -172,8 +174,8 @@ function loadSettings(): Settings {
   const defaults: Settings = {
     grid: true,
     undoButtons: false,
-    fillAllLayers: false,
-    fillEveryPixel: false,
+    fillSource: "layer",
+    fillExtent: "connected",
     statusLine: true,
     hotbar: [...DEFAULT_HOTBAR],
     studioFolded: [],
@@ -786,32 +788,62 @@ export function createInterface(host: InterfaceHost): Interface {
 
   // ----- tool options -------------------------------------------------------------
   // While a tool with a few switches is armed (the fill tool, so far), its
-  // options show in the top row's middle (owner, 2026-12-28), and ⋯ there
-  // opens its panel, for what doesn't fit (pattern fills, later). The
-  // panel shows the same switches, with fuller words.
+  // options show in a bar beside the top-right one (owner, 2026-12-28),
+  // and ⋯ there opens its panel, for what doesn't fit (pattern fills,
+  // later). The panel shows the same choices as switches, with fuller
+  // words. All of it is described in the page (index.html, `.tool-options`):
+  // each choice names the setting it sets, so one handler serves every
+  // tool's bar and panel.
 
-  /** Change the fill's choices, from either place, and keep them. */
-  function setFill(change: Partial<Pick<Settings, "fillAllLayers" | "fillEveryPixel">>) {
-    Object.assign(settings, change);
+  /** The settings a tool option may set (the page names them). */
+  const TOOL_OPTION_SETTINGS = new Set<string>(["fillSource", "fillExtent"]);
+  /** Set one tool option, from its bar or its panel, and keep it. */
+  function setToolOption(setting: string | undefined, value: string | undefined) {
+    if (!setting || value === undefined || !TOOL_OPTION_SETTINGS.has(setting)) return;
+    Object.assign(settings, { [setting]: value });
     saveSettings();
     render();
   }
-  const toolOptions = el("tool-options");
-  toolOptions.addEventListener("click", (e) => {
-    const button = (e.target as Element).closest<HTMLElement>("button[role=radio]");
-    if (button?.dataset.fillSees) setFill({ fillAllLayers: button.dataset.fillSees === "visible" });
-    if (button?.dataset.fillReach)
-      setFill({ fillEveryPixel: button.dataset.fillReach === "every" });
-  });
-  el("fill-more").onclick = () => group.toggle(panels.fill);
-  const fillVisible = el<Toggle>("fill-visible-toggle");
-  const fillEvery = el<Toggle>("fill-every-toggle");
-  fillVisible.addEventListener("switch", (e) =>
-    setFill({ fillAllLayers: (e as CustomEvent<{ on: boolean }>).detail.on }),
-  );
-  fillEvery.addEventListener("switch", (e) =>
-    setFill({ fillEveryPixel: (e as CustomEvent<{ on: boolean }>).detail.on }),
-  );
+  const toolBars = [...document.querySelectorAll<HTMLElement>(".tool-options")];
+  /** A tool's panel, opened by ⋯ on its bar: `#<data-panel>-panel`. */
+  const toolPanel = (bar: HTMLElement) =>
+    el<Panel>(`${bar.querySelector<HTMLElement>(".tool-more")?.dataset.panel}-panel`);
+  for (const bar of toolBars) {
+    bar.addEventListener("click", (e) => {
+      const target = e.target as Element;
+      const choice = target.closest<HTMLElement>("button[role=radio]");
+      if (choice) setToolOption(choice.dataset.setting, choice.dataset.value);
+      if (target.closest(".tool-more")) group.toggle(toolPanel(bar));
+    });
+  }
+  // Panel switches: `data-setting`, and the values for on and off.
+  const toolSwitches = [...document.querySelectorAll<Toggle>("mx-toggle[data-setting]")];
+  for (const toggle of toolSwitches) {
+    toggle.addEventListener("switch", (e) => {
+      const on = (e as CustomEvent<{ on: boolean }>).detail.on;
+      setToolOption(toggle.dataset.setting, on ? toggle.dataset.on : toggle.dataset.off);
+    });
+  }
+  /** A tool option's current value. */
+  const toolOption = (setting: string | undefined) =>
+    setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
+
+  // Panels open just under whatever the top row holds: its bars, any tool
+  // options (a row of their own under 900 px), and on narrow screens a
+  // problem line (a row of its own). Measured whenever the row changes
+  // size, into --panels-top (index.html's mx-panel).
+  const topRow = el("top");
+  const narrow = matchMedia("(max-width: 560px)");
+  function placePanels() {
+    const parts = [...topRow.querySelectorAll<HTMLElement>(".bar")];
+    if (narrow.matches) parts.push(el("status"));
+    // (Hidden parts measure 0. All hidden, say while the studio is open:
+    // keep the last place.)
+    const bottom = Math.max(...parts.map((part) => part.getBoundingClientRect().bottom));
+    if (bottom > 0) document.documentElement.style.setProperty("--panels-top", `${bottom + 6}px`);
+  }
+  new ResizeObserver(placePanels).observe(topRow);
+  window.addEventListener("resize", placePanels);
 
   const statusToggle = el<Toggle>("status-toggle");
   statusToggle.addEventListener("switch", (e) => {
@@ -969,22 +1001,22 @@ export function createInterface(host: InterfaceHost): Interface {
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
-    // The armed tool's options (only the fill tool has any, so far).
-    toolOptions.hidden = !filling;
-    document.body.classList.toggle("tool-options", filling);
-    if (!filling) panels.fill.open = false;
-    const sees = settings.fillAllLayers ? "visible" : "layer";
-    const reach = settings.fillEveryPixel ? "every" : "connected";
-    for (const b of toolOptions.querySelectorAll<HTMLElement>("button[role=radio]")) {
-      const chosen = b.dataset.fillSees
-        ? b.dataset.fillSees === sees
-        : b.dataset.fillReach === reach;
-      b.setAttribute("aria-checked", String(chosen));
+    // The armed tool's options bar (only the fill tool has one, so far);
+    // a tool's panel closes when it's put away.
+    const armed = filling ? "fill" : null;
+    for (const bar of toolBars) {
+      bar.hidden = bar.dataset.tool !== armed;
+      if (bar.hidden) toolPanel(bar).open = false;
+      for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio]")) {
+        b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
+      }
+    }
+    document.body.classList.toggle("has-tool-options", armed !== null);
+    for (const toggle of toolSwitches) {
+      toggle.on = toolOption(toggle.dataset.setting) === toggle.dataset.on;
     }
     statusToggle.on = settings.statusLine;
     document.body.classList.toggle("status-off", !settings.statusLine);
-    fillVisible.on = settings.fillAllLayers;
-    fillEvery.on = settings.fillEveryPixel;
     el("undo-redo").hidden = !settings.undoButtons;
     undoRedoRemove.hidden = !hotbar.editing;
     // Each pair greys out when its history has nothing it may undo or redo.
@@ -1044,9 +1076,13 @@ export function createInterface(host: InterfaceHost): Interface {
       return studio.isOpen;
     },
     get fill() {
-      return filling
-        ? { allLayers: settings.fillAllLayers, everyPixel: settings.fillEveryPixel }
-        : null;
+      if (!filling) return null;
+      // (Settings come from storage: anything unknown is the default.)
+      const options: FillOptions = {
+        source: settings.fillSource === "visible" ? "visible" : "layer",
+        extent: settings.fillExtent === "everywhere" ? "everywhere" : "connected",
+      };
+      return options;
     },
   };
 }

@@ -305,11 +305,12 @@ export class MinxelDocument {
    * diagonal line holds it in) through the same color, as shown (removed
    * colors count as their replacements).
    *
-   * `options.allLayers` false (the default): the region is found in the
-   * active layer alone. True: in everything visible, so lineart on another
-   * layer holds the fill in. Either way only the active layer is painted.
-   * `options.everyPixel`: fill every pixel of the tapped color, connected
-   * or not (default: the connected region).
+   * `options.source`: where the region is found, `"layer"` (the active
+   * layer alone, the default) or `"visible"` (everything visible, so
+   * lineart on another layer holds the fill in). Either way only the active
+   * layer is painted. `options.extent`: `"connected"` (the region, the
+   * default) or `"everywhere"` (every pixel of the tapped color, connected
+   * or not).
    *
    * Inside an edit (`beginEdit`, then `endEdit` or `cancelEdit`), so a
    * host can open it on pen-down and take it back if the touch becomes a
@@ -317,7 +318,7 @@ export class MinxelDocument {
    * recolors paint. A point off the canvas fills nothing.
    */
   fill(x: number, y: number, color: number, options: FillOptions = {}): void {
-    this.#wasm.fill(x, y, color, options.allLayers ?? false, options.everyPixel ?? false);
+    this.#wasm.fill(x, y, color, options.source ?? "layer", options.extent ?? "connected");
   }
 
   /**
@@ -601,10 +602,14 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
 }
 
-/** A fill's choices (`MinxelDocument.fill`); both default to false. */
+/** A fill's choices (`MinxelDocument.fill`), as the engine's `FillOptions`. */
 export interface FillOptions {
-  /** Find the region in everything visible, not just the active layer. */
-  readonly allLayers?: boolean;
-  /** Fill every pixel of the tapped color, not just the connected region. */
-  readonly everyPixel?: boolean;
+  /** Where the region is found: the active layer (default) or everything visible. */
+  readonly source?: FillSource;
+  /** How far it reaches: the connected region (default) or every pixel of the color. */
+  readonly extent?: FillExtent;
 }
+/** What a fill looks at to find its region. */
+export type FillSource = "layer" | "visible";
+/** How far a fill reaches. */
+export type FillExtent = "connected" | "everywhere";

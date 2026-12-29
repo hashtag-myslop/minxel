@@ -466,12 +466,23 @@ async function main() {
   let penSeen = false;
   /**
    * The pointer currently drawing, and when its stroke began. A press with
-   * the fill tool is a "stroke" too (`fill`): its fill is painted at once,
-   * in an open edit that ends when the pointer lifts, so a finger that
-   * turns out to start a pinch takes it back, as it does a stroke.
+   * the fill tool is a "stroke" too, of one of two kinds:
+   *   - `fill` (pen, mouse): filled at once, in an open edit that ends when
+   *     the pointer lifts;
+   *   - `fill on lift` (a finger): filled when it lifts, at where it
+   *     landed. A finger may be the first of a pinch or a two-finger undo
+   *     tap, and a big fill can take longer than such a tap may last; so
+   *     nothing happens until the finger is known to be alone. A second
+   *     finger just forgets it.
    */
-  let stroke: { pointerId: number; startTime: number; fromTouch: boolean; fill: boolean } | null =
-    null;
+  let stroke: {
+    pointerId: number;
+    startTime: number;
+    fromTouch: boolean;
+    kind: "brush" | "fill" | "fill on lift";
+    /** Where a `fill on lift` landed (document pixels). */
+    at?: Point;
+  } | null = null;
   /** Fingers currently down (canvas-local positions), for navigation gestures. */
   const touches = new Map<number, Point>();
   /** Mouse pan in progress. */
@@ -530,43 +541,70 @@ async function main() {
 
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     if (switching) return; // leaving this drawing: nothing more gets saved
-    const fill = ui.fill;
-    if (fill) {
+    const base = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
+    if (ui.fill) {
+      const p = renderer.screenToDoc(e.clientX, e.clientY);
+      const at = { x: Math.floor(p.x), y: Math.floor(p.y) };
+      if (fromTouch) {
+        stroke = { ...base, kind: "fill on lift", at };
+        return;
+      }
+      // The pixel under the press, filled in an edit left open (see `stroke`).
       act(() => {
-        // The pixel under the press, filled in an edit left open (see `stroke`).
-        const p = renderer.screenToDoc(e.clientX, e.clientY);
-        doc.beginEdit();
-        try {
-          doc.fill(Math.floor(p.x), Math.floor(p.y), ui.color, fill);
-        } catch (error) {
-          doc.cancelEdit(); // refused (say, erasing on an alpha lock): no edit left open
-          throw error; // act() shows it
-        }
-        stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch, fill: true };
+        fillAt(at, false);
+        stroke = { ...base, kind: "fill" };
       });
       return;
     }
     act(() => {
       // A seed of its own: each stroke jitters and scatters afresh.
       doc.beginStroke(ui.brush(), ui.color, randomSeed());
-      stroke = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch, fill: false };
+      stroke = { ...base, kind: "brush" };
     });
     if (stroke) feedStroke([sampleOf(e, e.timeStamp)]);
+  }
+
+  /**
+   * Fill at a document pixel with the current color and fill options, in
+   * an edit: ended at once with `end`, else left open for the caller. A
+   * refused fill (say, erasing on an alpha lock) leaves no edit open; the
+   * error goes on to `act`, which shows it.
+   */
+  function fillAt(at: Point, end: boolean) {
+    const fill = ui.fill;
+    if (!fill) return;
+    doc.beginEdit();
+    try {
+      doc.fill(at.x, at.y, ui.color, fill);
+    } catch (error) {
+      doc.cancelEdit();
+      throw error;
+    }
+    if (end) doc.endEdit();
   }
 
   /**
    * End the stroke in progress (or a fill's edit): kept, or, with `cancel`,
    * taken back without a trace.
    */
-  function finishStroke(cancel: boolean) {
+  function finishStroke(cancel: boolean, lifted = false) {
     const s = stroke;
     stroke = null;
     if (!s) return;
     act(() => {
-      if (s.fill && cancel) doc.cancelEdit();
-      else if (s.fill) doc.endEdit();
-      else if (cancel) doc.cancelStroke();
-      else doc.endStroke();
+      switch (s.kind) {
+        case "fill on lift":
+          // Only a finger that lifted, alone, fills (`stroke`).
+          if (lifted && !cancel && s.at) fillAt(s.at, true);
+          break;
+        case "fill":
+          if (cancel) doc.cancelEdit();
+          else doc.endEdit();
+          break;
+        case "brush":
+          if (cancel) doc.cancelStroke();
+          else doc.endStroke();
+      }
     });
   }
 
@@ -650,7 +688,7 @@ async function main() {
 
   canvas.addEventListener("pointermove", (e) => {
     if (stroke && e.pointerId === stroke.pointerId) {
-      if (stroke.fill) return; // a fill is done at the press; moving adds nothing
+      if (stroke.kind !== "brush") return; // a fill happens at one point; moving adds nothing
       // All samples since the last event, not just the latest (see the pen test spike).
       const events = e.getCoalescedEvents?.() ?? [];
       const start = stroke.startTime;
@@ -697,7 +735,7 @@ async function main() {
     if (stroke?.pointerId === e.pointerId) {
       // pointercancel means the browser took the pointer away mid-stroke
       // (e.g. a system gesture): abandon the stroke rather than keep half of it.
-      finishStroke(e.type === "pointercancel");
+      finishStroke(e.type === "pointercancel", true);
     }
   };
   /** The last finger lifted: was it a tap, or the end of a pinch? */
@@ -780,21 +818,22 @@ async function main() {
     if (v.version !== shownViewVersion) {
       shownViewVersion = v.version;
       const degrees = Math.round((v.rotation * 180) / Math.PI);
-      $("view").textContent = `${Math.round(v.scale * 100)}%  ${degrees}°`;
+      info.view = `${Math.round(v.scale * 100)}%  ${degrees}°`;
       showInfo();
     }
     requestAnimationFrame(tick);
   }
 
   /**
-   * The view and autosave info, copied to the top of the drawing menu (⋯
-   * in the title chip): its place when the status line doesn't show it
-   * (small screens, or turned off; owner, 2026-12-28).
+   * The view and autosave info, shown in the status line and at the top of
+   * the drawing menu (⋯ in the title chip): its place when the status line
+   * doesn't show it (small screens, or turned off; owner, 2026-12-28).
    */
+  const info = { view: "", saved: "" };
   function showInfo() {
-    $("info").textContent = [$("view").textContent, $("saved").textContent]
-      .filter(Boolean)
-      .join(" · ");
+    $("view").textContent = info.view;
+    $("saved").textContent = info.saved;
+    $("info").textContent = [info.view, info.saved].filter(Boolean).join(" · ");
   }
 
   // ----- panels ---------------------------------------------------------------
@@ -872,7 +911,7 @@ async function main() {
     try {
       await saveDoc(meta, data);
       const kb = Math.round(bytes.length / 1024);
-      $("saved").textContent = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
+      info.saved = `saved ${new Date().toLocaleTimeString()} (${kb} KB)`;
       showInfo();
     } catch (error) {
       $("notice").textContent = `autosave failed: ${message(error)}`;

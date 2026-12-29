@@ -15,6 +15,7 @@ import {
   type Brush,
   decodeTexels,
   encodeTexels,
+  type FillSource,
   loadCore,
   MAX_BRUSH_SIZE,
   MAX_TEXTURE_SCALE,
@@ -80,19 +81,21 @@ describe("MinxelDocument", () => {
     doc.undo({ kind: "layer", layerId: top });
     // Seeing everything visible, the line below holds it to the left.
     doc.beginEdit();
-    doc.fill(2, 2, 2, { allLayers: true });
+    doc.fill(2, 2, 2, { source: "visible" });
     doc.endEdit();
     expect([redAt(2), redAt(8), redAt(12)]).toEqual([true, false, false]);
     // Every pixel of the color seen there, connected or not: the right
     // side shows nothing too, so it's filled; the line isn't.
     doc.undo({ kind: "layer", layerId: top });
     doc.beginEdit();
-    doc.fill(2, 2, 2, { allLayers: true, everyPixel: true });
+    doc.fill(2, 2, 2, { source: "visible", extent: "everywhere" });
     doc.endEdit();
     expect([redAt(2), redAt(8), redAt(12)]).toEqual([true, false, true]);
     // Whole pixels only.
     doc.beginEdit();
     expect(() => doc.fill(2.5, 2, 2)).toThrow("invalid coordinate");
+    // A choice the engine doesn't know is refused, not guessed at.
+    expect(() => doc.fill(2, 2, 2, { source: "all" as FillSource })).toThrow("unknown fill source");
     doc.cancelEdit();
     doc.dispose();
   });

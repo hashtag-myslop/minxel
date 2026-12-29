@@ -20,11 +20,20 @@
 //! **How:** a scanline fill. Each step takes a seed pixel, widens it into
 //! the longest run of matching pixels along its row (a span), paints the
 //! span, and seeds the runs of matching pixels just above and below it. A
-//! bitmap of visited pixels makes sure no pixel is looked at twice, which
-//! also makes it safe to paint as it goes: a painted pixel is visited, so
-//! its new color is never mistaken for part of the region. Memory beyond
-//! the layer: one bit per canvas pixel (8 MB at the largest canvas,
-//! 8192×8192), and the seeds waiting their turn.
+//! bitmap of visited pixels makes sure no pixel joins two spans (or is
+//! painted twice), which also makes it safe to paint as it goes: a painted
+//! pixel is visited, so its new color is never mistaken for part of the
+//! region. (A pixel may still be *looked at* a few times: widening, then
+//! the scans from the rows above and below.)
+//!
+//! Seeds wait in a queue and are taken oldest first, so the fill spreads
+//! row by row and the waiting seeds stay about a row or two's worth. (A
+//! stack, newest first, dives ahead and leaves seeds piling up behind it:
+//! filling around a fine dither at 8192² took 330 MB of seeds instead of
+//! a few.) Memory beyond the layer: one bit per canvas pixel (8 MB at the
+//! largest canvas, 8192×8192), and the waiting seeds.
+
+use std::collections::VecDeque;
 
 use crate::error::Error;
 use crate::layer::Layer;
@@ -108,7 +117,6 @@ impl Visited {
 ///
 /// The layer's own writes keep its alpha lock (an alpha-locked layer only
 /// recolors its paint: the empty pixels of a region stay empty).
-#[allow(clippy::too_many_arguments)] // each is one piece of what to fill
 pub(crate) fn flood(
     layers: &mut [Layer],
     active: usize,
@@ -159,8 +167,8 @@ pub(crate) fn flood(
 
     let mut visited = Visited::new(width, height);
     // Pixels known to be in the region, whose spans are still to be found.
-    let mut seeds = vec![(x, y)];
-    while let Some((x, y)) = seeds.pop() {
+    let mut seeds = VecDeque::from([(x, y)]);
+    while let Some((x, y)) = seeds.pop_front() {
         // A seed may have been covered by a span found since it was pushed.
         if visited.get(x, y) {
             continue;
@@ -194,7 +202,7 @@ pub(crate) fn flood(
             let mut x = left;
             while x <= right {
                 if in_region(layers, &visited, x, row) {
-                    seeds.push((x, row));
+                    seeds.push_back((x, row));
                     // Skip the rest of this run.
                     while x <= right && in_region(layers, &visited, x, row) {
                         x += 1;
@@ -266,8 +274,9 @@ mod tests {
     }
 
     fn count(d: &Document, id: LayerId, color: u8) -> usize {
-        (0..20)
-            .flat_map(|y| (0..20).map(move |x| (x, y)))
+        let (w, h) = (d.width(), d.height());
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
             .filter(|&(x, y)| pixel(d, id, x, y) == color)
             .count()
     }
@@ -419,6 +428,49 @@ mod tests {
         fill_with(&mut d, 0, 0, INK, visible_everywhere);
         assert_eq!(count(&d, top, INK), 400 - 40);
         assert_eq!(pixel(&d, top, 4, 3), 0);
+    }
+
+    #[test]
+    fn filling_around_a_fine_dither_keeps_few_seeds_waiting() {
+        // A background around a 25% dither (ink where x and y are both
+        // even): every empty row is one long span seeding hundreds of
+        // one-pixel runs, the case where seeds pile up if taken newest
+        // first. Beyond what the fill must keep (the painted tiles, 1 MB,
+        // and the visited bits, 128 KB), the waiting seeds stay small.
+        const SIDE: u32 = 1024;
+        let mut d =
+            Document::new(SIDE, SIDE, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        let layer = d.active_layer();
+        edit(&mut d, |d| {
+            for y in (0..SIDE as i32).step_by(2) {
+                for x in (0..SIDE as i32).step_by(2) {
+                    d.set_pixel(x, y, INK).unwrap();
+                }
+            }
+        });
+        let (changed, peak) =
+            crate::test_alloc::peak_during(|| fill(&mut d, 1, 1, RED, FillSource::Layer));
+        assert!(changed);
+        let pixels = (SIDE * SIDE) as usize;
+        assert_eq!(count(&d, layer, RED), pixels * 3 / 4);
+        // (Seeds taken newest first peaked at 7 MB in all here.)
+        let kept = pixels + pixels / 8;
+        assert!(peak < kept + 512 * 1024, "peak {peak}");
+    }
+
+    #[test]
+    fn a_fill_that_changes_nothing_copies_nothing_for_history() {
+        // Refilling a painted area with its own color: no tile snapshots,
+        // just the visited bits.
+        const SIDE: u32 = 512;
+        let mut d =
+            Document::new(SIDE, SIDE, &[Rgb::new(34, 32, 52), Rgb::new(190, 50, 40)]).unwrap();
+        fill(&mut d, 0, 0, RED, FillSource::Layer);
+        let (changed, peak) =
+            crate::test_alloc::peak_during(|| fill(&mut d, 0, 0, RED, FillSource::Layer));
+        assert!(!changed);
+        let visited = (SIDE * SIDE / 8) as usize;
+        assert!(peak < visited + 64 * 1024, "peak {peak}");
     }
 
     #[test]
