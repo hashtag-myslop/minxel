@@ -61,7 +61,9 @@ pub const MAX_LAYERS: usize = 1000;
 /// largest canvas (16,384 tiles at 8192²), while a noisy layer, every
 /// color everywhere, would need up to 255 times its own memory: past what
 /// a browser tab can hold, which would end the engine, unsaved work and
-/// all. Refused instead.
+/// all. Refused instead. (Each piece also has a tile table, about 5 bytes
+/// a tile in the browser: some 80 KB a piece at 8192², 21 MB for 255
+/// pieces, not counted here.)
 pub const MAX_SPLIT_TILES: usize = 65_536;
 
 /// Longest layer name, in bytes of UTF-8 (256: plenty for a name, and a
@@ -901,7 +903,8 @@ impl Document {
                 let color = resolve[v as usize] as usize;
                 here[color / 64] |= 1 << (color % 64);
             }
-            here[0] &= !(1 << TRANSPARENT); // (transparent shows nothing)
+            let t = TRANSPARENT as usize; // (transparent shows nothing)
+            here[t / 64] &= !(1 << (t % 64));
             for (all, word) in present.iter_mut().zip(here) {
                 *all |= word;
                 piece_tiles += word.count_ones() as usize;
