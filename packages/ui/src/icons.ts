@@ -16,6 +16,7 @@ import {
   addSharp,
   arrowRedoSharp,
   arrowUndoSharp,
+  bookmarkSharp,
   brushSharp,
   checkmarkSharp,
   chevronDownSharp,
@@ -23,7 +24,9 @@ import {
   closeSharp,
   cogSharp,
   colorFillSharp,
+  colorWandSharp,
   createSharp,
+  cutSharp,
   downloadSharp,
   ellipsisHorizontalSharp,
   eyedropSharp,
@@ -74,6 +77,12 @@ export const ICONS = {
   expanded: svg(chevronDownSharp),
   done: svg(checkmarkSharp),
   edit: svg(createSharp),
+  /** A reference layer: lineart fills can see (see `<mx-layers>`). */
+  reference: svg(bookmarkSharp),
+  /** Splitting a layer by color. */
+  split: svg(cutSharp),
+  /** Colorize: flats behind lineart. */
+  colorize: svg(colorWandSharp),
   download: svg(downloadSharp),
   eraser,
   eyedrop: svg(eyedropSharp),

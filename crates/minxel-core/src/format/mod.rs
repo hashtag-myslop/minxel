@@ -37,7 +37,7 @@ mod container;
 
 pub use budget::DEFAULT_LOAD_BUDGET;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::mem::size_of;
 
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
 use crate::error::Error;
 use crate::history::History;
-use crate::layer::{Layer, LayerId, Lock};
+use crate::layer::{Layer, LayerId, Lock, Role};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE};
 use budget::Budget;
@@ -64,7 +64,11 @@ use container::{Method, ZipReader, ZipWriter};
 /// - 4: grouped layers-chain entries (splitting a layer by color is one
 ///   step: `history.bin`'s Group entry). Nothing else changed: earlier
 ///   files load as they are.
-pub const FORMAT_VERSION: u32 = 4;
+/// - 5: reference layers and colorize's working layers (`reference` and
+///   `role` in the manifest's layers, and a flags byte in history's layer
+///   blobs: bit 0 the mark, bits 1-2 the role). Earlier files load with
+///   neither.
+pub const FORMAT_VERSION: u32 = 5;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -143,6 +147,49 @@ struct ManifestLayer {
     /// files before version 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lock: Option<ManifestLock>,
+    /// A reference layer (`Layer::reference`); left out when not, and
+    /// absent from files before version 5.
+    #[serde(default, skip_serializing_if = "is_false")]
+    reference: bool,
+    /// A colorize working layer's role (`Role`): `"hints"`, `"blockers"`
+    /// or `"flats"`; left out for an ordinary layer, and absent from files
+    /// before version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<ManifestRole>,
+}
+
+/// A colorize role, in the manifest (`Role` but `None`).
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ManifestRole {
+    Hints,
+    Blockers,
+    Flats,
+}
+
+impl ManifestRole {
+    fn from_role(role: Role) -> Option<Self> {
+        match role {
+            Role::None => None,
+            Role::Hints => Some(Self::Hints),
+            Role::Blockers => Some(Self::Blockers),
+            Role::Flats => Some(Self::Flats),
+        }
+    }
+
+    fn to_role(role: Option<Self>) -> Role {
+        match role {
+            None => Role::None,
+            Some(Self::Hints) => Role::Hints,
+            Some(Self::Blockers) => Role::Blockers,
+            Some(Self::Flats) => Role::Flats,
+        }
+    }
+}
+
+/// For `skip_serializing_if`: leave a `false` out.
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A layer's lock, in the manifest: the strings `"alpha"` and `"full"`.
@@ -319,6 +366,8 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
                 name: l.name().to_string(),
                 visible: l.visible(),
                 lock: ManifestLock::from_lock(l.lock()),
+                reference: l.reference(),
+                role: ManifestRole::from_role(l.role()),
             })
             .collect(),
         active_layer: doc.active_layer.0,
@@ -556,6 +605,16 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if !live.contains(&manifest.active_layer) {
         return Err(invalid("manifest: active layer doesn't exist"));
     }
+    // Colorize's working layers, by id (the rest have no role).
+    let live_roles: HashMap<u32, Role> = manifest
+        .layers
+        .iter()
+        .map(|l| (l.id, ManifestRole::to_role(l.role)))
+        .filter(|&(_, role)| role != Role::None)
+        .collect();
+    if !whole_session(live_roles.values()) {
+        return Err(invalid(format!("manifest: {BROKEN_SESSION}")));
+    }
 
     // ---- Step 2: history (budgeted), then its structural checks.
     let bounds = chains::Bounds {
@@ -571,8 +630,10 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     release(&mut budget, history); // the decoded chains hold everything now
     validate_deleted_ids(&chains.layers, manifest.next_layer_id)?;
     let (undo, redo) = chains.layers.stacks();
-    validate_layers_chain(&live, undo).map_err(|e| invalid(format!("layers undo history: {e}")))?;
-    validate_layers_chain(&live, redo).map_err(|e| invalid(format!("layers redo history: {e}")))?;
+    validate_layers_chain(&live, &live_roles, undo)
+        .map_err(|e| invalid(format!("layers undo history: {e}")))?;
+    validate_layers_chain(&live, &live_roles, redo)
+        .map_err(|e| invalid(format!("layers redo history: {e}")))?;
 
     // ---- Step 3: the live layers' pixels (budgeted).
     budget.charge(live.len() * size_of::<Layer>(), "layers")?;
@@ -606,14 +667,17 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
             },
         )?;
         release(&mut budget, pixels);
-        layers.push(Layer::restore(
+        let mut layer = Layer::restore(
             LayerId(info.id),
             info.name.clone(),
             info.visible,
             ManifestLock::to_lock(info.lock),
             raster,
             history,
-        ));
+        );
+        layer.set_reference(info.reference);
+        layer.set_role(ManifestRole::to_role(info.role));
+        layers.push(layer);
     }
 
     Ok(Document::from_parts(Parts {
@@ -746,15 +810,55 @@ fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Err
 ///
 /// A `HashSet` beside the list makes "is this id present?" instant, and the
 /// layer cap keeps each list update small, so even a huge chain replays fast.
-fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> {
+fn validate_layers_chain(
+    live: &[u32],
+    live_roles: &HashMap<u32, Role>,
+    stack: &[LayerOp],
+) -> Result<(), String> {
     let mut ids = live.to_vec();
     let mut present: HashSet<u32> = live.iter().copied().collect();
+    // Colorize's working layers as the replay goes: after every step a
+    // session must still be whole (`whole_session`), or undoing to there
+    // would leave one that can't preview or apply. (Checked between steps
+    // only: within one, starting a session inserts its layers one by one.)
+    let mut roles = live_roles.clone();
     // Most recent entry first; a group's own entries in their stored order,
     // the order applying it takes them in. (Groups aren't nested.)
-    let ops = stack.iter().rev().flat_map(|op| match op {
-        LayerOp::Group(ops) => ops.as_slice(),
-        single => std::slice::from_ref(single),
-    });
+    for step in stack.iter().rev() {
+        let ops = match step {
+            LayerOp::Group(ops) => ops.as_slice(),
+            single => std::slice::from_ref(single),
+        };
+        replay_layer_ops(ops, &mut ids, &mut present, &mut roles)?;
+        if !whole_session(roles.values()) {
+            return Err(BROKEN_SESSION.into());
+        }
+    }
+    Ok(())
+}
+
+/// What a file with a broken colorize session is told.
+const BROKEN_SESSION: &str = "colorize layers: need one each of hints, blockers and flats, or none";
+
+/// Whether colorize's working layers (their roles) make a whole session:
+/// one each of hints, blockers and flats, or none at all. The engine keeps
+/// it so (they come and go together); a file must too.
+fn whole_session<'a>(roles: impl Iterator<Item = &'a Role>) -> bool {
+    let mut counts = [0usize; 4]; // by `Role::code`
+    for role in roles {
+        counts[role.code() as usize] += 1;
+    }
+    counts[1..] == [0; 3] || counts[1..] == [1; 3]
+}
+
+/// One step's entries of `validate_layers_chain`, replayed on the ids
+/// (and the working layers' roles).
+fn replay_layer_ops(
+    ops: &[LayerOp],
+    ids: &mut Vec<u32>,
+    present: &mut HashSet<u32>,
+    roles: &mut HashMap<u32, Role>,
+) -> Result<(), String> {
     for op in ops {
         match op {
             LayerOp::Insert { index, layer } => {
@@ -769,12 +873,17 @@ fn validate_layers_chain(live: &[u32], stack: &[LayerOp]) -> Result<(), String> 
                     return Err(format!("more than {MAX_LAYERS} layers"));
                 }
                 ids.insert(*index, id);
+                if layer.role() != Role::None {
+                    roles.insert(id, layer.role());
+                }
             }
             LayerOp::Remove { index } => {
                 if *index >= ids.len() || ids.len() == 1 {
                     return Err("remove position out of range".into());
                 }
-                present.remove(&ids.remove(*index));
+                let id = ids.remove(*index);
+                present.remove(&id);
+                roles.remove(&id);
             }
             LayerOp::Move { from, to } => {
                 if *from >= ids.len() || *to >= ids.len() {

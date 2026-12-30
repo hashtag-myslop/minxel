@@ -34,10 +34,11 @@
 
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
+use crate::colorize::{AutoColors, ColorizeOptions, MAX_SPECK, colorize};
 use crate::error::{Error, LayerAction};
-use crate::flood::{FillOptions, MAX_FILL_GAP, flood};
+use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood};
 use crate::history::{History, Revert};
-use crate::layer::{Layer, LayerId, Lock};
+use crate::layer::{Layer, LayerId, Lock, Role};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile};
 
@@ -402,13 +403,14 @@ impl Document {
                 if changed {
                     self.layers_changed();
                 }
-                // If the active layer went, and the step brought one back,
-                // select that (the lowest, if several): undoing a split
-                // selects the layer that was split, and redoing it, its
-                // first piece (as the split itself did). Otherwise the usual
+                // If the active layer went, and the step brought layers back,
+                // select the topmost of them: undoing a split selects the
+                // layer that was split, and redoing it, its top piece (as the
+                // split itself did); undoing a colorize apply or cancel, its
+                // hints layer (the top working layer). Otherwise the usual
                 // fallback. (Only a group both removes and brings back.)
                 if self.layer(self.active_layer).is_none()
-                    && let Some(back) = self.layers.iter().find(|l| !before.contains(&l.id()))
+                    && let Some(back) = self.layers.iter().rev().find(|l| !before.contains(&l.id()))
                 {
                     self.active_layer = back.id();
                 }
@@ -460,6 +462,19 @@ impl Document {
         }
         if self.layers[i].lock() != lock {
             self.layers[i].set_lock(lock);
+            self.layers_changed();
+        }
+        Ok(())
+    }
+
+    /// Make a layer a reference layer or not (owner, 2026-12-29): lineart
+    /// that a fill seeing "reference" layers finds its area in, wherever it
+    /// paints. Like a lock, it's how the user works with the layer: saved,
+    /// not history. Any time, even mid-edit (a fill reads it as it starts).
+    pub fn set_layer_reference(&mut self, id: LayerId, reference: bool) -> Result<(), Error> {
+        let i = self.index_of(id)?;
+        if self.layers[i].reference() != reference {
+            self.layers[i].set_reference(reference);
             self.layers_changed();
         }
         Ok(())
@@ -520,6 +535,15 @@ impl Document {
         // off the canvas, which otherwise does nothing).
         if options.close_gaps > MAX_FILL_GAP {
             return Err(Error::InvalidGapSize(options.close_gaps));
+        }
+        // Seeing reference layers needs one to see: with none, every pixel
+        // would look empty, and the fill would cover the whole canvas. (A
+        // check of the document, not the options, but refused just as
+        // early, so a tap off the canvas says why too.)
+        if options.source == FillSource::Reference
+            && !self.layers.iter().any(|l| l.reference() && l.visible())
+        {
+            return Err(Error::NoReferenceLayers);
         }
         self.check_erase(color)?;
         if !self.active().is_editing() {
@@ -829,12 +853,18 @@ impl Document {
         Ok(id)
     }
 
-    /// Delete a layer. It can be restored, history and all, by undo.
+    /// Delete a layer. It can be restored, history and all, by undo. Not
+    /// colorize's working layers (`Error::WorkingLayer`).
     pub fn delete_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
         if self.layers.len() == 1 {
             return Err(Error::LastLayer);
+        }
+        // Colorize's working layers come and go together (a session missing
+        // one couldn't preview or apply, and couldn't restart either).
+        if self.layers[index].role() != Role::None {
+            return Err(Error::WorkingLayer);
         }
         let hint = self.active_index();
         self.perform_layer_op(LayerOp::Remove { index });
@@ -877,15 +907,19 @@ impl Document {
     /// undo still works on them), and pixels replaced by transparency,
     /// which show nothing, are left out. The pieces take the layer's place,
     /// in palette order from the bottom, named after it and their color
-    /// ("Lines #1a1c2c"), with its visibility and lock, and new, empty
-    /// histories. If the layer was selected, the bottom piece is.
+    /// ("Lines #1a1c2c"), with its visibility, lock and reference mark, and new, empty
+    /// histories. If the layer was selected, the top piece is.
     ///
     /// Returns the pieces' ids, bottom first; empty, changing nothing, if
     /// the layer has fewer than two colors (nothing to split). Refused if
-    /// the pieces would take more than `MAX_SPLIT_TILES` tiles.
+    /// the pieces would take more than `MAX_SPLIT_TILES` tiles, and for
+    /// colorize's working layers (`Error::WorkingLayer`).
     pub fn split_layer_by_color(&mut self, id: LayerId) -> Result<Vec<LayerId>, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
+        if self.layers[index].role() != Role::None {
+            return Err(Error::WorkingLayer); // (see `delete_layer`)
+        }
         let resolve = self.palette.resolve_table();
         let source = &self.layers[index];
         let raster = source.raster();
@@ -957,7 +991,12 @@ impl Document {
                     .set_tile(t, tiles[color].take());
             }
         }
-        let (name, visible, lock) = (source.name().to_owned(), source.visible(), source.lock());
+        let (name, visible, lock, reference) = (
+            source.name().to_owned(),
+            source.visible(),
+            source.lock(),
+            source.reference(),
+        );
         // Pieces in above the layer first, then the layer out: so the list
         // is never empty along the way (a one-layer document splits too).
         let mut ops = Vec::with_capacity(colors.len() + 1);
@@ -970,7 +1009,7 @@ impl Document {
                 .expect("a color with pixels has a piece");
             // (No tiles to mark changed: a new layer list has the host
             // redraw everything, as for an undone delete.)
-            let layer = Layer::restore(
+            let mut layer = Layer::restore(
                 id,
                 piece_name(&name, hex),
                 visible,
@@ -978,6 +1017,7 @@ impl Document {
                 raster,
                 History::default(),
             );
+            layer.set_reference(reference);
             ops.push(LayerOp::Insert {
                 index: index + 1 + n,
                 layer: Box::new(layer),
@@ -988,9 +1028,243 @@ impl Document {
         self.next_layer_id = next;
         self.perform_layer_op(LayerOp::Group(ops));
         if self.active_layer == id {
-            self.active_layer = ids[0];
+            self.active_layer = ids[ids.len() - 1];
         }
         Ok(ids)
+    }
+
+    // ----- colorize --------------------------------------------------------
+    //
+    // Flats behind lineart, all at once (`colorize` module; owner,
+    // 2026-12-29). A session is three working layers (`Role`): hints and
+    // blockers, drawn on with any brush, at the top; and the flats preview,
+    // just under the lowest reference layer so the lines sit on top.
+    // Starting, applying and cancelling are one layers-chain step each, so
+    // each can be undone, and the session is saved with the document.
+
+    /// Whether a colorize session is on (any of its working layers is
+    /// there).
+    pub fn colorize_on(&self) -> bool {
+        // (A session is all three or none: the engine keeps it so, and
+        // loading refuses a file that doesn't. "Any" is only in case: a
+        // session missing a layer could still be cancelled.)
+        self.layers.iter().any(|l| l.role() != Role::None)
+    }
+
+    /// The topmost layer with `role`, by position.
+    fn role_index(&self, role: Role) -> Option<usize> {
+        self.layers.iter().rposition(|l| l.role() == role)
+    }
+
+    /// Start colorize: add the working layers (preview, hidden and fully
+    /// locked, under the lowest visible reference layer; blockers, then
+    /// hints, at the top) and select the hints layer. Refused with no
+    /// visible reference layer, or with a session already on.
+    pub fn start_colorize(&mut self) -> Result<(), Error> {
+        self.ensure_idle()?;
+        if self.layers.iter().any(|l| l.role() != Role::None) {
+            return Err(Error::ColorizeInProgress);
+        }
+        let lowest = self
+            .layers
+            .iter()
+            .position(|l| l.reference() && l.visible())
+            .ok_or(Error::NoReferenceLayers)?;
+        if self.layers.len() + 3 > MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
+        let first = self.next_layer_id;
+        let next = first.checked_add(3).ok_or(Error::LayerIdsExhausted)?;
+        let (w, h) = (self.width, self.height);
+        let make = |n: u32, name: &str, role: Role| {
+            let mut layer = Layer::new(LayerId(first + n), name.into(), w, h);
+            layer.set_role(role);
+            Box::new(layer)
+        };
+        let mut flats = make(0, "flats preview", Role::Flats);
+        flats.set_visible(false); // until previewed
+        flats.set_lock(Lock::Full); // made, not drawn on
+        // (After the preview's insert, the stack is one longer.)
+        let top = self.layers.len() + 1;
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Group(vec![
+            LayerOp::Insert {
+                index: lowest,
+                layer: flats,
+            },
+            LayerOp::Insert {
+                index: top,
+                layer: make(1, "blockers", Role::Blockers),
+            },
+            LayerOp::Insert {
+                index: top + 1,
+                layer: make(2, "hints", Role::Hints),
+            },
+        ]));
+        self.active_layer = LayerId(first + 2);
+        Ok(())
+    }
+
+    /// Work out the flats and write them into the preview layer, outside
+    /// history (it's made, not drawn). Its visibility is the host's to
+    /// set. Refused with no session, or no visible reference layer.
+    pub fn colorize_preview(&mut self, options: ColorizeOptions) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let flats = self
+            .role_index(Role::Flats)
+            .ok_or(Error::NoColorizeSession)?;
+        let pixels = self.colorize_pixels(options)?;
+        self.layers[flats].overwrite(&pixels);
+        self.touched(); // saved with the document
+        Ok(())
+    }
+
+    /// Finish colorize: work out the flats once more, as a new ordinary
+    /// layer ("Flats", where the preview was), and take every working layer
+    /// away; one step on the layers chain, so undo brings the session back.
+    /// Selects and returns the new layer. Refused with no session.
+    pub fn apply_colorize(&mut self, options: ColorizeOptions) -> Result<LayerId, Error> {
+        self.ensure_idle()?;
+        let at = self
+            .role_index(Role::Flats)
+            .ok_or(Error::NoColorizeSession)?;
+        let pixels = self.colorize_pixels(options)?;
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(Error::TooManyLayers); // (one more, briefly)
+        }
+        let id = LayerId(self.next_layer_id);
+        let next = id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
+        let mut result = Layer::new(id, "Flats".into(), self.width, self.height);
+        result.overwrite(&pixels);
+        // The result in above the preview, then the working layers out,
+        // highest first, so each position still holds when it applies.
+        let mut ops = vec![LayerOp::Insert {
+            index: at + 1,
+            layer: Box::new(result),
+        }];
+        ops.extend(
+            self.working_positions(Some(at))
+                .map(|index| LayerOp::Remove { index }),
+        );
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Group(ops));
+        self.active_layer = id;
+        Ok(id)
+    }
+
+    /// Stop colorize without a result: take the working layers away (one
+    /// step on the layers chain). Refused with no session.
+    pub fn cancel_colorize(&mut self) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let ops: Vec<LayerOp> = self
+            .working_positions(None)
+            .map(|index| LayerOp::Remove { index })
+            .collect();
+        if ops.is_empty() {
+            return Err(Error::NoColorizeSession);
+        }
+        if ops.len() == self.layers.len() {
+            return Err(Error::LastLayer); // (only in case: never with a whole session)
+        }
+        let hint = self.active_index();
+        self.perform_layer_op(LayerOp::Group(ops));
+        self.repair_active_layer(hint);
+        Ok(())
+    }
+
+    /// The working layers' positions, highest first, as they'll be once a
+    /// layer is inserted just above position `inserted_above` (if any).
+    fn working_positions(
+        &self,
+        inserted_above: Option<usize>,
+    ) -> impl Iterator<Item = usize> + use<> {
+        let mut positions: Vec<usize> = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.role() != Role::None)
+            .map(|(i, _)| match inserted_above {
+                Some(at) if i > at => i + 1,
+                _ => i,
+            })
+            .collect();
+        positions.reverse();
+        positions.into_iter()
+    }
+
+    /// The flats for the session as it stands (see the `colorize` module):
+    /// walls from the visible reference layers (not working ones) and the
+    /// blockers; hints from the hints layer; colors for unhinted areas from
+    /// the listed palette, not the lineart's, the hints' last.
+    fn colorize_pixels(&self, options: ColorizeOptions) -> Result<Vec<u8>, Error> {
+        if options.close_gaps > MAX_FILL_GAP {
+            return Err(Error::InvalidGapSize(options.close_gaps));
+        }
+        if options.specks > MAX_SPECK {
+            return Err(Error::InvalidSpeckSize(options.specks));
+        }
+        let lines: Vec<&Layer> = self
+            .layers
+            .iter()
+            .filter(|l| l.reference() && l.visible() && l.role() == Role::None)
+            .collect();
+        if lines.is_empty() {
+            return Err(Error::NoReferenceLayers);
+        }
+        let blockers = self.role_index(Role::Blockers).map(|i| &self.layers[i]);
+        let hints = self.role_index(Role::Hints).map(|i| &self.layers[i]);
+        let resolve = self.palette.resolve_table();
+        // Which colors (as they show) a set of layers uses.
+        let colors_in = |layers: &[&Layer]| {
+            let mut used = [false; MAX_SLOTS];
+            for layer in layers {
+                let raster = layer.raster();
+                for t in 0..raster.tile_count() {
+                    for &v in raster.tile(t).into_iter().flatten() {
+                        used[resolve[v as usize] as usize] = true;
+                    }
+                }
+            }
+            used
+        };
+        let in_lines = colors_in(&lines);
+        let in_hints = colors_in(&hints.into_iter().collect::<Vec<_>>());
+        let listed: Vec<u8> = self.palette.listed().map(|(i, _)| i).collect();
+        let mut auto = AutoColors {
+            preferred: listed
+                .iter()
+                .copied()
+                .filter(|&c| !in_lines[c as usize] && !in_hints[c as usize])
+                .collect(),
+            fallback: listed
+                .iter()
+                .copied()
+                .filter(|&c| !in_lines[c as usize] && in_hints[c as usize])
+                .collect(),
+        };
+        if auto.preferred.is_empty() && auto.fallback.is_empty() {
+            // Only the lineart's colors are listed: better those than none.
+            auto.fallback = listed;
+        }
+        if auto.fallback.is_empty() && auto.preferred.is_empty() {
+            return Err(Error::NoColorsToFill);
+        }
+        let shows = |layer: &Layer, x: usize, y: usize| {
+            resolve[layer.raster().get(x as u32, y as u32) as usize]
+        };
+        let wall = |x: usize, y: usize| {
+            lines.iter().any(|l| shows(l, x, y) != 0)
+                || blockers.is_some_and(|b| shows(b, x, y) != 0)
+        };
+        let hint = |x: usize, y: usize| hints.map_or(0, |l| shows(l, x, y));
+        Ok(colorize(
+            self.width as usize,
+            self.height as usize,
+            wall,
+            hint,
+            &auto,
+            options,
+        ))
     }
 
     fn perform_layer_op(&mut self, op: LayerOp) {
@@ -1447,7 +1721,7 @@ mod tests {
         assert_eq!(pixel(&d, pieces[1], 0, 1), 2);
         assert_eq!(pixel(&d, pieces[1], 99, 2), 2);
         assert_eq!(pixel(&d, pieces[1], 5, 1), 0);
-        assert_eq!(d.active_layer(), pieces[0], "the split layer was selected");
+        assert_eq!(d.active_layer(), pieces[1], "the split layer was selected");
         // One step: undo puts the layer back, selected, history and all.
         assert_eq!(d.history_lens(Chain::Layers), Some((3, 0)));
         assert!(d.undo(Chain::Layers).unwrap());
@@ -1461,10 +1735,10 @@ mod tests {
             "its own history came back"
         );
         assert!(d.redo(Chain::Layer(lines)).unwrap());
-        // And redo splits again, selecting the bottom piece.
+        // And redo splits again, selecting the top piece.
         assert!(d.redo(Chain::Layers).unwrap());
         assert_eq!(d.layers().len(), 3);
-        assert_eq!(d.active_layer(), pieces[0]);
+        assert_eq!(d.active_layer(), pieces[1]);
         assert_eq!(pixel(&d, pieces[1], 0, 1), 2);
     }
 
@@ -1478,7 +1752,7 @@ mod tests {
         assert_eq!(d.layers().len(), 1);
         assert_eq!(d.active_layer(), only);
         assert!(d.redo(Chain::Layers).unwrap());
-        assert_eq!(d.active_layer(), pieces[0]);
+        assert_eq!(d.active_layer(), pieces[1]);
     }
 
     #[test]
@@ -1580,6 +1854,155 @@ mod tests {
             Err(Error::SplitTooBig)
         );
         assert_eq!(d.layers().len(), before);
+    }
+
+    /// A document set up for colorize: a vertical line down x = 50 on a
+    /// reference layer (ink), and a session started (hints selected).
+    fn colorizing() -> (Document, LayerId) {
+        let mut d = doc();
+        let lines = d.active_layer();
+        d.begin_edit().unwrap();
+        d.draw_line((50, 0), (50, 79), 1).unwrap();
+        d.end_edit().unwrap();
+        d.set_layer_reference(lines, true).unwrap();
+        d.start_colorize().unwrap();
+        (d, lines)
+    }
+
+    fn roles(d: &Document) -> Vec<Role> {
+        d.layers().iter().map(Layer::role).collect()
+    }
+
+    #[test]
+    fn colorize_starts_with_its_working_layers_in_place() {
+        let (d, lines) = colorizing();
+        // The preview under the lineart; blockers then hints on top.
+        assert_eq!(
+            roles(&d),
+            [Role::Flats, Role::None, Role::Blockers, Role::Hints]
+        );
+        assert_eq!(d.layers()[1].id(), lines);
+        let preview = &d.layers()[0];
+        assert!(!preview.visible());
+        assert_eq!(preview.lock(), Lock::Full);
+        assert_eq!(d.layer(d.active_layer()).unwrap().role(), Role::Hints);
+        assert!(d.colorize_on());
+        assert_eq!(d.history_lens(Chain::Layers), Some((1, 0)), "one step");
+    }
+
+    #[test]
+    fn colorize_needs_lineart_and_one_session_at_a_time() {
+        let mut d = doc();
+        assert!(matches!(d.start_colorize(), Err(Error::NoReferenceLayers)));
+        let (mut d, _) = colorizing();
+        assert!(matches!(d.start_colorize(), Err(Error::ColorizeInProgress)));
+        assert!(matches!(
+            doc().colorize_preview(ColorizeOptions::default()),
+            Err(Error::NoColorizeSession)
+        ));
+    }
+
+    #[test]
+    fn a_colorize_preview_fills_every_pixel_meeting_under_the_line() {
+        let (mut d, _) = colorizing();
+        // Hints: red on the left of the line; the right gets a palette
+        // color, not the lineart's ink (1) and, the palette allowing, not
+        // the hint's red: here there's no third color, so red is all that's
+        // left. With a third (gold) listed, gold.
+        let gold = d.add_color(Rgb::new(245, 200, 110)).unwrap();
+        dot(&mut d, 10, 10, 2);
+        d.colorize_preview(ColorizeOptions::default()).unwrap();
+        let preview = d.layers()[0].id();
+        assert_eq!(
+            d.layer(preview).unwrap().history().lens(),
+            (0, 0),
+            "no history"
+        );
+        for (x, y) in [(0, 0), (49, 40), (99, 79), (50, 3)] {
+            assert_ne!(pixel(&d, preview, x, y), 0, "({x}, {y}) is empty");
+        }
+        assert_eq!(pixel(&d, preview, 0, 0), 2);
+        assert_eq!(pixel(&d, preview, 99, 79), gold);
+        // And again, after more hints: the preview is remade.
+        dot(&mut d, 90, 10, 2);
+        d.colorize_preview(ColorizeOptions::default()).unwrap();
+        assert_eq!(pixel(&d, preview, 99, 79), 2);
+    }
+
+    #[test]
+    fn blockers_are_walls_until_applied() {
+        let (mut d, lines) = colorizing();
+        // A blocker across the left half at y = 40 splits it in two; hints
+        // above (red) and below (gold).
+        let gold = d.add_color(Rgb::new(245, 200, 110)).unwrap();
+        let blockers = d.layers()[2].id();
+        d.select_layer(blockers).unwrap();
+        d.begin_edit().unwrap();
+        d.draw_line((0, 40), (49, 40), 2).unwrap();
+        d.end_edit().unwrap();
+        let hints = d.layers()[3].id();
+        d.select_layer(hints).unwrap();
+        dot(&mut d, 10, 10, 2);
+        dot(&mut d, 10, 70, gold);
+        let flats = d.apply_colorize(ColorizeOptions::default()).unwrap();
+        assert_eq!(pixel(&d, flats, 20, 20), 2);
+        assert_eq!(pixel(&d, flats, 20, 60), gold);
+        // The working layers are gone; the result is an ordinary layer
+        // under the lineart, selected.
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [flats, lines]);
+        assert_eq!(roles(&d), [Role::None, Role::None]);
+        assert_eq!(d.active_layer(), flats);
+        // One step: undo brings the session back, hints selected.
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert!(d.colorize_on());
+        assert_eq!(d.active_layer(), hints);
+        assert_eq!(d.layers().len(), 4);
+    }
+
+    #[test]
+    fn cancelling_colorize_takes_the_working_layers_away_in_one_step() {
+        let (mut d, lines) = colorizing();
+        d.cancel_colorize().unwrap();
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [lines]);
+        assert!(!d.colorize_on());
+        assert!(matches!(d.cancel_colorize(), Err(Error::NoColorizeSession)));
+        // Undone, the session is back; the selection stays where it was
+        // (the lineart, selected once the hints went).
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert!(d.colorize_on());
+        assert_eq!(d.active_layer(), lines);
+    }
+
+    #[test]
+    fn working_layers_are_not_deleted_or_split_one_at_a_time() {
+        let (mut d, _) = colorizing();
+        for layer in d.layers().iter().map(Layer::id).collect::<Vec<_>>() {
+            if d.layer(layer).unwrap().role() == Role::None {
+                continue;
+            }
+            assert_eq!(d.delete_layer(layer), Err(Error::WorkingLayer));
+            assert_eq!(d.split_layer_by_color(layer), Err(Error::WorkingLayer));
+        }
+        assert_eq!(d.layers().len(), 4);
+    }
+
+    #[test]
+    fn a_preview_drops_any_history_its_layer_had() {
+        // The preview, unlocked and drawn on, then remade: undoing the
+        // drawing would put back tiles of a preview that's gone.
+        let (mut d, _) = colorizing();
+        let preview = d.layers()[0].id();
+        d.set_layer_lock(preview, Lock::None).unwrap();
+        d.set_layer_visible(preview, true).unwrap();
+        d.select_layer(preview).unwrap();
+        d.begin_edit().unwrap();
+        d.set_pixel(1, 1, 1).unwrap();
+        d.end_edit().unwrap();
+        assert_eq!(d.layer(preview).unwrap().history().lens().0, 1);
+        d.colorize_preview(ColorizeOptions::default()).unwrap();
+        assert_eq!(d.layer(preview).unwrap().history().lens().0, 0);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   maxBrushSize,
   maxFillGap,
+  maxSpeck,
   maxTextureScale,
   maxTextureSide,
   maxTipBoxPx,
@@ -20,6 +21,7 @@ import {
   loadCore,
   MAX_BRUSH_SIZE,
   MAX_FILL_GAP,
+  MAX_SPECK,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
   MAX_TIP_BOX_PX,
@@ -59,7 +61,9 @@ describe("MinxelDocument", () => {
   it("starts with one layer and the given palette", () => {
     const doc = newDoc();
     expect(doc.width).toBe(16);
-    expect(doc.layers()).toEqual([{ id: 1, name: "Layer 1", visible: true, lock: "none" }]);
+    expect(doc.layers()).toEqual([
+      { id: 1, name: "Layer 1", visible: true, lock: "none", reference: false, role: "none" },
+    ]);
     expect(doc.palette()).toEqual([
       { index: 1, color: INK },
       { index: 2, color: RED },
@@ -172,7 +176,7 @@ describe("MinxelDocument", () => {
     expect(pieces).toHaveLength(2);
     expect(doc.layers().map((l) => l.id)).toEqual(pieces);
     expect(doc.layers()[0]?.name).toBe("Layer 1 #222034");
-    expect(doc.activeLayer).toBe(pieces[0]);
+    expect(doc.activeLayer).toBe(pieces[1]);
     doc.undo({ kind: "layers" });
     expect(doc.layers().map((l) => l.id)).toEqual([source]);
     // One color: nothing to split.
@@ -181,6 +185,59 @@ describe("MinxelDocument", () => {
     doc.setPixel(1, 1, 1);
     doc.endEdit();
     expect(doc.splitLayerByColor(source)).toEqual([]);
+    doc.dispose();
+  });
+
+  it("marks reference layers, which a fill can see from another layer", () => {
+    const doc = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
+    const lines = doc.activeLayer;
+    doc.beginEdit();
+    for (let y = 0; y < 16; y++) doc.setPixel(8, y, 1);
+    doc.endEdit();
+    const flats = doc.addLayer();
+    doc.beginEdit();
+    expect(() => doc.fill(2, 2, 2, { source: "reference" })).toThrow("no visible reference layers");
+    doc.cancelEdit();
+    doc.setLayerReference(lines, true);
+    expect(doc.layers().map((l) => l.reference)).toEqual([true, false]);
+    doc.beginEdit();
+    doc.fill(2, 2, 2, { source: "reference" });
+    doc.endEdit();
+    doc.setLayerVisible(lines, false);
+    expect([doc.colorAt(2, 2), doc.colorAt(12, 2)]).toEqual([2, 0]);
+    expect(doc.activeLayer).toBe(flats);
+    doc.dispose();
+  });
+
+  it("colorizes: working layers, a preview, apply and undo", () => {
+    const doc = core.createDocument({ width: 16, height: 8, colors: [INK, RED] });
+    const lines = doc.activeLayer;
+    doc.beginEdit();
+    for (let y = 0; y < 8; y++) doc.setPixel(8, y, 1);
+    doc.endEdit();
+    expect(() => doc.startColorize()).toThrow("no visible reference layers");
+    doc.setLayerReference(lines, true);
+    doc.startColorize();
+    expect(doc.colorizeOn).toBe(true);
+    expect(doc.layers().map((l) => l.role)).toEqual(["flats", "none", "blockers", "hints"]);
+    // A red hint on the left (the hints layer is selected).
+    doc.beginEdit();
+    doc.setPixel(2, 2, 2);
+    doc.endEdit();
+    const preview = doc.layers()[0]?.id ?? 0;
+    doc.colorizePreview({ specks: 4 });
+    doc.setLayerVisible(preview, true);
+    doc.setLayerVisible(lines, false);
+    expect(doc.colorAt(0, 0)).toBe(2);
+    expect(() => doc.colorizePreview({ specks: MAX_SPECK + 1 })).toThrow("invalid speck size");
+    doc.setLayerVisible(lines, true); // (hidden lineart isn't seen)
+    const flats = doc.applyColorize();
+    expect(doc.colorizeOn).toBe(false);
+    expect(doc.activeLayer).toBe(flats);
+    doc.undo({ kind: "layers" });
+    expect(doc.colorizeOn).toBe(true);
+    doc.cancelColorize();
+    expect(doc.layers().map((l) => l.id)).toEqual([lines]);
     doc.dispose();
   });
 
@@ -283,6 +340,7 @@ describe("MinxelDocument", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
     expect(MAX_FILL_GAP).toBe(maxFillGap());
+    expect(MAX_SPECK).toBe(maxSpeck());
     expect(MAX_TIP_BOX_PX).toBe(maxTipBoxPx());
     expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());
     expect(MAX_TEXTURE_SCALE).toBe(maxTextureScale());

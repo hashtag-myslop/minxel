@@ -74,23 +74,23 @@ use crate::flood::{Bits, Rect};
 
 /// Chamfer step costs: 5 for a step up, down, left or right, 7 for a
 /// diagonal one. Distances below are in these units (5 per pixel).
-const STRAIGHT: u16 = 5;
-const DIAGONAL: u16 = 7;
+pub(crate) const STRAIGHT: u16 = 5;
+pub(crate) const DIAGONAL: u16 = 7;
 
 /// One bit per pixel of the padded box, by index (see `close`'s "working
 /// box"). `flood::Bits` is the same idea by (x, y) in a rectangle; this one
 /// works by index, so a neighbor is just an offset (±1, ±stride) and the
 /// padding means no step needs an edge check.
-struct Marks(Vec<u64>);
+pub(crate) struct Marks(pub(crate) Vec<u64>);
 
 impl Marks {
-    fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         Marks(vec![0; len.div_ceil(64)])
     }
-    fn get(&self, i: usize) -> bool {
+    pub(crate) fn get(&self, i: usize) -> bool {
         self.0[i / 64] & (1 << (i % 64)) != 0
     }
-    fn set(&mut self, i: usize) {
+    pub(crate) fn set(&mut self, i: usize) {
         self.0[i / 64] |= 1 << (i % 64);
     }
     /// Mark or unmark index `i`.
@@ -104,7 +104,7 @@ impl Marks {
     }
     /// Add `n` (1 to 64) marks at once, from index `i` on: bit k of `bits`
     /// is index i + k.
-    fn add(&mut self, i: usize, bits: u64, n: usize) {
+    pub(crate) fn add(&mut self, i: usize, bits: u64, n: usize) {
         let (word, offset) = (i / 64, i % 64);
         self.0[word] |= bits << offset;
         if offset > 0 && offset + n > 64 {
@@ -116,7 +116,7 @@ impl Marks {
 /// For each 64 bytes of `values` (as `Marks` words count indices), a word
 /// with bit k set where `test` holds for byte k: so a per-pixel test over
 /// the box becomes marks 64 at a time.
-fn words_where<'a>(
+pub(crate) fn words_where<'a>(
     values: &'a [u8],
     test: impl Fn(u8) -> bool + 'a,
 ) -> impl Iterator<Item = u64> + 'a {
@@ -128,9 +128,81 @@ fn words_where<'a>(
     })
 }
 
+/// A brush's reach, in chamfer units, for closing gaps up to `gap` pixels
+/// wide: radius r = ceil(gap / 2) whole pixels (a gap of `gap` pixels has
+/// pixels at most that far from its nearer side, so a brush that size can't
+/// pass), at 5 units a pixel.
+pub(crate) fn reach(gap: u32) -> u16 {
+    gap.div_ceil(2).max(1) as u16 * STRAIGHT
+}
+
+/// Distance to the lines, for every pixel of a padded `w` × `h` box (stride
+/// `w + 2`; `in_region` marks what isn't a line): 0 outside the region (255,
+/// "far", in it), then two passes, down the box and back up, each pixel
+/// taking the best of its already-visited neighbors plus a step. Each row in
+/// two goes: first from the row already done (above going down, below going
+/// up), all of the row at once; then along the row, from the pixel beside it
+/// already done (left going down, right going up). Lines stay 0 by
+/// themselves (nothing is less). The padding is 0 too, a line: where the
+/// box meets the canvas edge, that's the edge counting as a line (see the
+/// module docs). Capped at 255 (`saturating_add`): only "farther than
+/// `reach`" matters, and `reach` is at most 80.
+pub(crate) fn distance_to_lines(in_region: &Marks, w: usize, h: usize) -> Vec<u8> {
+    let len = (w + 2) * (h + 2);
+    let stride = w + 2;
+    let mut distance = vec![0u8; len];
+    spread(in_region, &mut distance, u8::MAX, 0);
+    let (straight_step, diagonal_step) = (STRAIGHT as u8, DIAGONAL as u8);
+    // From the row already done: each pixel of `this` (unpadded) against
+    // the three pixels of `next` above or below it (a window of 3).
+    let from_row = |this: &mut [u8], next: &[u8]| {
+        for (pixel, near) in this[1..=w].iter_mut().zip(next.windows(3)) {
+            let from = near[1]
+                .saturating_add(straight_step)
+                .min(near[0].saturating_add(diagonal_step))
+                .min(near[2].saturating_add(diagonal_step));
+            *pixel = (*pixel).min(from);
+        }
+    };
+    // Along the row, carrying the last pixel's distance on.
+    fn along<'a>(pixels: impl Iterator<Item = &'a mut u8>, mut last: u8, step: u8) {
+        for pixel in pixels {
+            last = (*pixel).min(last.saturating_add(step));
+            *pixel = last;
+        }
+    }
+    for row in 1..=h {
+        let (before, rest) = distance.split_at_mut(row * stride);
+        let this = &mut rest[..stride];
+        from_row(this, &before[(row - 1) * stride..row * stride]);
+        let padding = this[0];
+        along(this[1..=w].iter_mut(), padding, straight_step);
+    }
+    for row in (1..=h).rev() {
+        let (upto, after) = distance.split_at_mut((row + 1) * stride);
+        let this = &mut upto[row * stride..];
+        from_row(this, &after[..stride]);
+        let padding = this[w + 1];
+        along(this[1..=w].iter_mut().rev(), padding, straight_step);
+    }
+
+    distance
+}
+
+/// The core: region pixels farther than `reach` from every line, where a
+/// brush of that reach may go.
+pub(crate) fn core_of(distance: &[u8], in_region: &Marks, reach: u16) -> Marks {
+    let mut core = Marks::new(distance.len());
+    let far = words_where(distance, |d| d as u16 > reach);
+    for ((word, far), region) in core.0.iter_mut().zip(far).zip(&in_region.0) {
+        *word = far & region;
+    }
+    core
+}
+
 /// Set each byte of `values` to `on` where `marks` has a mark, else `off`,
 /// a word of 64 at a time.
-fn spread(marks: &Marks, values: &mut [u8], on: u8, off: u8) {
+pub(crate) fn spread(marks: &Marks, values: &mut [u8], on: u8, off: u8) {
     for (chunk, &bits) in values.chunks_mut(64).zip(&marks.0) {
         for (k, v) in chunk.iter_mut().enumerate() {
             *v = if bits >> k & 1 == 1 { on } else { off };
@@ -170,8 +242,7 @@ pub(crate) fn close(
 ) -> Option<Closed> {
     // The brush's radius: a gap of `gap` pixels has pixels at most
     // ceil(gap / 2) from its nearer side, so a brush that size can't pass.
-    let r = gap.div_ceil(2).max(1);
-    let reach = r as u16 * STRAIGHT; // r pixels, in chamfer units
+    let reach = reach(gap);
 
     // The working box: the region's box and a pixel around it (on the
     // canvas), then padded by a pixel each side. Pixel (x, y) of the canvas
@@ -203,61 +274,13 @@ pub(crate) fn close(
         }
     }
 
-    // 1. Distance to the lines: 0 outside the region (255, "far", in
-    // it), then two passes, down the box and back up, each pixel taking
-    // the best of its already-visited neighbors plus a step. Each row in
-    // two goes: first from the row already done (above going down, below
-    // going up), all of the row at once; then along the row, from the
-    // pixel beside it already done (left going down, right going up).
-    // Lines stay 0 by themselves (nothing is less). The padding is 0 too,
-    // a line: where the box meets the canvas edge, that's the edge counting
-    // as a line (see the module docs); elsewhere the ring around the
-    // region's box is lines already, so it changes nothing. Capped at 255
-    // (`saturating_add`): only "farther than `reach`" matters, and `reach`
-    // is at most 80.
-    let mut distance = vec![0u8; len];
-    spread(&in_region, &mut distance, u8::MAX, 0);
-    let (straight_step, diagonal_step) = (STRAIGHT as u8, DIAGONAL as u8);
-    // From the row already done: each pixel of `this` (unpadded) against
-    // the three pixels of `next` above or below it (a window of 3).
-    let from_row = |this: &mut [u8], next: &[u8]| {
-        for (pixel, near) in this[1..=w].iter_mut().zip(next.windows(3)) {
-            let from = near[1]
-                .saturating_add(straight_step)
-                .min(near[0].saturating_add(diagonal_step))
-                .min(near[2].saturating_add(diagonal_step));
-            *pixel = (*pixel).min(from);
-        }
-    };
-    // Along the row, carrying the last pixel's distance on.
-    fn along<'a>(pixels: impl Iterator<Item = &'a mut u8>, mut last: u8, step: u8) {
-        for pixel in pixels {
-            last = (*pixel).min(last.saturating_add(step));
-            *pixel = last;
-        }
-    }
-    for row in 1..=h {
-        let (before, rest) = distance.split_at_mut(row * stride);
-        let this = &mut rest[..stride];
-        from_row(this, &before[(row - 1) * stride..row * stride]);
-        let padding = this[0];
-        along(this[1..=w].iter_mut(), padding, straight_step);
-    }
-    for row in (1..=h).rev() {
-        let (upto, after) = distance.split_at_mut((row + 1) * stride);
-        let this = &mut upto[row * stride..];
-        from_row(this, &after[..stride]);
-        let padding = this[w + 1];
-        along(this[1..=w].iter_mut().rev(), padding, straight_step);
-    }
+    // 1. Distance to the lines (`distance_to_lines`). In this box, the ring
+    // around the region's box is lines already, so the padding counting as
+    // a line only matters where the box meets the canvas edge.
+    let mut distance = distance_to_lines(&in_region, w, h);
 
-    // 2. Core: farther than `reach` from every line. (Padding is 255
-    // too, but not region: kept out.)
-    let mut core = Marks::new(len);
-    let far = words_where(&distance, |d| d as u16 > reach);
-    for ((word, far), region) in core.0.iter_mut().zip(far).zip(&in_region.0) {
-        *word = far & region;
-    }
+    // 2. Core: farther than `reach` from every line (`core_of`).
+    let core = core_of(&distance, &in_region, reach);
 
     // 3. The tapped part of the core: flooded from the tapped pixel, or
     // the nearest core pixel to it through the region.

@@ -86,6 +86,8 @@ fn assert_same(a: &Document, b: &Document) {
                     l.name().to_string(),
                     l.visible(),
                     l.lock(),
+                    l.reference(),
+                    l.role(),
                     l.raster().to_pixels(),
                 )
             })
@@ -260,14 +262,15 @@ fn version_1_files_still_load() {
     assert_same(&d, &loaded);
 }
 
-/// A file whose only history is one deleted layer, named `zz` and fully
-/// locked; and where its lock byte sits in `history.bin` (the blob: id,
-/// name length, name, visible, lock).
+/// A file whose only history is one deleted layer, named `zz`, fully
+/// locked and a reference layer; and where its lock byte sits in
+/// `history.bin` (the blob: id, name length, name, visible, lock, flags).
 fn deleted_locked_layer() -> (Vec<u8>, usize) {
     let mut d = Document::new(8, 4, &[INK]).unwrap();
     let doomed = d.add_layer().unwrap();
     d.rename_layer(doomed, "zz".into()).unwrap();
     d.set_layer_lock(doomed, Lock::Full).unwrap();
+    d.set_layer_reference(doomed, true).unwrap();
     d.delete_layer(doomed).unwrap();
     let bytes = d.to_bytes().unwrap();
     // (`repack` takes a plain `Fn`, so the closure records through a `Cell`.)
@@ -275,7 +278,7 @@ fn deleted_locked_layer() -> (Vec<u8>, usize) {
     repack(&bytes, |name, data| {
         if name == "history.bin" {
             let name_at = data.windows(3).position(|w| w == [2, b'z', b'z']).unwrap();
-            assert_eq!(data[name_at + 4], 2, "layout as expected");
+            assert_eq!(data[name_at + 4..name_at + 6], [2, 1], "layout as expected");
             at.set(Some(name_at + 4));
         }
         Some(data)
@@ -339,11 +342,12 @@ fn deleted_layers_keep_their_lock() {
 
 #[test]
 fn version_2_files_load_unlocked() {
-    // Version 2 layer blobs have no lock byte, and manifests no `lock`.
-    let (v3, at) = deleted_locked_layer();
-    let v2 = repack(&v3, |name, mut data| {
+    // Version 2 layer blobs have no lock byte (nor flags, from version 5),
+    // and manifests no `lock`.
+    let (v5, at) = deleted_locked_layer();
+    let v2 = repack(&v5, |name, mut data| {
         if name == "history.bin" {
-            data.remove(at);
+            data.drain(at..at + 2);
         }
         Some(data)
     });
@@ -351,6 +355,108 @@ fn version_2_files_load_unlocked() {
     let mut d = Document::from_bytes(&v2).unwrap();
     d.undo(Chain::Layers).unwrap();
     assert_eq!(d.layers()[1].lock(), Lock::None);
+}
+
+#[test]
+fn reference_layers_are_saved_live_and_deleted() {
+    let mut d = Document::new(20, 20, &[INK]).unwrap();
+    let id = d.active_layer();
+    d.set_layer_reference(id, true).unwrap();
+    assert!(round_trip(&d).layer(id).unwrap().reference());
+    // A deleted one keeps its mark in history.
+    let (bytes, _) = deleted_locked_layer();
+    let mut d = Document::from_bytes(&bytes).unwrap();
+    d.undo(Chain::Layers).unwrap(); // the delete
+    assert!(d.layers()[1].reference());
+}
+
+#[test]
+fn version_4_files_load_with_no_reference_layers() {
+    // Version 4 blobs have a lock byte but no flags byte.
+    let (v5, at) = deleted_locked_layer();
+    let v4 = repack(&v5, |name, mut data| {
+        if name == "history.bin" {
+            data.remove(at + 1);
+        }
+        Some(data)
+    });
+    let v4 = with_manifest(&v4, |m| m["version"] = 4.into());
+    let mut d = Document::from_bytes(&v4).unwrap();
+    d.undo(Chain::Layers).unwrap();
+    assert_eq!(d.layers()[1].lock(), Lock::Full);
+    assert!(!d.layers()[1].reference());
+}
+
+#[test]
+fn rejects_unknown_layer_flags() {
+    let (bytes, at) = deleted_locked_layer();
+    let bad = repack(&bytes, |name, mut data| {
+        if name == "history.bin" {
+            data[at + 1] = 8; // (bits 0-2 are the mark and the role)
+        }
+        Some(data)
+    });
+    assert!(load_error(&bad).contains("unknown layer flags"));
+}
+
+#[test]
+fn a_colorize_session_is_saved_and_undoes_after_loading() {
+    let mut d = Document::new(40, 30, &[INK, RED, GOLD]).unwrap();
+    let lines = d.active_layer();
+    stroke(&mut d, (20, 0), (20, 29), 1);
+    d.set_layer_reference(lines, true).unwrap();
+    d.start_colorize().unwrap();
+    stroke(&mut d, (5, 5), (8, 5), 2); // a hint (on the hints layer)
+    d.colorize_preview(crate::ColorizeOptions::default())
+        .unwrap();
+    let mut loaded = round_trip(&d);
+    assert_same(&d, &loaded);
+    assert!(loaded.colorize_on());
+    // Applied after loading, then undone: the session's back, roles and all.
+    loaded
+        .apply_colorize(crate::ColorizeOptions::default())
+        .unwrap();
+    let mut again = round_trip(&loaded);
+    assert!(!again.colorize_on());
+    assert!(again.undo(Chain::Layers).unwrap());
+    assert!(again.colorize_on());
+    assert_eq!(again.layers().len(), 4);
+}
+
+#[test]
+fn a_history_that_would_break_a_colorize_session_is_refused() {
+    // A deleted layer, made a lone hints layer in history: undoing the
+    // delete would bring back a session of one. (Flags byte: bit 0 the
+    // reference mark, bits 1-2 the role; 1 is hints.)
+    let (bytes, at) = deleted_locked_layer();
+    let bad = repack(&bytes, |name, mut data| {
+        if name == "history.bin" {
+            data[at + 1] = 1 | 1 << 1;
+        }
+        Some(data)
+    });
+    let why = load_error(&bad);
+    assert!(why.contains("undo history: colorize layers"), "{why}");
+}
+
+#[test]
+fn a_broken_colorize_session_is_refused() {
+    let mut d = Document::new(40, 30, &[INK]).unwrap();
+    let lines = d.active_layer();
+    stroke(&mut d, (20, 0), (20, 29), 1);
+    d.set_layer_reference(lines, true).unwrap();
+    d.start_colorize().unwrap();
+    let bytes = d.to_bytes().unwrap();
+    // Order is preview, lines, blockers, hints: one role missing...
+    let bad = with_manifest(&bytes, |m| m["layers"][2]["role"] = serde_json::Value::Null);
+    assert!(
+        load_error(&bad).contains("colorize layers"),
+        "{}",
+        load_error(&bad)
+    );
+    // ...or one twice.
+    let bad = with_manifest(&bytes, |m| m["layers"][2]["role"] = "hints".into());
+    assert!(load_error(&bad).contains("colorize layers"));
 }
 
 #[test]
@@ -674,7 +780,7 @@ fn a_split_layer_saves_as_one_step() {
     assert!(again.redo(Chain::Layer(source)).unwrap());
     assert!(again.redo(Chain::Layers).unwrap());
     assert_eq!(again.layers().len(), 2);
-    assert_eq!(again.active_layer(), pieces[0]);
+    assert_eq!(again.active_layer(), pieces[1]);
 }
 
 #[test]

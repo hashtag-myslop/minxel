@@ -1,4 +1,4 @@
-# The `.minxel` file format, version 4
+# The `.minxel` file format, version 5
 
 This is the specification for minxel working files: documents saved with their
 palette, layers and full history. It's written so someone could read or write
@@ -72,7 +72,7 @@ own index, which is how undoing the removal brings them back.
 ```json
 {
   "format": "minxel",
-  "version": 4,
+  "version": 5,
   "width": 512,
   "height": 384,
   "palette": [
@@ -82,6 +82,7 @@ own index, which is how undoing the removal brings them back.
   ],
   "layers": [
     { "id": 1, "name": "sky", "visible": true, "lock": "alpha" },
+    { "id": 2, "name": "lines", "visible": true, "reference": true },
     { "id": 3, "name": "Layer 3", "visible": false }
   ],
   "activeLayer": 3,
@@ -90,16 +91,16 @@ own index, which is how undoing the removal brings them back.
 }
 ```
 
-| Field             | Meaning                                                                                                                                      |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`          | always `"minxel"`                                                                                                                            |
-| `version`         | format version; this document describes `3`. Readers must refuse versions they don't know.                                                   |
-| `width`, `height` | canvas size in pixels, 1–8192 each                                                                                                           |
-| `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`. Optional `replacedBy`: see the pixel model. |
-| `layers`          | live layers, **bottom first**. `id`s are unique positive integers. Optional `lock`: `"alpha"` or `"full"` (left out when unlocked).          |
-| `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                                                  |
-| `activeChain`     | no longer used; written for older readers, ignored when read (see below)                                                                     |
-| `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history                        |
+| Field             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`          | always `"minxel"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `version`         | format version; this document describes `5`. Readers must refuse versions they don't know.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `width`, `height` | canvas size in pixels, 1–8192 each                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `palette`         | slots 1, 2, 3… in order (array position + 1 = palette index), at most 255. `color` is `#rrggbb`. Optional `replacedBy`: see the pixel model.                                                                                                                                                                                                                                                                                                                                                             |
+| `layers`          | live layers, **bottom first**. `id`s are unique positive integers. Optional `lock`: `"alpha"` or `"full"` (left out when unlocked). Optional `reference`: `true` for a reference layer, lineart that fills can see from other layers (left out when not; version 5 on). Optional `role`: a colorize working layer, `"hints"`, `"blockers"` or `"flats"` (left out for an ordinary layer; version 5 on; a file has one of each, or none, and so must every state its layers history undoes or redoes to). |
+| `activeLayer`     | id of the layer that drawing goes to (must be a live layer)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `activeChain`     | no longer used; written for older readers, ignored when read (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `nextLayerId`     | the id the next new layer will get; greater than every layer id in the file, including deleted layers kept in history                                                                                                                                                                                                                                                                                                                                                                                    |
 
 `activeChain` named the history chain undo and redo acted on, until undo and
 redo came to name their chain (2026-12-28). It's still written, always as
@@ -180,11 +181,14 @@ tile entry    = varint n, (varint tile_index, tile slot) × n
 tile slot     = byte 0                         (the tile was empty)
               | byte 1, tile                   (the tile's contents)
 
-layer blob    = varint id, string name, bool visible, byte lock,
+layer blob    = varint id, string name, bool visible, byte lock, byte flags,
                 varint n, (varint tile_index, tile) × n   (non-empty tiles, increasing)
                 chain<tile entry>              (that layer's own history)
                 (lock: 0 none, 1 alpha, 2 full. Version 1 and 2 blobs
                  have no lock byte: those layers are unlocked)
+                (flags: bit 0 set for a reference layer; bits 1-2 a
+                 colorize role, 0 none, 1 hints, 2 blockers, 3 flats; other
+                 bits must be 0. Blobs before version 5 have no flags byte)
 ```
 
 Positions count layers from 0 at the bottom of the stack.
@@ -244,6 +248,8 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
 - `activeLayer` isn't a live layer;
 - a layer PNG isn't 8-bit indexed at the canvas size;
 - a layer's `lock` (manifest) or lock byte (layer blob) isn't one listed above;
+- a layer blob's flags byte has a bit set other than bits 0-2, or a
+  manifest `role` isn't one listed above;
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
   `palette.length + 1`;
 - a palette entry's `slot_index` is 0 or out of range, or a replacement
@@ -276,9 +282,10 @@ than they know, with a clear message, rather than guess. Additive, backward
 compatible changes (a new optional manifest field) may keep the version.
 Readers ignore unknown fields.
 
-| Version | Change                                                                                              |
-| ------- | --------------------------------------------------------------------------------------------------- |
-| 1       | the first format                                                                                    |
-| 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries |
-| 3       | layer locks: `lock` in the manifest's layers, and a lock byte in layer blobs                        |
-| 4       | grouped layers entries (tag 4, Group): one undo step for several layer changes                      |
+| Version | Change                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------- |
+| 1       | the first format                                                                                                  |
+| 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries               |
+| 3       | layer locks: `lock` in the manifest's layers, and a lock byte in layer blobs                                      |
+| 4       | grouped layers entries (tag 4, Group): one undo step for several layer changes                                    |
+| 5       | reference layers and colorize roles: `reference` and `role` in the manifest's layers, a flags byte in layer blobs |

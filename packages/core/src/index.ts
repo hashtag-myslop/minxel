@@ -28,6 +28,7 @@ export type {
 export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
 export type {
   Chain,
+  ColorizeOptions,
   DirtyTile,
   FillExtent,
   FillOptions,
@@ -35,11 +36,13 @@ export type {
   HistoryDepth,
   LayerInfo,
   LayerLock,
+  LayerRole,
   PaletteColor,
 } from "./document";
 export {
   MAX_BRUSH_SIZE,
   MAX_FILL_GAP,
+  MAX_SPECK,
   MAX_TIP_BOX_PX,
   MinxelDocument,
   randomSeed,

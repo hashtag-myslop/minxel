@@ -246,13 +246,24 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   below whatever the row holds. Each choice of two is one joined control in
   a shared border. A ⋯ at the bar's end opens the tool's panel, for
   settings too big for the bar. The fill tool is the
-  first: **layer · visible** (what it sees; the layer by default) and
+  first: **layer · visible · reference** (what it sees; the layer by
+  default; "reference" is the layers marked as lineart) and
   **connected · every pixel** (how far it reaches; connected by default),
   remembered in this browser. Its panel ("fill") repeats them in fuller
   words, holds **close gaps in lines** (off by default) with an **up to**
   size slider (2–32 px in twos, dimmed while off; both dimmed for "every pixel",
   which doesn't close gaps; owner, 2026-12-29), and is where pattern and
-  texture fills will go.
+  texture fills will go. A menu at its top starts **colorize: flats behind
+  lineart** (owner, 2026-12-29: a kind of fill, so it lives with the fill
+  tool, not the layer actions); starting puts the fill tool down so
+  colorize's bar shows, and the item is hidden while a session is on.
+
+  **Colorize's bar (2026-12-29)** takes the same place while a session is
+  on (the fill tool's instead while that's armed): **hints · blockers**
+  (which working layer you draw on), **preview** (shows the flats, kept up
+  to date as you draw), **apply · cancel**, and ⋯ for its panel: its own
+  **close gaps in lines** and **up to**, and **merge specks under** (0–256
+  px, 16 by default).
 
 **Second round (owner feedback, 2026-12-26):**
 
@@ -345,9 +356,19 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
   the selected layer's other actions over the list, a menu put away again
-  by choosing or by ⋯: **split by color** for now (one layer per color, in
-  its place; one undo step), duplicate and more later. Room to grow without
-  crowding the title bar.
+  by choosing or by ⋯: **use as reference (lineart)** / **stop using as
+  reference**, and **split by color** (one layer per color, in its place;
+  one undo step); duplicate and more later. Room to grow without
+  crowding the title bar. The menu follows the selection while it's open,
+  and closes with the panel.
+- **Colorize's working layers (2026-12-29):** hints, blockers and the flats
+  preview are highlighted (owner: different and temporary): the focus teal
+  down the row's edge, a tint of it, and a dashed outline. A session is
+  started from the fill tool's panel (it needs a reference layer).
+- **Reference layers (2026-12-29):** a small bookmark before the name marks
+  a reference layer (lineart that fills, and colorize, can see from other
+  layers). Only shown, not tapped: rows stay as they were, and making one
+  is in ⋯.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.

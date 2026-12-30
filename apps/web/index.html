@@ -131,6 +131,9 @@
     body.options-below #top-right { display: contents; }
     body.options-below .bar.right { grid-row: 1; grid-column: -2; }
     body.options-below .tool-options { grid-row: 2; grid-column: 1 / -1; justify-self: end; }
+    /* Below, on a phone, a bar may still be wider than the screen: it
+       wraps, from the right, so ⋯ (its panel) stays in reach. */
+    body.options-below .tool-options { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
     body.options-below #status { grid-row: 3; }
     /* The setting for the status line's info does nothing on narrow
        screens (it never shows there). */
@@ -291,14 +294,18 @@
       cursor: pointer;
       white-space: nowrap;
     }
-    .segments button[aria-checked="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    .segments button[aria-checked="true"],
+    .segments button[aria-pressed="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    /* Joined buttons that aren't a choice (colorize's apply · cancel) stand
+       apart by a hairline. */
+    .segments button + button:not([role]) { border-left: 1px solid var(--mx-slate); }
     /* Settings that go together, dimmed (and untouchable) as a whole when
        they don't apply. */
     .panel-group[inert] { opacity: 0.4; }
     /* Dimmed once, not twice: inside a dimmed group, a disabled slider
        would dim itself again (its own 0.4), to about 0.16. */
     .panel-group[inert] mx-range[disabled] { opacity: 1; }
-    #fill-gap-size { padding: 0 8px 6px; }
+    #fill-gap-size, #colorize-gap-size, #colorize-specks { padding: 0 8px 6px; }
     .panel-note {
       margin: 8px;
       font-family: var(--mx-font-small);
@@ -716,12 +723,31 @@
         <div class="segments" role="radiogroup" aria-label="what the fill sees">
           <button role="radio" data-setting="fillSource" data-value="layer" title="find the area in the selected layer">layer</button>
           <button role="radio" data-setting="fillSource" data-value="visible" title="find the area in all visible layers">visible</button>
+          <button role="radio" data-setting="fillSource" data-value="reference" title="find the area in the reference layers (lineart: layers ⋯)">reference</button>
         </div>
         <div class="segments" role="radiogroup" aria-label="how far the fill reaches">
           <button role="radio" data-setting="fillExtent" data-value="connected" title="fill the connected area">connected</button>
           <button role="radio" data-setting="fillExtent" data-value="everywhere" title="fill every pixel of the color">every pixel</button>
         </div>
         <mx-icon-button class="tool-more" data-panel="fill" icon="more" quiet label="fill settings"></mx-icon-button>
+      </div>
+      <!-- Colorize (owner, 2026-12-29), while a session is on: which working
+           layer you draw on, the preview, finishing it, and ⋯ for its
+           settings. Its own handlers (interface.ts, "colorize"), not tool
+           settings: these act on the drawing. -->
+      <div class="tool-options bar glass" id="colorize-bar" data-tool="colorize" hidden>
+        <div class="segments" role="radiogroup" aria-label="what you draw on">
+          <button role="radio" data-colorize-layer="hints" title="draw hints: scribble a color into each area to fill">hints</button>
+          <button role="radio" data-colorize-layer="blockers" title="draw blockers: lines that close gaps, gone when applied">blockers</button>
+        </div>
+        <div class="segments">
+          <button id="colorize-preview" aria-pressed="false" title="show the flats as they'd be (kept up to date as you draw)">preview</button>
+        </div>
+        <div class="segments">
+          <button id="colorize-apply" title="make the flats a layer, and finish">apply</button>
+          <button id="colorize-cancel" title="finish without flats">cancel</button>
+        </div>
+        <mx-icon-button class="tool-more" data-panel="colorize" icon="more" quiet label="colorize settings"></mx-icon-button>
       </div>
       <!-- What you draw with. -->
       <div class="bar right">
@@ -801,11 +827,18 @@
   </mx-panel>
 
   <!-- The fill tool's settings, from ⋯ on its options bar: room for the
-       ones too big for the bar (pattern fills, later). -->
+       ones too big for the bar (pattern fills, later), and colorize. -->
   <mx-panel id="fill-panel" heading="fill">
+    <!-- What the fill tool starts (colorize: flats behind lineart, all at
+         once), above its settings like the settings panel's menu
+         (interface.ts, "colorize"). Hidden while a session is on. -->
+    <mx-menu id="fill-menu"></mx-menu>
     <!-- Switches for its bar's choices: the setting, and its value when on
          and off (interface.ts). -->
     <mx-toggle data-setting="fillSource" data-on="visible" data-off="layer" label="see all visible layers"></mx-toggle>
+    <!-- (Two switches for one three-way setting: each is on for its own
+         choice; turning either off goes back to the selected layer.) -->
+    <mx-toggle data-setting="fillSource" data-on="reference" data-off="layer" label="see reference layers (lineart)"></mx-toggle>
     <mx-toggle data-setting="fillExtent" data-on="everywhere" data-off="connected" label="every pixel of the color"></mx-toggle>
     <!-- Closing gaps (owner, 2026-12-29): a lineart with small breaks still
          holds the fill in. Connected fills only: dimmed for "every pixel".
@@ -815,6 +848,20 @@
       <mx-range id="fill-gap-size" label="up to" min="2" step="2" unit="px"></mx-range>
     </div>
     <p class="panel-note">Pattern and texture fills will live here.</p>
+  </mx-panel>
+
+  <!-- Colorize's settings, from ⋯ on its bar (interface.ts). -->
+  <mx-panel id="colorize-panel" heading="colorize">
+    <p class="panel-note">Scribble a color into each area on the hints layer; draw blockers where
+      the lineart leaves a gap. Areas with no hint get palette colors. The lineart is the
+      reference layers (layers ⋯).</p>
+    <div class="panel-group">
+      <mx-toggle id="colorize-gaps-toggle" label="close gaps in lines"></mx-toggle>
+      <mx-range id="colorize-gap-size" label="up to" min="2" step="2" unit="px"></mx-range>
+    </div>
+    <!-- Areas with no hint smaller than this merge into their neighbors
+         (hatching, tiny gaps between strokes). -->
+    <mx-range id="colorize-specks" label="merge specks under" min="0" max="256" step="1" unit="px"></mx-range>
   </mx-panel>
 
   <input type="file" id="file-input" hidden>

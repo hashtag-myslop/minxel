@@ -27,7 +27,8 @@
 
 use minxel_core::brush::{Brush, Sample};
 use minxel_core::{
-    Chain, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock, MAX_FILL_GAP, Rgb,
+    Chain, ColorizeOptions, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock,
+    MAX_FILL_GAP, MAX_SPECK, Rgb,
 };
 use wasm_bindgen::prelude::*;
 
@@ -83,6 +84,12 @@ pub fn max_fill_gap() -> f64 {
     MAX_FILL_GAP as f64
 }
 
+/// The biggest specks colorize merges, in pixels (1024).
+#[wasm_bindgen(js_name = maxSpeck)]
+pub fn max_speck() -> f64 {
+    MAX_SPECK as f64
+}
+
 /// The largest brush `size` the engine accepts, in document pixels (1024).
 #[wasm_bindgen(js_name = maxBrushSize)]
 pub fn max_brush_size() -> f64 {
@@ -129,6 +136,16 @@ fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
     // Finite and whole, so `as i64` is exact (huge values saturate, and the
     // range check below rejects them).
     T::try_from(value as i64).map_err(|_| invalid(what, value))
+}
+
+/// Colorize's options from JS numbers: whole and in range are the engine's
+/// to check (it refuses too-big ones); here, only that they're numbers it
+/// can hold.
+fn colorize_options(close_gaps: f64, specks: f64) -> Result<ColorizeOptions, JsError> {
+    Ok(ColorizeOptions {
+        close_gaps: int(close_gaps, "gap size")?,
+        specks: int(specks, "speck size")?,
+    })
 }
 
 /// The error for a rejected number, written the way JS would print it.
@@ -411,6 +428,69 @@ impl WasmDocument {
         self.inner.set_layer_lock(layer_id(id)?, lock).map_err(js)
     }
 
+    /// 1 = a reference layer (`Layer::reference`), 0 = not.
+    #[wasm_bindgen(js_name = layerReferences)]
+    pub fn layer_references(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.reference() as u8)
+            .collect()
+    }
+
+    /// Each layer's colorize role: 0 none, 1 hints, 2 blockers, 3 flats
+    /// (`Role::code`).
+    #[wasm_bindgen(js_name = layerRoles)]
+    pub fn layer_roles(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.role().code())
+            .collect()
+    }
+
+    // ----- colorize (see the engine's `colorize` module) -------------------
+
+    #[wasm_bindgen(js_name = colorizeOn)]
+    pub fn colorize_on(&self) -> bool {
+        self.inner.colorize_on()
+    }
+
+    #[wasm_bindgen(js_name = startColorize)]
+    pub fn start_colorize(&mut self) -> Result<(), JsError> {
+        self.inner.start_colorize().map_err(js)
+    }
+
+    /// `close_gaps`: as a fill's (0 to `MAX_FILL_GAP`); `specks`: unhinted
+    /// areas smaller than this many pixels merge (0 to `MAX_SPECK`).
+    #[wasm_bindgen(js_name = colorizePreview)]
+    pub fn colorize_preview(&mut self, close_gaps: f64, specks: f64) -> Result<(), JsError> {
+        let options = colorize_options(close_gaps, specks)?;
+        self.inner.colorize_preview(options).map_err(js)
+    }
+
+    /// The new layer's id.
+    #[wasm_bindgen(js_name = applyColorize)]
+    pub fn apply_colorize(&mut self, close_gaps: f64, specks: f64) -> Result<u32, JsError> {
+        let options = colorize_options(close_gaps, specks)?;
+        self.inner
+            .apply_colorize(options)
+            .map(|id| id.0)
+            .map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = cancelColorize)]
+    pub fn cancel_colorize(&mut self) -> Result<(), JsError> {
+        self.inner.cancel_colorize().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = setLayerReference)]
+    pub fn set_layer_reference(&mut self, id: f64, reference: bool) -> Result<(), JsError> {
+        self.inner
+            .set_layer_reference(layer_id(id)?, reference)
+            .map_err(js)
+    }
+
     #[wasm_bindgen(js_name = activeLayer)]
     pub fn active_layer(&self) -> u32 {
         self.inner.active_layer().0
@@ -512,6 +592,7 @@ impl WasmDocument {
         let source = match source {
             "layer" => FillSource::Layer,
             "visible" => FillSource::Visible,
+            "reference" => FillSource::Reference,
             other => return Err(JsError::new(&format!("unknown fill source: {other:?}"))),
         };
         let extent = match extent {
