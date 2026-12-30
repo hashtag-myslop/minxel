@@ -27,6 +27,7 @@ export type {
 } from "./brush";
 export { decodeTexels, encodeTexels, MAX_TEXTURE_SCALE, MAX_TEXTURE_SIDE } from "./brush";
 export type {
+  Affine,
   Chain,
   ColorizeOptions,
   DirtyTile,
@@ -38,6 +39,9 @@ export type {
   LayerLock,
   LayerRole,
   PaletteColor,
+  PixelRect,
+  Point,
+  SelectMode,
 } from "./document";
 export {
   MAX_BRUSH_SIZE,

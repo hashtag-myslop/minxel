@@ -55,12 +55,30 @@ The order isn't decided: pick from here.
 
 ### Tools
 
-- **Select and transform**: select part of a layer, then move, scale,
-  rotate or flip it (or a whole layer). Still to design:
-  - how a selection is shown and stored;
-  - whether a transform is one undo step;
-  - pixel-art-safe resampling;
-  - how it treats locked layers.
+- **Select and transform**: built (feat/transform), being tested. Your
+  answers (2026-12-30) are how it works:
+  - Crawling ants around the selection, a thin dark wash over the rest.
+  - A transform has its own undo and redo while you work it (the side
+    bar's buttons, the finger taps and ⌘Z step through it); done makes it
+    one undo step on the layer.
+  - Locked layers (either lock) can't be transformed; the selection stays
+    when you unlock, change layers or hide one.
+  - Resampling (my call): nearest neighbor from the original pixels. No new
+    colors ever; flips, quarter turns and whole-pixel moves are exact.
+  - Undoing a finished transform brings its selection back with the
+    pixels (redo moves both again).
+  - Anything else done during a transform (another tool or layer, a
+    palette edit, ⌘A, saving) finishes it first, keeping it.
+  - Still open:
+    - Should drawing and filling stay inside the selection? (Now they
+      ignore it.)
+    - Faster transforms on big canvases: a whole painted 8192-wide layer
+      takes about 0.4 s a placement and about 200 MB while transforming.
+      Moves could copy rows instead of resampling; empty areas could cost
+      nothing.
+    - Cut, copy, paste, and delete what's selected.
+    - Smoother pixel-art rotation (RotSprite-style) for odd angles.
+    - A magic wand (select by color).
 
 ### Navigation
 
@@ -77,6 +95,9 @@ Built, being tested:
 - An optional background color: the drawing starts with a layer named
   "Background" at the bottom, filled with that color, under the usual
   empty "Layer 1".
+  - Done (feat/transform): Background is a "layer 0". New layers are
+    numbered one past the highest "Layer N", so after "Layer 1" comes
+    "Layer 2".
 
 Later: once palettes can be saved, import one from a file or pick one
 from the library.

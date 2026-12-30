@@ -43,6 +43,8 @@ pub(crate) mod history;
 pub mod layer;
 pub mod palette;
 pub mod raster;
+pub mod selection;
+pub mod transform;
 
 // Test-only: a counting allocator so tests can measure real memory use.
 #[cfg(test)]
@@ -56,6 +58,8 @@ pub use error::{Error, LayerAction};
 pub use flood::{FillExtent, FillOptions, FillSource, MAX_FILL_GAP};
 pub use layer::{LayerId, Lock};
 pub use palette::Rgb;
+pub use selection::{SelectMode, Selection};
+pub use transform::{Affine, Rect};
 
 /// The version of this crate, taken from Cargo.toml at compile time.
 ///

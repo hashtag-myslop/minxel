@@ -41,7 +41,7 @@ import {
   type Toggle,
 } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
-import { createInterface, drawingHistory } from "./interface";
+import { createInterface } from "./interface";
 import {
   currentId,
   type DocData,
@@ -68,7 +68,9 @@ import {
   screenSize,
 } from "./new-drawing";
 import { PreviewSource } from "./preview-source";
+import { Overlay, SelectDrag } from "./selection-tools";
 import { indexedDbTextures } from "./texture-store";
+import type { Drag } from "./transform-session";
 
 /** Autosave this long after the document stops changing. */
 const AUTOSAVE_DELAY_MS = 1000;
@@ -170,9 +172,23 @@ async function main() {
 
   // ----- panel actions ------------------------------------------------------
 
-  /** Run an action, report engine errors, then refresh the panels. */
-  function act(action: () => void) {
+  /**
+   * Keep a transform in progress (interface.ts; set once the interface
+   * exists). A transform is one edit until done, and the engine refuses
+   * nearly everything else meanwhile, so `act` keeps it first (owner,
+   * 2026-12-30: changing layers, palette edits, ⌘A… just finish it, as
+   * picking another tool does).
+   */
+  let keepTransform = () => {};
+
+  /**
+   * Run an action, report engine errors, then refresh the panels. A
+   * transform in progress is kept first (`keepTransform`), unless the
+   * action is part of it (`partOfTransform`: a drag on its box ending).
+   */
+  function act(action: () => void, partOfTransform = false) {
     if (switching) return; // leaving this drawing: changes now would be lost
+    if (!partOfTransform) keepTransform();
     try {
       action();
       $("error").textContent = "";
@@ -206,6 +222,7 @@ async function main() {
         download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
       }),
   });
+  keepTransform = () => ui.finishTransform(true);
   // What the stored brush library held that couldn't be used: say so
   // beside any drawing problem (the list says if a backup was kept).
   if (ui.libraryProblems.length > 0) {
@@ -228,6 +245,7 @@ async function main() {
    */
   async function switchTo(pick: () => Promise<string>) {
     if (switching) return; // a second tap: already on the way
+    ui.finishTransform(true); // a transform in progress is kept
     if (doc.isEditing) {
       $("notice").textContent = "finish the stroke first, then try again";
       return;
@@ -507,13 +525,46 @@ async function main() {
     if (e.metaKey || e.ctrlKey) {
       if (key === "z") {
         e.preventDefault();
-        // The drawing's history, as the gestures (`drawingHistory`).
-        act(() => (e.shiftKey ? doc.redo(drawingHistory(doc)) : doc.undo(drawingHistory(doc))));
+        // The drawing's history, as the gestures (or a transform's steps).
+        ui.stepDrawing(e.shiftKey);
       } else if (key === "y") {
         e.preventDefault();
-        act(() => doc.redo(drawingHistory(doc)));
+        ui.stepDrawing(true);
+      } else if (key === "a") {
+        e.preventDefault(); // (not the page's text)
+        act(() => doc.selectAll());
+      } else if (key === "d") {
+        e.preventDefault(); // (not a bookmark)
+        act(() => doc.selectNone());
+      } else if (key === "i" && e.shiftKey) {
+        e.preventDefault();
+        act(() => doc.invertSelection());
       }
       return;
+    }
+    // A transform: Enter keeps it, Escape puts it back, arrows nudge it a
+    // pixel (with shift, ten).
+    const t = ui.transform;
+    if (t) {
+      const step = e.shiftKey ? 10 : 1;
+      const nudges: Record<string, [number, number]> = {
+        arrowleft: [-step, 0],
+        arrowright: [step, 0],
+        arrowup: [0, -step],
+        arrowdown: [0, step],
+      };
+      const nudge = nudges[key];
+      if (key === "enter" || key === "escape") {
+        e.preventDefault();
+        ui.finishTransform(key === "enter");
+        return;
+      }
+      if (nudge && !stroke) {
+        e.preventDefault();
+        t.nudge(...nudge);
+        ui.render();
+        return;
+      }
     }
     const center = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 };
     if (key === " ") {
@@ -561,9 +612,11 @@ async function main() {
     pointerId: number;
     startTime: number;
     fromTouch: boolean;
-    kind: "brush" | "fill" | "fill on lift";
+    kind: "brush" | "fill" | "fill on lift" | "drag";
     /** Where a `fill on lift` landed (document pixels). */
     at?: Point;
+    /** A `drag`'s: a select tool's shape, or a transform's handle. */
+    drag?: Drag;
   } | null = null;
   /** Fingers currently down (canvas-local positions), for navigation gestures. */
   const touches = new Map<number, Point>();
@@ -621,9 +674,31 @@ async function main() {
     };
   };
 
+  /** How many document pixels one CSS pixel spans now (for handle sizes). */
+  const docPerCss = () => 1 / renderer.viewport.scale;
+
   function startStroke(e: PointerEvent, fromTouch: boolean) {
     if (switching) return; // leaving this drawing: nothing more gets saved
     const base = { pointerId: e.pointerId, startTime: e.timeStamp, fromTouch };
+    // A transform in progress: the press works its box.
+    const transform = ui.transform;
+    if (transform) {
+      const p = renderer.screenToDoc(e.clientX, e.clientY);
+      stroke = { ...base, kind: "drag", drag: transform.press(p, docPerCss()) };
+      return;
+    }
+    // The select tool: the press drags out a shape (shift adds to the
+    // selection, alt takes from it, whatever the bar says).
+    const select = ui.select;
+    if (select) {
+      const p = renderer.screenToDoc(e.clientX, e.clientY);
+      const mode = e.shiftKey ? "add" : e.altKey ? "subtract" : select.mode;
+      const drag = new SelectDrag(select.shape, p, docPerCss(), (result) =>
+        ui.applySelection(result, mode),
+      );
+      stroke = { ...base, kind: "drag", drag };
+      return;
+    }
     if (ui.fill) {
       const p = renderer.screenToDoc(e.clientX, e.clientY);
       const at = { x: Math.floor(p.x), y: Math.floor(p.y) };
@@ -673,6 +748,7 @@ async function main() {
     const s = stroke;
     stroke = null;
     if (!s) return;
+    // (A drag ending may be a transform's own: it doesn't end the transform.)
     act(() => {
       switch (s.kind) {
         case "fill on lift":
@@ -683,11 +759,14 @@ async function main() {
           if (cancel) doc.cancelEdit();
           else doc.endEdit();
           break;
+        case "drag":
+          s.drag?.end(cancel);
+          break;
         case "brush":
           if (cancel) doc.cancelStroke();
           else doc.endStroke();
       }
-    });
+    }, true);
   }
 
   /**
@@ -770,6 +849,11 @@ async function main() {
 
   canvas.addEventListener("pointermove", (e) => {
     if (stroke && e.pointerId === stroke.pointerId) {
+      if (stroke.kind === "drag") {
+        const p = renderer.screenToDoc(e.clientX, e.clientY);
+        stroke.drag?.move(p, { shift: e.shiftKey });
+        return;
+      }
       if (stroke.kind !== "brush") return; // a fill happens at one point; moving adds nothing
       // All samples since the last event, not just the latest (see the pen test spike).
       const events = e.getCoalescedEvents?.() ?? [];
@@ -836,8 +920,8 @@ async function main() {
     if (isTap) {
       renderer.viewport.setState(g.view);
       // Two fingers undo, three redo: the drawing's history only.
-      if (g.maxFingers === 2) act(() => doc.undo(drawingHistory(doc)));
-      else if (g.maxFingers === 3) act(() => doc.redo(drawingHistory(doc)));
+      if (g.maxFingers === 2) ui.stepDrawing(false);
+      else if (g.maxFingers === 3) ui.stepDrawing(true);
     } else if (g && (focus || g.interruptedSnap)) {
       // A pinch that decisively zoomed out past "fit" snaps near where it
       // ended. A gesture that grabbed the canvas mid-glide (even a one-finger
@@ -887,8 +971,25 @@ async function main() {
   // ----- frame loop -----------------------------------------------------------
 
   let shownViewVersion = -1;
+  const overlay = new Overlay($<HTMLCanvasElement>("overlay"));
   function tick() {
+    // A transform drag's latest position, placed before drawing, so the
+    // pixels and the box (the overlay, below) move in the same frame.
+    ui.transform?.flush();
     renderer.frame();
+    // The select and transform tools' overlay: the shape being dragged
+    // out, or a transform's box. (Cleared once when there's neither.)
+    const transform = ui.transform;
+    const drag = stroke?.kind === "drag" ? stroke.drag : undefined;
+    overlay.draw(
+      {
+        box: transform
+          ? { corners: transform.corners(), handles: transform.handles(docPerCss()) }
+          : undefined,
+        outline: drag instanceof SelectDrag ? drag.outline() : undefined,
+      },
+      (p) => renderer.viewport.toScreen(p),
+    );
     // Autosave: restart the countdown whenever the document changes, so the
     // save happens once things have been quiet for a moment.
     if (doc.revision !== seenRevision) {
@@ -1007,8 +1108,10 @@ async function main() {
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "hidden") return;
-    // Mid-stroke? Keep what's drawn so far: finish the stroke, then save.
+    // Mid-stroke? Keep what's drawn so far: finish the stroke (and a
+    // transform: the page may not come back), then save.
     finishStroke(false);
+    ui.finishTransform(true);
     autosave();
   });
   // Backup for browsers that unload without a visibility change.

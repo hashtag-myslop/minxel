@@ -101,6 +101,42 @@ describe("MinxelDocument", () => {
     ).toThrow();
   });
 
+  it("selects, and transforms what's selected as one undo step", () => {
+    const doc = newDoc();
+    const layer = { kind: "layer", layerId: doc.activeLayer } as const;
+    doc.beginEdit();
+    doc.setPixel(1, 1, 2);
+    doc.setPixel(2, 1, 1);
+    doc.endEdit();
+    expect(doc.selectionMask()).toBeNull();
+    const v = doc.selectionVersion;
+    doc.selectRect({ x: 1, y: 1 }, { x: 2, y: 2 }); // just (1, 1)
+    expect(doc.selectionVersion).not.toBe(v);
+    expect(doc.selectionBounds()).toEqual({ x: 1, y: 1, width: 1, height: 1 });
+    expect(doc.selectionMask()?.[1 * 16 + 1]).toBe(255);
+    expect(doc.beginTransform()).toEqual({ x: 1, y: 1, width: 1, height: 1 });
+    expect(doc.isTransforming).toBe(true);
+    doc.setTransform({ a: 1, b: 0, c: 0, d: 1, e: 4, f: 2 });
+    expect(doc.colorAt(5, 3)).toBe(2);
+    expect(doc.colorAt(1, 1)).toBe(0);
+    expect(doc.colorAt(2, 1)).toBe(1); // not selected: stays
+    expect(() => doc.setTransform({ a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 })).toThrow();
+    expect(doc.commitTransform()).toBe(true);
+    expect(doc.selectionBounds()).toEqual({ x: 5, y: 3, width: 1, height: 1 });
+    expect(doc.undo(layer)).toBe(true);
+    expect(doc.colorAt(1, 1)).toBe(2);
+    // A lasso, then nothing.
+    doc.selectPolygon([
+      { x: 0, y: 0 },
+      { x: 4, y: 0 },
+      { x: 0, y: 4 },
+    ]);
+    expect(doc.selectionBounds()).toEqual({ x: 0, y: 0, width: 3, height: 3 });
+    doc.selectNone();
+    expect(doc.selectionBounds()).toBeNull();
+    doc.dispose();
+  });
+
   it("fills a region, seeing one layer or all visible ones", () => {
     const doc = newDoc(); // 16×8
     // A vertical ink line down column 8 on the first layer.

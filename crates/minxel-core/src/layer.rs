@@ -35,6 +35,7 @@ use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::palette::PaintMask;
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, TileSlot};
+use crate::selection::Selection;
 
 /// `draw_line` rejects any endpoint with an x or y beyond ±this value. Such
 /// values can only be bugs, and would make the line loop for a very long time.
@@ -176,6 +177,21 @@ pub(crate) struct TileEdit {
     /// read by the app whenever it redraws its buttons), which without this
     /// would compare every pixel of every tile the entry touched, each time.
     keeps_paint: Cell<Option<(PaintMask, bool)>>,
+    /// For a transform's entry: the selection before it and after it, so
+    /// undoing it brings the selection back as well as the pixels, and
+    /// redoing moves it again (owner, 2026-12-30). The document applies
+    /// it (`Document::step`): the selection is the document's. Boxed, as
+    /// most entries have none. Not saved: selections never are, so after a
+    /// reload the entry undoes the pixels only.
+    pub(crate) selection: Option<Box<SelectionSides>>,
+}
+
+/// A transform's selection on either side of its history entry (`None`:
+/// nothing selected).
+#[derive(Debug)]
+pub(crate) struct SelectionSides {
+    pub(crate) before: Option<Selection>,
+    pub(crate) after: Option<Selection>,
 }
 
 impl TileEdit {
@@ -183,6 +199,7 @@ impl TileEdit {
         TileEdit {
             tiles,
             keeps_paint: Cell::new(None),
+            selection: None,
         }
     }
 
@@ -619,6 +636,68 @@ impl Layer {
         Ok(())
     }
 
+    /// Change pixels of one tile, for a transform (`crate::transform`):
+    /// `change(x, y, value)` is asked about each of the tile's pixels on
+    /// the canvas (canvas coordinates, and its value now) and returns the
+    /// new value, or `None` to leave it. The tile is saved before its first
+    /// change, for the pending edit (commit or cancel), and in `also` if
+    /// given (the transform's own record of what a placement covered).
+    /// Locks aren't checked here: transforms refuse locked layers outright.
+    /// Only during an edit (a transform is one): without one, a bug, it
+    /// asserts in debug builds and does nothing in release.
+    pub(crate) fn edit_tile(
+        &mut self,
+        tile: usize,
+        mut also: Option<&mut BTreeMap<usize, TileSlot>>,
+        mut change: impl FnMut(u32, u32, u8) -> Option<u8>,
+    ) {
+        debug_assert!(self.pending.is_some(), "edit_tile outside an edit");
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        let (width, height) = (self.raster.width(), self.raster.height());
+        let size = TILE_SIZE;
+        let tiles_x = self.raster.tiles_x();
+        let (ox, oy) = (
+            (tile as u32 % tiles_x) * size,
+            (tile as u32 / tiles_x) * size,
+        );
+        let mut saved = false;
+        // Only the part of the tile on the canvas (edge tiles run past it).
+        for y in oy..(oy + size).min(height) {
+            for x in ox..(ox + size).min(width) {
+                let offset = ((y - oy) * size + (x - ox)) as usize;
+                let now = self.raster.tile(tile).map_or(0, |t| t[offset]);
+                let Some(value) = change(x, y, now) else {
+                    continue;
+                };
+                if value == now {
+                    continue;
+                }
+                if !saved {
+                    let slot = self.raster.tile_slot(tile);
+                    pending.tiles.entry(tile).or_insert_with(|| slot.clone());
+                    if let Some(also) = also.as_deref_mut() {
+                        also.entry(tile).or_insert_with(|| slot.clone());
+                    }
+                    saved = true;
+                }
+                self.raster.set(tile, offset, value);
+            }
+        }
+    }
+
+    /// Put each tile in `saved` back as it holds it, emptying it: undoing a
+    /// transform's last placement (see `edit_tile`). Within the pending
+    /// edit, which saved these tiles' originals when they were first
+    /// changed (so cancelling it restores them too).
+    pub(crate) fn put_back(&mut self, saved: &mut BTreeMap<usize, TileSlot>) {
+        debug_assert!(self.pending.is_some(), "put_back outside an edit");
+        for (index, mut slot) in std::mem::take(saved) {
+            self.raster.swap_tile(index, &mut slot);
+        }
+    }
+
     /// Tiles changed since the last call. See `Raster::take_dirty`.
     pub(crate) fn take_dirty_tiles(&mut self) -> Vec<usize> {
         self.raster.take_dirty()
@@ -632,6 +711,29 @@ impl Layer {
 
     pub(crate) fn redo(&mut self) -> bool {
         self.history.redo(&mut self.raster)
+    }
+
+    /// Attach a transform's selection sides to the newest entry (the
+    /// transform's, just recorded by `end_edit`).
+    pub(crate) fn set_newest_selection(&mut self, sides: SelectionSides) {
+        if let Some(entry) = self.history.newest_mut() {
+            entry.selection = Some(Box::new(sides));
+        }
+    }
+
+    /// The selection the entry just undone (`undo`) or redone wants, if it
+    /// is a transform's: its before or after side. (`Some(None)`: nothing
+    /// selected.)
+    pub(crate) fn stepped_selection(&self, undone: bool) -> Option<Option<Selection>> {
+        let (undo, redo) = self.history.stacks();
+        // An undone entry has moved to the redo stack; a redone one back.
+        let entry = if undone { redo.last() } else { undo.last() }?;
+        let sides = entry.selection.as_ref()?;
+        Some(if undone {
+            sides.before.clone()
+        } else {
+            sides.after.clone()
+        })
     }
 }
 

@@ -579,6 +579,105 @@ export class MinxelDocument {
     return this.#wasm.isEditing();
   }
 
+  // ----- selection ------------------------------------------------------------
+  //
+  // Which pixels are selected: the document's, not a layer's, so it stays
+  // while layers are selected, locked or unlocked. How the user is working,
+  // like the view: not history, not saved. Refused (throws) mid-edit.
+
+  /**
+   * Select the rectangle between two corners (pixel edges, canvas pixels,
+   * rounded to whole pixels), combined with the selection by `mode`.
+   */
+  selectRect(from: Point, to: Point, mode: SelectMode = "replace"): void {
+    this.#wasm.selectRect(from.x, from.y, to.x, to.y, mode);
+  }
+
+  /**
+   * Select the pixels whose centers are inside a polygon (a lasso's path,
+   * canvas pixels, closed back to its start; a path that crosses itself
+   * leaves out what it crosses twice), combined by `mode`.
+   */
+  selectPolygon(points: readonly Point[], mode: SelectMode = "replace"): void {
+    this.#wasm.selectPolygon(Float64Array.from(points.flatMap((p) => [p.x, p.y])), mode);
+  }
+
+  selectAll(): void {
+    this.#wasm.selectAll();
+  }
+
+  selectNone(): void {
+    this.#wasm.selectNone();
+  }
+
+  /** Select what isn't, unselect what is (nothing selected: everything). */
+  invertSelection(): void {
+    this.#wasm.invertSelection();
+  }
+
+  /** The selection's bounds, or null for nothing selected. */
+  selectionBounds(): PixelRect | null {
+    return rectOf(this.#wasm.selectionBounds());
+  }
+
+  /**
+   * The selection, one byte per canvas pixel (255 selected, 0 not), rows
+   * top to bottom; null for nothing selected. For a renderer's mask: read
+   * it again when `selectionVersion` changes.
+   */
+  selectionMask(): Uint8Array | null {
+    const mask = this.#wasm.selectionMask();
+    return mask.length > 0 ? mask : null;
+  }
+
+  /** Bumped whenever the selection changes. */
+  get selectionVersion(): number {
+    return this.#wasm.selectionVersion();
+  }
+
+  // ----- transforms -----------------------------------------------------------
+  //
+  // `beginTransform` lifts the selected pixels of the active layer (the whole
+  // layer with nothing selected); `setTransform` places them by a map, as
+  // often as they move; `commitTransform` keeps the result as one undo step
+  // on the layer (the selection moving along), `cancelTransform` puts it all
+  // back. In between the document is mid-edit: most else is refused.
+
+  /**
+   * Start a transform. Returns the rectangle lifted (the selection's
+   * bounds, or the layer's painted pixels'), for the host's handles. Throws
+   * on a hidden, locked or group layer, or an empty layer with nothing
+   * selected.
+   */
+  beginTransform(): PixelRect {
+    const rect = rectOf(this.#wasm.beginTransform());
+    if (!rect) throw new Error("beginTransform returned no rectangle");
+    return rect;
+  }
+
+  /**
+   * Place the lifted pixels by `m` (canvas pixels to canvas pixels: the
+   * identity leaves them where they were). Nearest neighbor: no new
+   * colors, and flips, quarter turns and whole-pixel moves come out exact.
+   * Throws for a map that squashes them flat or isn't numbers.
+   */
+  setTransform(m: Affine): void {
+    this.#wasm.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+  }
+
+  /** Keep the transform. Returns whether any pixel changed. */
+  commitTransform(): boolean {
+    return this.#wasm.commitTransform();
+  }
+
+  cancelTransform(): void {
+    this.#wasm.cancelTransform();
+  }
+
+  get isTransforming(): boolean {
+    return this.#wasm.isTransforming();
+  }
+
   // ----- history ------------------------------------------------------------
 
   /**
@@ -795,6 +894,47 @@ export class MinxelDocument {
  */
 export function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
+}
+
+/** A point in canvas pixels. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/** A rectangle of whole canvas pixels. */
+export interface PixelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * How a new selection shape combines with what's selected: the shape
+ * alone, the two together, or the selection without the shape.
+ */
+export type SelectMode = "replace" | "add" | "subtract";
+
+/**
+ * A map of the plane, (x, y) → (a·x + c·y + e, b·x + d·y + f): the six
+ * numbers of a 2D canvas transform or `DOMMatrix`, in that order.
+ */
+export interface Affine {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+/** `[x, y, width, height]` from the engine, or null for an empty array. */
+function rectOf(r: Uint32Array): PixelRect | null {
+  const [x, y, width, height] = r;
+  return x === undefined || y === undefined || width === undefined || height === undefined
+    ? null
+    : { x, y, width, height };
 }
 
 /** A fill's choices (`MinxelDocument.fill`), as the engine's `FillOptions`. */

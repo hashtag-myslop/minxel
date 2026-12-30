@@ -96,6 +96,12 @@ impl<E> History<E> {
     }
 
     /// The undo and redo stacks, oldest entry first. Used when saving.
+    /// The newest undo entry, to add to it (a transform's selection, once
+    /// its edit is recorded: `Layer::set_newest_selection`).
+    pub(crate) fn newest_mut(&mut self) -> Option<&mut E> {
+        self.undo.last_mut()
+    }
+
     pub(crate) fn stacks(&self) -> (&[E], &[E]) {
         (&self.undo, &self.redo)
     }

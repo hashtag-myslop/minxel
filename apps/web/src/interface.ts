@@ -27,6 +27,7 @@ import {
   MAX_SPECK,
   type MinxelCore,
   type MinxelDocument,
+  type SelectMode,
 } from "@minxel/core";
 import type { Renderer } from "@minxel/render";
 import {
@@ -62,8 +63,10 @@ import {
   shortcutBrush,
 } from "./hotbar";
 import type { PreviewSource } from "./preview-source";
+import type { SelectResult, SelectShape } from "./selection-tools";
 import { fitThumbnail } from "./thumbnail-fit";
 import { TipPreview } from "./tip-preview";
+import { TransformSession } from "./transform-session";
 
 /**
  * The history the drawing's own undo controls act on: the active layer's
@@ -133,6 +136,32 @@ export interface Interface {
    * isn't armed.
    */
   readonly fill: FillOptions | null;
+  /**
+   * The select tool, if it's armed: a press on the canvas drags out
+   * `shape`, combined with the selection by `mode`. Null when it isn't.
+   */
+  readonly select: { shape: SelectShape; mode: SelectMode } | null;
+  /**
+   * The transform in progress, if any: presses on the canvas work its box
+   * (transform-session.ts). Null when there isn't one.
+   */
+  readonly transform: TransformSession | null;
+  /**
+   * A select drag ended: select what it shows, combined by `mode`. A tap
+   * selects nothing (in "replace" mode; in the others it changes nothing).
+   * Throws on a refusal: call inside `act`.
+   */
+  applySelection(result: SelectResult, mode: SelectMode): void;
+  /** Start a transform (the transform tool's tap, or the select bar's). */
+  beginTransform(): void;
+  /** End the transform in progress, if any: kept (`keep`), or put back. */
+  finishTransform(keep: boolean): void;
+  /**
+   * Undo (or redo) a drawing step: on the selected layer, or, during a
+   * transform, the transform's own working steps (owner, 2026-12-30).
+   * Every way to undo the drawing comes here: keys, finger taps, buttons.
+   */
+  stepDrawing(redo: boolean): void;
 }
 
 /**
@@ -171,6 +200,11 @@ interface Settings {
    * off by default), and the widest it closes, in pixels. */
   fillCloseGaps: boolean;
   fillGapSize: number;
+  /** The select tool's shape (a rectangle or a lasso), and how a new
+   *  shape combines with the selection (owner, 2026-12-30; a rectangle,
+   *  replacing, to start). */
+  selectShape: SelectShape;
+  selectMode: SelectMode;
   /** Colorize's own: closing gaps (off by default) and how wide, and the
    *  speck size (unhinted areas smaller than this merge), in pixels. */
   colorizeCloseGaps: boolean;
@@ -196,6 +230,8 @@ function loadSettings(): Settings {
     fillExtent: "connected",
     fillCloseGaps: false,
     fillGapSize: 4,
+    selectShape: "rect",
+    selectMode: "replace",
     colorizeCloseGaps: false,
     colorizeGapSize: 4,
     colorizeSpecks: DEFAULT_SPECKS,
@@ -270,6 +306,20 @@ export function createInterface(host: InterfaceHost): Interface {
    * erases. Choosing a brush leaves it, as it leaves the eyedropper.
    */
   let filling = false;
+  /**
+   * Whether the select tool is armed: a press on the canvas drags out a
+   * selection (main.ts). A mode like fill and the eyedropper (the three
+   * exclude each other); choosing a brush leaves it.
+   */
+  let selecting = false;
+  /**
+   * The transform in progress (transform-session.ts), if any. While there
+   * is one, presses on the canvas work its box, and the drawing's undo and
+   * redo step through its working steps (`stepDrawing`). The document is
+   * mid-edit meanwhile, so most else waits: using another tool, or leaving
+   * the drawing, keeps the transform first.
+   */
+  let transform: TransformSession | null = null;
   const settings = loadSettings();
   const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -283,6 +333,7 @@ export function createInterface(host: InterfaceHost): Interface {
     settings: el<Panel>("settings-panel"),
     hotbarAdd: el<Panel>("hotbar-panel"),
     fill: el<Panel>("fill-panel"),
+    select: el<Panel>("select-panel"),
     colorize: el<Panel>("colorize-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
@@ -314,6 +365,8 @@ export function createInterface(host: InterfaceHost): Interface {
     sizeSlider.value = sliderFrom(size, maxSize);
     eyedropper = false;
     filling = false;
+    selecting = false;
+    finishTransform(true);
     render();
   }
   brushes.addEventListener("tile-select", (e) =>
@@ -436,7 +489,7 @@ export function createInterface(host: InterfaceHost): Interface {
       active: () => eyedropper,
       use: () => {
         eyedropper = !eyedropper;
-        if (eyedropper) filling = false;
+        if (eyedropper) filling = selecting = false;
       },
     },
     // A press on the canvas fills the region there (main.ts); see
@@ -447,8 +500,27 @@ export function createInterface(host: InterfaceHost): Interface {
       active: () => filling,
       use: () => {
         filling = !filling;
-        if (filling) eyedropper = false;
+        if (filling) eyedropper = selecting = false;
       },
+    },
+    // A press on the canvas drags out a selection (main.ts); see
+    // `selecting`. Its bar picks the shape, and how it combines.
+    select: {
+      label: "select",
+      icon: "select",
+      active: () => selecting,
+      use: () => {
+        selecting = !selecting;
+        if (selecting) eyedropper = filling = false;
+      },
+    },
+    // Lifts what's selected on the selected layer (all of it, with nothing
+    // selected) to move, scale, turn or flip; tapped again, keeps it.
+    transform: {
+      label: "transform",
+      icon: "transform",
+      active: () => transform !== null,
+      use: () => (transform ? finishTransform(true) : beginTransform()),
     },
     eraser: {
       label: "eraser",
@@ -458,7 +530,7 @@ export function createInterface(host: InterfaceHost): Interface {
       // to the color it left.
       use: () => {
         color = color === 0 ? pencilColor : 0;
-        eyedropper = false;
+        eyedropper = selecting = false;
       },
     },
   };
@@ -491,7 +563,8 @@ export function createInterface(host: InterfaceHost): Interface {
   function slotFor(id: string): HotbarSlot {
     const target = shortcutBrush(id);
     if (target !== null) {
-      const active = brushId === target && color !== 0 && !eyedropper && !filling;
+      const active =
+        brushId === target && color !== 0 && !eyedropper && !filling && !selecting && !transform;
       const name = library.brush(target)?.name ?? target;
       return { id, label: `${name} brush`, image: pictureOf(target), active };
     }
@@ -507,6 +580,8 @@ export function createInterface(host: InterfaceHost): Interface {
       if (color === 0) color = pencilColor;
       chooseBrush(target);
     } else {
+      // Another tool keeps the transform in progress first.
+      if (id !== "transform") finishTransform(true);
       TOOLS[id]?.use();
     }
     render();
@@ -574,8 +649,13 @@ export function createInterface(host: InterfaceHost): Interface {
     // The side bar's pair rests while the hotbar is arranged, as the
     // shortcuts do: there, only its × counts. (The panels' pairs don't.)
     const rests = () => undo === "undo" && hotbar.editing;
-    el(undo).onclick = () => rests() || act(() => doc.undo(chain()));
-    el(redo).onclick = () => rests() || act(() => doc.redo(chain()));
+    // The side bar's pair is the drawing's: `stepDrawing` (which knows
+    // about transforms). The panels' act on their own histories.
+    const drawing = undo === "undo";
+    el(undo).onclick = () =>
+      rests() || (drawing ? stepDrawing(false) : act(() => doc.undo(chain())));
+    el(redo).onclick = () =>
+      rests() || (drawing ? stepDrawing(true) : act(() => doc.redo(chain())));
   }
   // The side bar pair's ×, shown while arranging the hotbar: hides it.
   const undoRedoRemove = el<HTMLButtonElement>("undo-redo-remove");
@@ -930,7 +1010,12 @@ export function createInterface(host: InterfaceHost): Interface {
   /** What a fill can see (settings come from storage: checked against these). */
   const FILL_SOURCES: readonly FillSource[] = ["layer", "visible", "reference"];
   /** The settings a tool option may set (the page names them). */
-  const TOOL_OPTION_SETTINGS = new Set<string>(["fillSource", "fillExtent"]);
+  const TOOL_OPTION_SETTINGS = new Set<string>([
+    "fillSource",
+    "fillExtent",
+    "selectShape",
+    "selectMode",
+  ]);
   /** Set one tool option, from its bar or its panel, and keep it. */
   function setToolOption(setting: string | undefined, value: string | undefined) {
     if (!setting || value === undefined || !TOOL_OPTION_SETTINGS.has(setting)) return;
@@ -960,15 +1045,19 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     return referenceReady;
   }
-  /** A tool's panel, opened by ⋯ on its bar: `#<data-panel>-panel`. */
-  const toolPanel = (bar: HTMLElement) =>
-    el<Panel>(`${bar.querySelector<HTMLElement>(".tool-more")?.dataset.panel}-panel`);
+  /** A tool's panel, opened by ⋯ on its bar: `#<data-panel>-panel`
+   *  (null for a bar with no ⋯). */
+  const toolPanel = (bar: HTMLElement) => {
+    const name = bar.querySelector<HTMLElement>(".tool-more")?.dataset.panel;
+    return name ? el<Panel>(`${name}-panel`) : null;
+  };
   for (const bar of toolBars) {
     bar.addEventListener("click", (e) => {
       const target = e.target as Element;
       const choice = target.closest<HTMLElement>("button[role=radio]");
       if (choice) setToolOption(choice.dataset.setting, choice.dataset.value);
-      if (target.closest(".tool-more")) group.toggle(toolPanel(bar));
+      const panel = toolPanel(bar);
+      if (target.closest(".tool-more") && panel) group.toggle(panel);
     });
   }
   // Panel switches: `data-setting`, and the values for on and off.
@@ -1002,6 +1091,83 @@ export function createInterface(host: InterfaceHost): Interface {
   /** A tool option's current value. */
   const toolOption = (setting: string | undefined) =>
     setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
+
+  // ----- select and transform -----------------------------------------------------
+  // The select tool drags out a selection (a rectangle or a lasso; main.ts
+  // routes the presses, selection-tools.ts follows them), and its bar picks
+  // the shape and how it combines; ⋯ there has select all, none and invert.
+  // A transform lifts what's selected on the selected layer and shows its
+  // own bar: flips, a quarter turn, its working undo and redo, cancel and
+  // done. The engine does the pixels; transform-session.ts the box.
+
+  const selectMenu = el<Menu>("select-menu");
+  selectMenu.items = [
+    { id: "all", label: "select all" },
+    { id: "none", label: "select nothing" },
+    { id: "invert", label: "invert the selection" },
+  ];
+  selectMenu.addEventListener("choose", (e) => {
+    const id = (e as CustomEvent<{ id: string }>).detail.id;
+    act(() => {
+      if (id === "all") doc.selectAll();
+      else if (id === "none") doc.selectNone();
+      else if (id === "invert") doc.invertSelection();
+    });
+  });
+  el("select-transform").onclick = () => beginTransform();
+
+  /** Lift what's selected (see `TOOLS.transform`). A refusal (a locked or
+   *  hidden layer, an empty one with nothing selected) is shown. */
+  function beginTransform() {
+    if (transform) return;
+    act(() => {
+      const rect = doc.beginTransform();
+      // Placed as the box moves (drags once a frame: main.ts's tick calls
+      // `flush`). Not through `act`: that would redraw the panels each frame.
+      transform = new TransformSession(rect, (m) => doc.setTransform(m));
+      // Presses work the box now: an armed eyedropper would take the
+      // first one. (Fill and select step aside on their own.)
+      eyedropper = false;
+    });
+  }
+
+  /** Keep the transform in progress (`keep`), or put it all back. */
+  function finishTransform(keep: boolean) {
+    if (!transform) return;
+    // A drag on the box may still be under way (a key or another finger
+    // finished it): the closed session places nothing more.
+    transform.close();
+    transform = null;
+    act(() => (keep ? doc.commitTransform() : doc.cancelTransform()));
+  }
+
+  /** See `Interface.stepDrawing`. */
+  function stepDrawing(redo: boolean) {
+    if (transform) {
+      if (redo) transform.redo();
+      else transform.undo();
+      render();
+      return;
+    }
+    act(() => (redo ? doc.redo(drawingHistory(doc)) : doc.undo(drawingHistory(doc))));
+  }
+
+  el("transform-flip-h").onclick = () => {
+    transform?.flip(true);
+    render();
+  };
+  el("transform-flip-v").onclick = () => {
+    transform?.flip(false);
+    render();
+  };
+  el("transform-turn").onclick = () => {
+    transform?.turn();
+    render();
+  };
+  el("transform-undo").onclick = () => stepDrawing(false);
+  el("transform-redo").onclick = () => stepDrawing(true);
+  el("transform-cancel").onclick = () => finishTransform(false);
+  el("transform-done").onclick = () => finishTransform(true);
 
   // ----- colorize -----------------------------------------------------------------
   // Flats behind lineart, all at once (owner, 2026-12-29; the engine's
@@ -1247,7 +1413,9 @@ export function createInterface(host: InterfaceHost): Interface {
   let shownUndoButtons: boolean | null = null;
 
   function render() {
-    if (doc.isEditing) return; // nothing changes mid-stroke
+    // Nothing changes mid-stroke. A transform is one edit from start to
+    // done, though, and its bar, buttons and undo change all along.
+    if (doc.isEditing && !transform) return;
     color = usable(color);
     pencilColor = usable(pencilColor);
     const listed = doc.palette();
@@ -1373,10 +1541,24 @@ export function createInterface(host: InterfaceHost): Interface {
     undoToggle.on = settings.undoButtons;
     // The armed tool's options bar (the fill tool's), or colorize's while
     // a session is on; a tool's panel closes when it's put away.
-    const armed = filling ? "fill" : doc.colorizeOn ? "colorize" : null;
+    const armed = transform
+      ? "transform"
+      : selecting
+        ? "select"
+        : filling
+          ? "fill"
+          : doc.colorizeOn
+            ? "colorize"
+            : null;
+    // The transform bar's undo and redo: its working steps.
+    if (transform) {
+      el("transform-undo").toggleAttribute("disabled", !transform.canUndo);
+      el("transform-redo").toggleAttribute("disabled", !transform.canRedo);
+    }
     for (const bar of toolBars) {
       bar.hidden = bar.dataset.tool !== armed;
-      if (bar.hidden) toolPanel(bar).open = false;
+      const panel = toolPanel(bar);
+      if (bar.hidden && panel) panel.open = false;
       for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio][data-setting]")) {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
@@ -1385,7 +1567,7 @@ export function createInterface(host: InterfaceHost): Interface {
     // to see (owner, 2026-12-30): the engine refuses it otherwise. Greyed
     // and unselectable on the bar and in the panel; chosen before, it stays
     // chosen (the choice is remembered), and a fill explains.
-    if (filling || toolPanel(fillBar).open) {
+    if (filling || toolPanel(fillBar)?.open) {
       const ready = referenceShown();
       fillReference.toggleAttribute("disabled", !ready);
       fillReference.title = ready
@@ -1428,7 +1610,11 @@ export function createInterface(host: InterfaceHost): Interface {
     undoRedoRemove.hidden = !hotbar.editing;
     // Each pair greys out when its history has nothing it may undo or redo.
     for (const [undo, redo, chain] of historyButtons) {
-      const depth = doc.historyDepth(chain());
+      // (During a transform, the drawing's pair steps through its own.)
+      const depth =
+        transform && undo === "undo"
+          ? { undo: Number(transform.canUndo), redo: Number(transform.canRedo) }
+          : doc.historyDepth(chain());
       el<IconButton>(undo).toggleAttribute("disabled", depth.undo === 0);
       el<IconButton>(redo).toggleAttribute("disabled", depth.redo === 0);
     }
@@ -1482,6 +1668,29 @@ export function createInterface(host: InterfaceHost): Interface {
     get busy() {
       return studio.isOpen;
     },
+    get select() {
+      if (!selecting) return null;
+      // (Settings come from storage: anything unknown is the default.)
+      const shape: SelectShape = settings.selectShape === "lasso" ? "lasso" : "rect";
+      const modes: readonly SelectMode[] = ["replace", "add", "subtract"];
+      const mode = modes.includes(settings.selectMode) ? settings.selectMode : "replace";
+      return { shape, mode };
+    },
+    get transform() {
+      return transform;
+    },
+    applySelection(result, mode) {
+      if (result.kind === "tap") {
+        if (mode === "replace") doc.selectNone();
+      } else if (result.kind === "rect") {
+        doc.selectRect(result.from, result.to, mode);
+      } else {
+        doc.selectPolygon(result.points, mode);
+      }
+    },
+    beginTransform,
+    finishTransform,
+    stepDrawing,
     get fill() {
       if (!filling) return null;
       // (Settings come from storage: anything unknown is the default.)
