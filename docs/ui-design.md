@@ -205,7 +205,7 @@ selected layer's drawing, and only that. The palette and layers panels have
 undo and redo buttons of their own in their title bars, before the panel's
 other buttons and a little apart from them: the palette's undo colors
 added, edited, removed or replaced; the layers panel's, layers added,
-deleted, moved or renamed (and merges and groups, when they come). The
+deleted, moved, renamed, merged or grouped. The
 buttons sit where the action was done, and each pair greys out when its
 history has nothing it may undo or redo.
 
@@ -368,9 +368,26 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
   the selected layer's actions that aren't in its row's tray, a menu put
-  away again by choosing or by ⋯: **merge down** (onto the layer below;
-  2026-12-29) and **split by color** (one layer per color, in its place);
-  each one undo step. It closes with the panel.
+  away again by choosing or by ⋯: **put in a new group** (for a layer in
+  no group), **merge down** (onto the layer below, within its group) and
+  **split by color** (one layer per color, in its place); for a group,
+  **merge group into one layer** and **ungroup** (its layers stay where
+  they are). Each is one undo step. It closes with the panel.
+- **Groups (owner, 2026-12-29):** one level deep. A group's row has a
+  chevron that folds it shut or open (saved with the drawing), a folder
+  for a thumbnail, its name and the eye; its layers' rows sit indented
+  below it along a faint rule, hidden while it's folded. Tapping it
+  selects it for its own actions: its tray holds lock, duplicate (the
+  group and its layers) and rename; the eye and lock apply to every layer
+  in it; the trash deletes it with its layers. Drawing with a group
+  selected is refused ("select a layer in it"); a new layer added then
+  goes in at the group's top.
+  - **Dragging in and out:** a layer dropped among a group's layers, or
+    just under an open group's row, goes in; anywhere outside, out. The
+    gap at a group's bottom (under its last layer) is ambiguous, so there
+    a layer stays as it was: in if it came from the group, out if not. A
+    group drags with its layers and only lands outside groups. Arrow keys
+    step through the same gaps. (`packages/ui/src/layer-drop.ts`.)
 - **Colorize's working layers (2026-12-29):** hints, blockers and the flats
   preview are highlighted (owner: different and temporary): the focus teal
   down the row's edge, a tint of it, and a dashed outline. A session is
@@ -517,8 +534,9 @@ in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts
     for a clean-up: those in use fade, the unused get an "unused" tag, and
     a folded group counts its unused ones on its header. It's view state,
     off again when the studio closes.
-  - **Later:** the same interface for layer groups (roadmap); favorites
-    could be a group pinned to the top.
+  - **Later:** favorites could be a group pinned to the top. (Layer
+    groups, 2026-12-29, took their own interface: rows drag by holding,
+    and the gap a layer lands in decides its group, see the layers panel.)
 - **Folding the brush editor's sections (2026-12-27, owner: "the brush
   editor has gotten busy"):** tapping a section's header (tip, texture,
   shape, stroke, pressure) folds it, ▸ / ▾ as for groups; the header's own

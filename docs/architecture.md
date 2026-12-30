@@ -47,11 +47,11 @@ pixels, where its precision is invisible):
 
 A document has several independent history **chains**:
 
-| Chain         | Records                                                                                  | Count         |
-| ------------- | ---------------------------------------------------------------------------------------- | ------------- |
-| layer chain   | pixel edits to that layer                                                                | one per layer |
-| palette chain | adding, recoloring and removing palette colors                                           | one           |
-| layers chain  | structural operations: add, delete, move, rename, duplicate, merge down, split by color… | one           |
+| Chain         | Records                                                                                    | Count         |
+| ------------- | ------------------------------------------------------------------------------------------ | ------------- |
+| layer chain   | pixel edits to that layer                                                                  | one per layer |
+| palette chain | adding, recoloring and removing palette colors                                             | one           |
+| layers chain  | structural operations: add, delete, move, rename, duplicate, merge, group, split by color… | one           |
 
 - **Each chain is undone by its own controls (owner, 2026-12-28).** Undo and
   redo name the chain they act on (`Document::undo(chain)`). The app gives
@@ -60,7 +60,7 @@ A document has several independent history **chains**:
   active layer's drawing only, and the palette and layers panels each have
   undo and redo buttons in their title bars for their own chains. So what a
   gesture undoes never depends on what was done last, and structural
-  operations (merging, and grouping to come) are undone from the layers panel,
+  operations (merging, grouping) are undone from the layers panel,
   never mixed with strokes. (Until then, the most recent action decided an
   "active chain" that undo and redo acted on: renaming a layer, say, made
   the next two-finger tap undo the rename. Files still carry an
@@ -699,15 +699,56 @@ freely (only the golden hashes need updating).
     pixel keeps its own palette index, so the palette's undo still works.
     The merged layer's history starts empty (its pixels came from two
     histories); undo on the layers chain brings both back, histories and
-    all. The upper one goes out first, so the group never holds more
+    all. The upper one goes out first, so the batch never holds more
     layers than before, and a full document (1000 layers) merges too;
   - merge down is refused for the bottom layer, when either layer is
     hidden (the hidden-layer rule) and when the lower one is locked,
     fully or alpha (the merge paints on it). The upper one's own lock
     doesn't matter: it goes, as a locked layer may be deleted.
-- **Layers, next (owner, 2026-12-29):** layer groups;
-  merging more than two layers (a group, or everything visible) may come
-  with them; and a UX pass on the rows (`ROADMAP.md`).
+- **Layer groups (owner, 2026-12-29; built 2026-12-29).** One level
+  deep. The owner's decisions: a group's row is selectable for the
+  group's own actions (rename, hide, lock, move, duplicate, merge into one
+  layer, delete), and drawing with it selected is refused with a message;
+  "put in a new group" (layers ⋯) starts one, and layers are dragged in
+  and out; hiding a group hides its layers and locking it locks them;
+  folded or open is saved with the drawing, not history. Multi-select
+  ("group these") may come later. The engine's model:
+  - **a group is an entry in the same layer list**, a `Layer` marked as a
+    group, with no pixels, sitting directly above the layers in it, which
+    name it as their `parent`. So the list stays the stacking order, ids,
+    selection and the existing history entries (insert, remove, move,
+    rename) all just work, and what walks the list (rendering, fills,
+    saving) only skips groups and asks whether a layer shows
+    (`Document::shown_at`: it and its group are visible). One new history
+    entry, `LayerOp::SetParent`, moves a layer into or out of a group. The
+    rules (one level deep; a group's layers together, just below it) are
+    checked after every change in debug builds, and on load as history
+    replays (`check_groups`);
+  - the alternative, a tree (groups owning their layers), would make
+    every position two-level and every history entry with it, for a
+    one-level feature: the flat list keeps groups a small change;
+  - **effective state:** a layer shows only if it and its group are
+    visible, and its lock is the stronger of its own and its group's
+    (`lock_at`). Every check that said "visible" or "locked" (drawing,
+    undo and redo, fills' sources, colorize's lineart, thumbnails, the
+    composite, merges) reads these;
+  - **whole-group actions:** moving, deleting and duplicating a group take
+    its layers with it (one step each); merging a group flattens its
+    layers, as they stack, into one layer in its place, named after it
+    (refused if it or a layer in it is hidden, or it's empty); ungrouping
+    takes the group away and leaves its layers in place;
+  - **inside a group:** a new layer added from a layer in a group joins
+    it, and one added with the group selected goes in at its top;
+    duplicates, split pieces and merged layers stay in their source's
+    group; merge down stays within a group (a group's bottom layer has
+    nothing below to merge into, and nothing merges onto a group);
+  - **colorize:** working layers can't be grouped or moved in or out of
+    groups, and a group holding one can't be deleted, duplicated or
+    merged (a session has one of each). The flats preview goes in the
+    lineart's group, if it's in one, since it sits just below it;
+  - **file format version 6** carries it all (`docs/file-format.md`).
+- **Layers, next:** merging everything visible, and multi-select, may
+  come later (`ROADMAP.md`).
 - **Palettes (owner, 2026-12-29):** a palette library; importing and
   exporting palettes; and a palette swap: bring a palette into an existing
   drawing and remap its colors to the new palette.

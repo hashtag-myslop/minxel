@@ -62,7 +62,18 @@ describe("MinxelDocument", () => {
     const doc = newDoc();
     expect(doc.width).toBe(16);
     expect(doc.layers()).toEqual([
-      { id: 1, name: "Layer 1", visible: true, lock: "none", reference: false, role: "none" },
+      {
+        id: 1,
+        name: "Layer 1",
+        visible: true,
+        lock: "none",
+        reference: false,
+        role: "none",
+        group: false,
+        parent: null,
+        folded: false,
+        shown: true,
+      },
     ]);
     expect(doc.palette()).toEqual([
       { index: 1, color: INK },
@@ -213,6 +224,44 @@ describe("MinxelDocument", () => {
     doc.undo({ kind: "layers" });
     expect(doc.layers().map((l) => l.id)).toEqual([bottom, copy]);
     expect(() => doc.mergeLayerDown(bottom)).toThrow("no layer below");
+    doc.dispose();
+  });
+
+  it("groups layers: hidden together, moved in and out, one level deep", () => {
+    const doc = newDoc();
+    const bottom = doc.activeLayer;
+    doc.beginEdit();
+    doc.setPixel(1, 1, 1);
+    doc.endEdit();
+    const top = doc.addLayer();
+    const group = doc.groupLayer(top);
+    const shape = () => doc.layers().map((l) => [l.id, l.parent, l.group]);
+    expect(shape()).toEqual([
+      [bottom, null, false],
+      [top, group, false],
+      [group, null, true],
+    ]);
+    // Hiding the group hides what's in it; its own setting stays.
+    doc.setLayerVisible(group, false);
+    const inside = doc.layers()[1];
+    expect([inside?.visible, inside?.shown]).toEqual([true, false]);
+    doc.setLayerVisible(group, true);
+    // Out of the group, to the bottom; back in.
+    doc.moveLayer(top, 0, null);
+    expect(doc.layers()[0]?.parent).toBe(null);
+    doc.moveLayer(top, 1, group);
+    expect(doc.layers()[1]?.parent).toBe(group);
+    expect(() => doc.groupLayer(top)).toThrow("groups can't go inside groups");
+    // Folding is saved with the drawing.
+    doc.setGroupFolded(group, true);
+    const loaded = core.openDocument(doc.save());
+    expect(loaded.layers()[2]?.folded).toBe(true);
+    loaded.dispose();
+    // Drawing needs a layer, not a group.
+    doc.selectLayer(group);
+    expect(() => doc.beginEdit()).toThrow("a group is selected");
+    doc.ungroup(group);
+    expect(doc.layers().map((l) => l.parent)).toEqual([null, null]);
     doc.dispose();
   });
 

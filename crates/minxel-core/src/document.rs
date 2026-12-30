@@ -36,7 +36,7 @@ use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
 use crate::colorize::{AutoColors, ColorizeOptions, MAX_SPECK, colorize};
 use crate::error::{Error, LayerAction};
-use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood};
+use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood, looked_at};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock, Role};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -617,14 +617,12 @@ impl Document {
         }
         let resolve = self.palette.resolve_table();
         let active = self.active_index();
-        let size = (self.width, self.height);
-        let shown = self.shown_list();
+        let looked = looked_at(&self.layers, &self.layers_shown(), active, options.source);
         flood(
             &mut self.layers,
-            &shown,
+            &looked,
             active,
             &resolve,
-            size,
             (x, y),
             color,
             options,
@@ -2065,9 +2063,10 @@ impl Document {
             .map(|i| &self.layers[i])
     }
 
-    /// `shown_at` for every layer, in list order (for a fill, which paints
-    /// one layer while reading others).
-    fn shown_list(&self) -> Vec<bool> {
+    /// Whether each layer shows (`is_shown`), in list order, in one pass:
+    /// for a host listing layers, and a fill, which paints one layer while
+    /// reading others.
+    pub fn layers_shown(&self) -> Vec<bool> {
         (0..self.layers.len()).map(|i| self.shown_at(i)).collect()
     }
 

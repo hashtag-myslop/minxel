@@ -449,6 +449,68 @@ impl WasmDocument {
             .collect()
     }
 
+    /// 1 = a layer group (`Layer::is_group`), 0 = a layer of pixels.
+    #[wasm_bindgen(js_name = layerGroups)]
+    pub fn layer_groups(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.is_group() as u8)
+            .collect()
+    }
+
+    /// Each layer's group's id, or 0 for none (ids are positive).
+    #[wasm_bindgen(js_name = layerParents)]
+    pub fn layer_parents(&self) -> Vec<u32> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.parent().map_or(0, |p| p.0))
+            .collect()
+    }
+
+    /// 1 = a group shown folded shut, 0 = not (or not a group).
+    #[wasm_bindgen(js_name = layerFolded)]
+    pub fn layer_folded(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.folded() as u8)
+            .collect()
+    }
+
+    /// 1 = the layer shows on the canvas: it and its group are visible
+    /// (`Document::is_shown`). What a renderer draws by.
+    #[wasm_bindgen(js_name = layerShown)]
+    pub fn layer_shown(&self) -> Vec<u8> {
+        self.inner
+            .layers_shown()
+            .into_iter()
+            .map(u8::from)
+            .collect()
+    }
+
+    /// Put a layer in a new group of its own; the group's id.
+    #[wasm_bindgen(js_name = groupLayer)]
+    pub fn group_layer(&mut self, id: f64) -> Result<u32, JsError> {
+        self.inner
+            .group_layer(layer_id(id)?)
+            .map(|id| id.0)
+            .map_err(js)
+    }
+
+    /// Take a group away, its layers staying where they are.
+    pub fn ungroup(&mut self, id: f64) -> Result<(), JsError> {
+        self.inner.ungroup(layer_id(id)?).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = setGroupFolded)]
+    pub fn set_group_folded(&mut self, id: f64, folded: bool) -> Result<(), JsError> {
+        self.inner
+            .set_group_folded(layer_id(id)?, folded)
+            .map_err(js)
+    }
+
     // ----- colorize (see the engine's `colorize` module) -------------------
 
     #[wasm_bindgen(js_name = colorizeOn)]
@@ -547,10 +609,16 @@ impl WasmDocument {
             .map_err(js)
     }
 
+    /// Move a layer (a group with its layers) so it ends up at `to`, in
+    /// group `parent` (0 for none). See the engine's `move_layer`.
     #[wasm_bindgen(js_name = moveLayer)]
-    pub fn move_layer(&mut self, id: f64, to: f64) -> Result<(), JsError> {
+    pub fn move_layer(&mut self, id: f64, to: f64, parent: f64) -> Result<(), JsError> {
+        let parent = match parent {
+            0.0 => None,
+            p => Some(layer_id(p)?),
+        };
         self.inner
-            .move_layer(layer_id(id)?, int(to, "layer position")?)
+            .move_layer(layer_id(id)?, int(to, "layer position")?, parent)
             .map_err(js)
     }
 

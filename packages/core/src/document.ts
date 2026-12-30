@@ -66,6 +66,21 @@ export interface LayerInfo {
   readonly reference: boolean;
   /** A colorize working layer's role, or "none". */
   readonly role: LayerRole;
+  /**
+   * A layer group: a heading for the layers just below it (those whose
+   * `parent` it is), with no pixels of its own. Its visibility and lock
+   * apply to every layer in it. One level deep.
+   */
+  readonly group: boolean;
+  /** The id of the group the layer is in, or null. */
+  readonly parent: number | null;
+  /** A group shown folded shut in a layer list (saved with the drawing). */
+  readonly folded: boolean;
+  /**
+   * Whether it shows on the canvas: it and its group are visible (`visible`
+   * is its own setting alone). What to draw, and what fills see, by.
+   */
+  readonly shown: boolean;
 }
 
 /**
@@ -237,13 +252,17 @@ export class MinxelDocument {
 
   /** All layers, bottom first. */
   layers(): LayerInfo[] {
-    // Three calls returning parallel arrays: entry i of each is the same layer.
+    // Calls returning parallel arrays: entry i of each is the same layer.
     const ids = this.#wasm.layerIds();
     const names = this.#wasm.layerNames();
     const visibility = this.#wasm.layerVisibility();
     const locks = this.#wasm.layerLocks();
     const references = this.#wasm.layerReferences();
     const roles = this.#wasm.layerRoles();
+    const groups = this.#wasm.layerGroups();
+    const parents = this.#wasm.layerParents();
+    const folded = this.#wasm.layerFolded();
+    const shown = this.#wasm.layerShown();
     return Array.from(ids, (id, i) => ({
       id,
       name: names[i] ?? "",
@@ -251,6 +270,10 @@ export class MinxelDocument {
       lock: LOCKS[locks[i] ?? 0] ?? "none",
       reference: references[i] === 1,
       role: ROLES[roles[i] ?? 0] ?? "none",
+      group: groups[i] === 1,
+      parent: parents[i] || null, // (0: none)
+      folded: folded[i] === 1,
+      shown: shown[i] === 1,
     }));
   }
 
@@ -290,14 +313,18 @@ export class MinxelDocument {
     this.#wasm.setLayerReference(id, reference);
   }
 
-  /** Add an empty layer above the active one, make it active, return its id. */
+  /**
+   * Add an empty layer above the active one (in its group, if any; with a
+   * group selected, at the group's top), make it active, return its id.
+   */
   addLayer(): number {
     return this.#wasm.addLayer();
   }
 
   /**
-   * Delete a layer. If it was active, the layer below it becomes active. Undo
-   * (on the "layers" chain) restores it, history and all.
+   * Delete a layer, or a group with its layers. If it was active, the layer
+   * below it becomes active. Undo (on the "layers" chain) restores it,
+   * history and all. Refused if no layer of pixels would be left.
    */
   deleteLayer(id: number): void {
     this.#wasm.deleteLayer(id);
@@ -319,8 +346,9 @@ export class MinxelDocument {
   /**
    * Duplicate a layer: a copy of its pixels just above it, named "‹name›
    * copy", with its visibility, lock and reference mark, and an empty
-   * history; the copy is selected. One step on the "layers" chain. Not for
-   * colorize's working layers. Returns the copy's id.
+   * history; the copy is selected. A group is copied whole, its layers
+   * with it. One step on the "layers" chain. Not for colorize's working
+   * layers. Returns the copy's id.
    */
   duplicateLayer(id: number): number {
     return this.#wasm.duplicateLayer(id);
@@ -331,9 +359,13 @@ export class MinxelDocument {
    * the lower one's place with its name and reference mark (the upper
    * one's mark goes with it), selected, with an empty history.
    * One step on the "layers" chain: undo brings both back, histories and
-   * all. Refused (with a message saying why) for the bottom layer, if
-   * either layer is hidden, if the lower one is locked, and for colorize's
-   * working layers. Returns the merged layer's id.
+   * all. Refused (with a message saying why) for the bottom layer (of the
+   * drawing, or of its group), onto a group, if either layer is hidden, if
+   * the lower one is locked, and for colorize's working layers.
+   *
+   * For a group, merge the group: its layers as they stack, into one layer
+   * in its place, named after it. Refused if it or a layer in it is hidden,
+   * or it's empty. Returns the merged layer's id.
    */
   mergeLayerDown(id: number): number {
     return this.#wasm.mergeLayerDown(id);
@@ -382,9 +414,38 @@ export class MinxelDocument {
     this.#wasm.cancelColorize();
   }
 
-  /** Move a layer to `position` in the stack (0 = bottom). */
-  moveLayer(id: number, position: number): void {
-    this.#wasm.moveLayer(id, position);
+  /**
+   * Move a layer, or a group with its layers, so it ends up at `position`
+   * (0 = bottom; for a group, where the group itself ends up, its layers
+   * just below), in group `parent` (null: in none). One step on the
+   * "layers" chain. Refused if that would put a group in a group, or a
+   * layer in a group apart from the group's other layers.
+   */
+  moveLayer(id: number, position: number, parent: number | null): void {
+    this.#wasm.moveLayer(id, position, parent ?? 0);
+  }
+
+  /**
+   * Put a layer in a new group of its own, just above it ("Group N");
+   * more go in by `moveLayer`. The layer stays selected. One step on the
+   * "layers" chain. Refused for a group or a layer already in one (one
+   * level deep), and colorize's working layers. Returns the group's id.
+   */
+  groupLayer(id: number): number {
+    return this.#wasm.groupLayer(id);
+  }
+
+  /**
+   * Take a group away, its layers staying where they are, in no group.
+   * One step on the "layers" chain.
+   */
+  ungroup(id: number): void {
+    this.#wasm.ungroup(id);
+  }
+
+  /** Show a group folded shut or open in the layer list. Saved; not history. */
+  setGroupFolded(id: number, folded: boolean): void {
+    this.#wasm.setGroupFolded(id, folded);
   }
 
   renameLayer(id: number, name: string): void {
