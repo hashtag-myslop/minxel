@@ -935,11 +935,12 @@ export function createInterface(host: InterfaceHost): Interface {
   // `colorize`). A session is three working layers in the drawing (hints,
   // blockers, the preview), started from the fill tool's ⋯ panel (owner:
   // it's a kind of fill); while one is on, its bar shows on the top row
-  // (the fill tool's instead while that's armed). The bar picks which working layer you draw on, shows the
-  // preview, and applies or cancels. "Preview on" is just the preview layer
-  // shown: turning it on works the flats out, and they're remade a moment
-  // after hints, blockers, lineart, palette or settings change (never
-  // mid-stroke). Its settings (⋯) are its own, kept in this browser.
+  // (the fill tool's instead while that's armed). The bar picks which
+  // working layer you draw on, shows the preview, and applies or cancels.
+  // "Preview on" is just the preview layer shown: turning it on works the
+  // flats out, and they're remade a moment after hints, blockers, lineart,
+  // palette or settings change (never mid-stroke). Its settings (⋯) are its
+  // own, kept in this browser.
 
   const colorizeBar = el("colorize-bar");
   const colorizeGaps = el<Toggle>("colorize-gaps-toggle");
@@ -982,13 +983,14 @@ export function createInterface(host: InterfaceHost): Interface {
   // were, with the reason shown.
   const fillMenu = el<Menu>("fill-menu");
   fillMenu.items = [{ id: "colorize", label: "colorize: flats behind lineart", icon: "colorize" }];
-  fillMenu.addEventListener("choose", () =>
+  fillMenu.addEventListener("choose", (e) => {
+    if ((e as CustomEvent<{ id: string }>).detail.id !== "colorize") return;
     act(() => {
       doc.startColorize(); // throws on a refusal: the rest is skipped
       filling = false;
-      panels.fill.open = false;
-    }),
-  );
+      panels.fill.open = false; // (render would close it too, with fill put down)
+    });
+  });
 
   colorizeBar.addEventListener("click", (e) => {
     const pick = (e.target as Element).closest<HTMLElement>("[data-colorize-layer]");
