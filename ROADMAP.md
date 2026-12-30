@@ -66,12 +66,17 @@ The order isn't decided: pick from here.
 
 ### New drawing menu
 
-- Choose the dimensions (by default, the device's screen size).
-- Start from a palette: edit the default before starting. Once palettes
-  can be saved, import one from a file or pick one from the library.
+Built, being tested:
+
+- Choose the dimensions (by default, the device's screen size in its real
+  pixels).
+- Start from a palette: edit the default before starting.
 - An optional background color: the drawing starts with a layer named
   "Background" at the bottom, filled with that color, under the usual
   empty "Layer 1".
+
+Later: once palettes can be saved, import one from a file or pick one
+from the library.
 
 ---
 

@@ -302,6 +302,36 @@ impl Document {
         })
     }
 
+    /// `new`, with a background: a layer named "Background" at the bottom,
+    /// every pixel palette index `background` (1-based, as everywhere: one
+    /// of `colors`), under the empty "Layer 1", which is selected. Part of
+    /// the starting state, like the colors: not in history. Refused for an
+    /// index that isn't one of `colors` (`NoSuchColor`).
+    pub fn with_background(
+        width: u32,
+        height: u32,
+        colors: &[Rgb],
+        background: u8,
+    ) -> Result<Self, Error> {
+        let mut doc = Self::new(width, height, colors)?;
+        if background == 0 || background as usize > colors.len() {
+            return Err(Error::NoSuchColor(background));
+        }
+        let id = LayerId(doc.next_layer_id);
+        doc.next_layer_id += 1;
+        let raster = Raster::filled(width, height, background);
+        let layer = Layer::restore(
+            id,
+            "Background".into(),
+            true,
+            Lock::None,
+            raster,
+            History::default(),
+        );
+        doc.layers.insert(0, layer);
+        Ok(doc)
+    }
+
     // ----- reading ---------------------------------------------------------
 
     pub fn width(&self) -> u32 {
@@ -2197,6 +2227,39 @@ mod tests {
 
     fn doc() -> Document {
         Document::new(100, 80, &[INK, RED]).unwrap()
+    }
+
+    #[test]
+    fn a_new_drawing_can_start_on_a_background() {
+        // 100×80: edge tiles run past the canvas.
+        let mut d = Document::with_background(100, 80, &[INK, RED], 2).unwrap();
+        let names: Vec<&str> = d.layers().iter().map(Layer::name).collect();
+        assert_eq!(names, ["Background", "Layer 1"]);
+        let (bg, top) = (d.layers()[0].id(), d.layers()[1].id());
+        assert_eq!(d.active_layer(), top, "the empty layer is selected");
+        assert_ne!(bg, top);
+        let r = d.layer(bg).unwrap().raster();
+        assert!(
+            (0..80).all(|y| (0..100).all(|x| r.get(x, y) == 2)),
+            "every pixel"
+        );
+        // Nothing past the canvas in the edge tiles (the last tile's last pixel).
+        let last = r.tile(r.tile_count() - 1).unwrap();
+        assert_eq!(last[TILE_AREA - 1], 0);
+        // The starting state: nothing to undo.
+        assert_eq!(d.available_steps(Chain::Layers), (0, 0));
+        assert_eq!(d.available_steps(Chain::Layer(bg)), (0, 0));
+        assert_eq!(d.color_at(50, 40), 2);
+        // Adding a layer gets a fresh id.
+        let next = d.add_layer().unwrap();
+        assert!(next != bg && next != top);
+        // Only one of the colors.
+        for bad in [0, 3] {
+            assert_eq!(
+                Document::with_background(10, 10, &[INK, RED], bad).err(),
+                Some(Error::NoSuchColor(bad))
+            );
+        }
     }
 
     /// Draw one pixel at (x, y) as its own stroke on the active layer.

@@ -1,0 +1,307 @@
+/**
+ * Starting a new drawing (owner, 2026-12-30): the "new drawing" panel and
+ * the rules behind it.
+ *
+ * The panel asks for:
+ * - **the size**: by default the device's screen in its real pixels
+ *   (owner: "true device pixels"), in the way the device is held now. A
+ *   "screen" button puts that back after typing another size.
+ * - **the palette**: a copy of the starting palette to edit before
+ *   starting (add, change, remove colors), with the same `<mx-palette>` as
+ *   the palette panel. (Once palettes can be saved, picking one from the
+ *   library or a file will join it here.)
+ * - **a background**, optionally: the drawing then starts with a layer
+ *   named "Background" at the bottom, every pixel the selected color,
+ *   under the usual empty "Layer 1". Palette-based drawings can only be
+ *   painted in palette colors, so the background is one of them.
+ *
+ * Choices are remembered in this browser for the next new drawing.
+ *
+ * The rules (sizes, cleaning what storage hands back, which color the
+ * pencil starts on) are plain functions, tested in new-drawing.test.ts;
+ * `NewDrawingPanel` wires them to the page's elements. main.ts owns the
+ * library, so it makes the drawing (`onCreate`).
+ */
+import type { MinxelCore, MinxelDocument } from "@minxel/core";
+import type { Palette, Swatch, Toggle } from "@minxel/ui";
+
+/** The engine's largest canvas side (minxel-core's `MAX_DIMENSION`). */
+export const MAX_SIDE = 8192;
+/** The most colors a palette lists (index 0 is transparent: 255 left). */
+export const MAX_COLORS = 255;
+
+/** What a new drawing starts with. */
+export interface NewDrawingChoices {
+  readonly width: number;
+  readonly height: number;
+  /** The palette, `0xRRGGBB`, in order: palette index 1 is the first. */
+  readonly colors: readonly number[];
+  /** Whether to start on a background in the `selected` color. */
+  readonly background: boolean;
+  /** The selected swatch (a palette index; 0 is transparent). */
+  readonly selected: number;
+}
+
+/**
+ * The screen's size in real device pixels, wider side first if the device
+ * is held that way now, each side within 1…`MAX_SIDE`.
+ *
+ * `screen.width`/`height` are CSS pixels; times `devicePixelRatio` gives the
+ * device's own (an iPad Pro 10.5: 1112 × 834 → 2224 × 1668). Some browsers
+ * (iOS Safari) always report the portrait size, so the orientation comes
+ * from the window's shape instead.
+ */
+export function screenSize(
+  screen: { width: number; height: number },
+  devicePixelRatio: number,
+  landscape: boolean,
+): { width: number; height: number } {
+  const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const a = clampSide(screen.width * ratio);
+  const b = clampSide(screen.height * ratio);
+  const [long, short] = a >= b ? [a, b] : [b, a];
+  return landscape ? { width: long, height: short } : { width: short, height: long };
+}
+
+/** A canvas side: a whole number of pixels, 1…`MAX_SIDE` (bad input: 1). */
+export function clampSide(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(MAX_SIDE, Math.max(1, Math.round(value)));
+}
+
+/**
+ * Make stored choices safe to use: `stored` comes from localStorage (an
+ * older version, a hand edit), so anything unusable falls back to
+ * `defaults`, field by field.
+ */
+export function cleanChoices(stored: unknown, defaults: NewDrawingChoices): NewDrawingChoices {
+  if (typeof stored !== "object" || stored === null) return defaults;
+  const s = stored as Record<string, unknown>;
+  const side = (v: unknown, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? clampSide(v) : fallback;
+  const colors =
+    Array.isArray(s.colors) &&
+    s.colors.length >= 1 &&
+    s.colors.length <= MAX_COLORS &&
+    s.colors.every((c) => Number.isInteger(c) && c >= 0 && c <= 0xffffff)
+      ? (s.colors as number[])
+      : defaults.colors;
+  const selected =
+    Number.isInteger(s.selected) &&
+    (s.selected as number) >= 0 &&
+    (s.selected as number) <= colors.length
+      ? (s.selected as number)
+      : Math.min(defaults.selected, colors.length);
+  return {
+    width: side(s.width, defaults.width),
+    height: side(s.height, defaults.height),
+    colors,
+    background: typeof s.background === "boolean" ? s.background : defaults.background,
+    selected,
+  };
+}
+
+/** The background's palette index for `choices`, or 0 for none. */
+export function backgroundOf(choices: NewDrawingChoices): number {
+  return choices.background ? choices.selected : 0;
+}
+
+/**
+ * The palette index the pencil starts on: the last color (black, in the
+ * starting palette), or, if that's the background, the first, so the
+ * first stroke shows. (With one color, that one: it's all there is.)
+ */
+export function pencilFor(choices: NewDrawingChoices): number {
+  const last = choices.colors.length;
+  return last > 1 && backgroundOf(choices) === last ? 1 : last;
+}
+
+/** A new document as `choices` describe. */
+export function createDrawing(core: MinxelCore, choices: NewDrawingChoices): MinxelDocument {
+  const background = backgroundOf(choices);
+  return core.createDocument({
+    width: choices.width,
+    height: choices.height,
+    colors: choices.colors,
+    ...(background !== 0 ? { background } : {}),
+  });
+}
+
+const STORAGE_KEY = "minxel-new-drawing";
+
+/** The choices remembered in `storage`, cleaned (see `cleanChoices`). */
+export function loadChoices(storage: Storage, defaults: NewDrawingChoices): NewDrawingChoices {
+  try {
+    return cleanChoices(JSON.parse(storage.getItem(STORAGE_KEY) ?? "null"), defaults);
+  } catch {
+    return defaults; // not JSON
+  }
+}
+
+export function saveChoices(storage: Storage, choices: NewDrawingChoices): void {
+  storage.setItem(STORAGE_KEY, JSON.stringify(choices));
+}
+
+/** The page's elements the panel uses (index.html, `#new-drawing`). */
+export interface NewDrawingElements {
+  panel: HTMLElement & { open: boolean };
+  width: HTMLInputElement;
+  height: HTMLInputElement;
+  screen: HTMLButtonElement;
+  palette: Palette;
+  remove: HTMLElement;
+  background: Toggle;
+  create: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+}
+
+/**
+ * The "new drawing" panel. `open()` shows it with the remembered choices;
+ * "create" remembers them and hands them to `onCreate` (which makes and
+ * opens the drawing), "cancel" just closes it.
+ *
+ * The palette here is the panel's own list of numbers, edited in place:
+ * nothing is a document yet, so there's no history to keep (the drawing's
+ * palette history starts from whatever it's created with).
+ */
+export class NewDrawingPanel {
+  readonly #el: NewDrawingElements;
+  readonly #defaults: () => NewDrawingChoices;
+  readonly #onCreate: (choices: NewDrawingChoices) => void;
+  /** The colors being edited (palette index i is colors[i - 1]). */
+  #colors: number[] = [];
+
+  constructor(
+    elements: NewDrawingElements,
+    defaults: () => NewDrawingChoices,
+    onCreate: (choices: NewDrawingChoices) => void,
+  ) {
+    this.#el = elements;
+    this.#defaults = defaults;
+    this.#onCreate = onCreate;
+    const { palette } = elements;
+    palette.editing = true; // the editor always shows, for the selected color
+
+    type ColorEvent = CustomEvent<{ index: number; color: number; original: number }>;
+    palette.addEventListener("color-select", (e) => {
+      palette.active = (e as CustomEvent<{ index: number }>).detail.index;
+      this.#show();
+    });
+    // "+": a copy of the selected color, selected, to change (as in the
+    // palette panel).
+    palette.addEventListener("add", () => {
+      this.#add(this.#colors[palette.active - 1] ?? 0x000000);
+    });
+    // The editor: live while dragging, kept when let go, or put back.
+    const setColor = (index: number, color: number) => {
+      if (index < 1 || index > this.#colors.length) return; // (transparent)
+      this.#colors[index - 1] = color;
+      this.#show();
+    };
+    palette.addEventListener("preview", (e) => {
+      const { index, color } = (e as ColorEvent).detail;
+      setColor(index, color);
+    });
+    palette.addEventListener("commit", (e) => {
+      const { index, color } = (e as ColorEvent).detail;
+      setColor(index, color);
+    });
+    palette.addEventListener("revert", (e) => {
+      const { index, original } = (e as ColorEvent).detail;
+      setColor(index, original);
+      palette.restartEditing();
+    });
+    // "add as new": the edited swatch goes back as it was, the new color
+    // is added.
+    palette.addEventListener("add-new", (e) => {
+      const { index, color, original } = (e as ColorEvent).detail;
+      setColor(index, original);
+      this.#add(color);
+    });
+    elements.remove.addEventListener("click", () => this.#remove());
+    elements.background.addEventListener("switch", () => this.#show());
+    elements.screen.onclick = () => {
+      const { width, height } = this.#defaults();
+      elements.width.value = String(width);
+      elements.height.value = String(height);
+    };
+    // Typed sizes are kept within the engine's range when left.
+    for (const input of [elements.width, elements.height]) {
+      input.min = "1";
+      input.max = String(MAX_SIDE);
+      input.addEventListener("change", () => {
+        input.value = String(clampSide(Number(input.value)));
+      });
+    }
+    elements.create.onclick = () => {
+      const choices = this.#choices();
+      elements.panel.open = false;
+      this.#onCreate(choices);
+    };
+    elements.cancel.onclick = () => {
+      elements.panel.open = false;
+    };
+  }
+
+  /** Whether the panel is showing. */
+  get isOpen(): boolean {
+    return this.#el.panel.open;
+  }
+
+  /** Show the panel, starting from `remembered`. */
+  open(remembered: NewDrawingChoices): void {
+    const el = this.#el;
+    el.width.value = String(remembered.width);
+    el.height.value = String(remembered.height);
+    this.#colors = [...remembered.colors];
+    el.palette.active = remembered.selected;
+    el.palette.replacing = 0;
+    el.background.on = remembered.background;
+    this.#show();
+    el.panel.open = true;
+  }
+
+  /** What the panel holds now. */
+  #choices(): NewDrawingChoices {
+    const el = this.#el;
+    return {
+      width: clampSide(Number(el.width.value)),
+      height: clampSide(Number(el.height.value)),
+      colors: [...this.#colors],
+      background: el.background.on,
+      selected: el.palette.active,
+    };
+  }
+
+  #add(color: number) {
+    if (this.#colors.length >= MAX_COLORS) return;
+    this.#colors.push(color);
+    this.#el.palette.active = this.#colors.length;
+    this.#el.palette.restartEditing();
+    this.#show();
+  }
+
+  /** Take the selected color out (never the last one, nor transparent). */
+  #remove() {
+    const palette = this.#el.palette;
+    const index = palette.active;
+    if (index < 1 || this.#colors.length <= 1) return;
+    this.#colors.splice(index - 1, 1);
+    // The next color takes its place, or the new last one.
+    palette.active = Math.min(index, this.#colors.length);
+    palette.restartEditing();
+    this.#show();
+  }
+
+  /** Bring the elements up to date with the choices. */
+  #show() {
+    const el = this.#el;
+    el.palette.colors = this.#colors.map((color, i): Swatch => ({ index: i + 1, color }));
+    el.remove.toggleAttribute("disabled", el.palette.active < 1 || this.#colors.length <= 1);
+    // A transparent background is no background: say so.
+    el.background.label =
+      el.palette.active === 0
+        ? "background: select a color for it"
+        : "fill a background with the selected color";
+  }
+}

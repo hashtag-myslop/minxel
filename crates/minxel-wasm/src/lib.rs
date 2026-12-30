@@ -217,6 +217,30 @@ impl WasmDocument {
         Ok(Self { inner })
     }
 
+    /// Like the constructor, starting with a "Background" layer filled with
+    /// palette index `background` (1 = the first of `colors`). See
+    /// `Document::with_background`.
+    #[wasm_bindgen(js_name = withBackground)]
+    pub fn with_background(
+        width: f64,
+        height: f64,
+        colors: &[f64],
+        background: f64,
+    ) -> Result<WasmDocument, JsError> {
+        let colors = colors
+            .iter()
+            .map(|&c| rgb(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inner = Document::with_background(
+            int(width, "width")?,
+            int(height, "height")?,
+            &colors,
+            int(background, "background")?, // a u8: 0–255 or refused
+        )
+        .map_err(js)?;
+        Ok(Self { inner })
+    }
+
     /// Open a document from `.minxel` bytes (a `Uint8Array`). Throws with a
     /// readable reason if the file is damaged, not a minxel file, or from a
     /// newer version.

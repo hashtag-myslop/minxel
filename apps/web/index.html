@@ -313,6 +313,41 @@
       color: var(--mx-slate);
     }
 
+    /* ----- a new drawing's choices (src/new-drawing.ts): one panel in the
+       middle of the window, over everything, the library included ----- */
+    #new-drawing {
+      left: 50%;
+      right: auto;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: min(320px, calc(100vw - 12px));
+      max-height: calc(100vh - 24px);
+      z-index: 20;
+    }
+    .new-size {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 8px 0;
+      font-size: 13px;
+      color: var(--mx-text-strong);
+    }
+    .new-size input {
+      width: 5.5em;
+      font: inherit;
+      font-size: 16px; /* 16 px or more: iOS doesn't zoom the page to type */
+      padding: 4px 6px;
+      border: 1px solid var(--mx-slate);
+      background: var(--mx-paper);
+      color: var(--mx-text-strong);
+    }
+    .new-size .segments { margin-left: auto; }
+    #new-palette { padding: 8px; }
+    .new-actions { margin: 8px; justify-content: flex-end; border: none; gap: 0; }
+    .new-actions button { border: 1px solid var(--mx-slate); height: 30px; font-size: 13px; padding: 0 14px; }
+    .new-actions button + button { border-left: none; }
+    #new-create { background: var(--mx-slate); color: var(--mx-sky); }
+
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
     #status {
@@ -862,6 +897,26 @@
     <!-- Areas with no hint smaller than this merge into their neighbors
          (hatching, tiny gaps between strokes). -->
     <mx-range id="colorize-specks" label="merge specks under" min="0" max="256" step="1" unit="px"></mx-range>
+  </mx-panel>
+
+  <!-- A new drawing (src/new-drawing.ts): its size (the screen's, in its
+       own pixels, unless changed), a palette to start from (a copy of the
+       starting one, to edit), and optionally a background in the selected
+       color. Opened by "new drawing" in the library and the drawing menu. -->
+  <mx-panel id="new-drawing" heading="new drawing">
+    <mx-icon-button slot="actions" id="new-remove-color" icon="trash" quiet label="remove the selected color"></mx-icon-button>
+    <div class="new-size">
+      <input id="new-width" type="number" inputmode="numeric" enterkeyhint="done" aria-label="width in pixels">
+      <span aria-hidden="true">×</span>
+      <input id="new-height" type="number" inputmode="numeric" enterkeyhint="done" aria-label="height in pixels">
+      <div class="segments"><button id="new-screen" title="the screen's size, in its own pixels">screen</button></div>
+    </div>
+    <mx-palette id="new-palette"></mx-palette>
+    <mx-toggle id="new-background"></mx-toggle>
+    <div class="segments new-actions">
+      <button id="new-cancel">cancel</button>
+      <button id="new-create">create</button>
+    </div>
   </mx-panel>
 
   <input type="file" id="file-input" hidden>
