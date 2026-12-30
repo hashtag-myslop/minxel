@@ -8,7 +8,7 @@
 //! - each **layer** has its own chain, for pixel edits
 //! - the **palette** chain records adding, recoloring and removing colors
 //! - the **layers** chain records adding, deleting, moving and renaming layers
-//!   (and splitting one by color: several of those as one step, `LayerOp::Group`)
+//!   (and splitting one by color: several of those as one step, `LayerOp::Batch`)
 //!
 //! [`Document::undo`] and [`Document::redo`] name the chain they act on, and
 //! touch nothing else. Which chain a control undoes is the host's choice; the
@@ -95,16 +95,18 @@ pub(crate) enum LayerOp {
     Move { from: usize, to: usize },
     /// Give the layer at `index` this name, keeping the old one for the way back.
     Rename { index: usize, name: String },
-    /// Several of the above as one step, applied in order (splitting a
-    /// layer by color: its pieces inserted, then it removed). Each applies
-    /// in the list as the one before it left it, so the way back is each
-    /// one's inverse in reverse order: applying a group turns every entry
-    /// into its inverse and reverses the list. Never nested: groups hold
-    /// only single operations (the file format relies on it). The layer
-    /// limit holds at every moment inside a group, both ways, not just at
-    /// its end: loading checks each entry (so a group that inserts before
-    /// it removes needs room for the extra layers in between).
-    Group(Vec<LayerOp>),
+    /// Several of the above as one step, a **batch**, applied in order
+    /// (splitting a layer by color: its pieces inserted, then it removed).
+    /// Each applies in the list as the one before it left it, so the way
+    /// back is each one's inverse in reverse order: applying a batch turns
+    /// every entry into its inverse and reverses the list. Never nested:
+    /// batches hold only single operations (the file format relies on it).
+    /// The layer limit holds at every moment inside a batch, both ways, not
+    /// just at its end: loading checks each entry (so a batch that inserts
+    /// before it removes needs room for the extra layers in between).
+    /// (Called a "group" until layer groups came, 2026-12-29: the file
+    /// format's tag 4 is the same.)
+    Batch(Vec<LayerOp>),
 }
 
 /// A layer's name with a word after it, for a layer made from it (a split
@@ -138,7 +140,7 @@ impl Revert<Vec<Layer>> for LayerOp {
             LayerOp::Rename { index, name } => {
                 std::mem::swap(&mut layers[*index].name, name);
             }
-            LayerOp::Group(ops) => {
+            LayerOp::Batch(ops) => {
                 for op in ops.iter_mut() {
                     op.revert(layers);
                 }
@@ -413,7 +415,7 @@ impl Document {
                 // layer that was split, and redoing it, its top piece (as the
                 // split itself did); undoing a colorize apply or cancel, its
                 // hints layer (the top working layer). Otherwise the usual
-                // fallback. (Only a group both removes and brings back.)
+                // fallback. (Only a batch both removes and brings back.)
                 if self.layer(self.active_layer).is_none()
                     && let Some(back) = self.layers.iter().rev().find(|l| !before.contains(&l.id()))
                 {
@@ -957,7 +959,7 @@ impl Document {
         }
         // The pieces go in before the layer comes out (below), so for a
         // moment there's one more layer than at the end: room for it too
-        // (see `LayerOp::Group`).
+        // (see `LayerOp::Batch`).
         if self.layers.len() + colors.len() > MAX_LAYERS {
             return Err(Error::TooManyLayers);
         }
@@ -1031,7 +1033,7 @@ impl Document {
         }
         ops.push(LayerOp::Remove { index });
         self.next_layer_id = next;
-        self.perform_layer_op(LayerOp::Group(ops));
+        self.perform_layer_op(LayerOp::Batch(ops));
         if self.active_layer == id {
             self.active_layer = ids[ids.len() - 1];
         }
@@ -1158,10 +1160,10 @@ impl Document {
         merged.set_reference(lower.reference());
         // The upper layer out, the merged one in its place (just above the
         // lower one), then the lower one out: never more layers than before
-        // (the limit holds at every moment of a group, `LayerOp::Group`),
+        // (the limit holds at every moment of a batch, `LayerOp::Batch`),
         // and never none (a two-layer document merges too).
         self.next_layer_id = next;
-        self.perform_layer_op(LayerOp::Group(vec![
+        self.perform_layer_op(LayerOp::Batch(vec![
             LayerOp::Remove { index },
             LayerOp::Insert {
                 index,
@@ -1227,7 +1229,7 @@ impl Document {
         // (After the preview's insert, the stack is one longer.)
         let top = self.layers.len() + 1;
         self.next_layer_id = next;
-        self.perform_layer_op(LayerOp::Group(vec![
+        self.perform_layer_op(LayerOp::Batch(vec![
             LayerOp::Insert {
                 index: lowest,
                 layer: flats,
@@ -1287,7 +1289,7 @@ impl Document {
                 .map(|index| LayerOp::Remove { index }),
         );
         self.next_layer_id = next;
-        self.perform_layer_op(LayerOp::Group(ops));
+        self.perform_layer_op(LayerOp::Batch(ops));
         self.active_layer = id;
         Ok(id)
     }
@@ -1307,7 +1309,7 @@ impl Document {
             return Err(Error::LastLayer); // (only in case: never with a whole session)
         }
         let hint = self.active_index();
-        self.perform_layer_op(LayerOp::Group(ops));
+        self.perform_layer_op(LayerOp::Batch(ops));
         self.repair_active_layer(hint);
         Ok(())
     }
@@ -2296,7 +2298,7 @@ mod tests {
         let top = d.active_layer();
         d.merge_layer_down(top).unwrap();
         assert_eq!(d.layers().len(), MAX_LAYERS - 1);
-        // Its history (a group never past the limit, never empty) loads,
+        // Its history (a batch never past the limit, never empty) loads,
         // and undoes after loading.
         let mut back = Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
         assert!(back.undo(Chain::Layers).unwrap());

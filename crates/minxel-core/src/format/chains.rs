@@ -188,7 +188,7 @@ fn write_layer_op<W: Write>(w: &mut Writer<W>, op: &LayerOp) {
             w.len(*index);
             w.str(name);
         }
-        LayerOp::Group(ops) => {
+        LayerOp::Batch(ops) => {
             w.u8(GROUP);
             w.len(ops.len());
             for op in ops {
@@ -348,31 +348,31 @@ fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result
     read_layer_op_in(r, bounds, budget, false)
 }
 
-/// One layers-chain entry; `in_group` when it's inside a group, where
-/// another group is refused (groups are never nested, so reading one is
+/// One layers-chain entry; `in_batch` when it's inside a batch, where
+/// another batch is refused (batches are never nested, so reading one is
 /// never deeper than this).
 fn read_layer_op_in(
     r: &mut Reader,
     bounds: &Bounds,
     budget: &mut Budget,
-    in_group: bool,
+    in_batch: bool,
 ) -> Result<LayerOp, Error> {
     // Positions are range-checked later by replaying the whole chain (see
     // `validate_layers_chain` in the parent module).
     Ok(match r.u8()? {
-        GROUP if !in_group && bounds.version >= 4 => {
+        GROUP if !in_batch && bounds.version >= 4 => {
             // Each entry takes at least a byte, which caps the count; the
             // list grows only as entries are really read (`read_chain`).
             let count = r.len(r.remaining())?;
             if count == 0 {
-                return Err(Error::InvalidFile("history: empty layer group".into()));
+                return Err(Error::InvalidFile("history: empty layer batch".into()));
             }
             let mut ops = Vec::new();
             for _ in 0..count {
                 let op = read_layer_op_in(r, bounds, budget, true)?;
                 push_charged(&mut ops, op, budget)?;
             }
-            LayerOp::Group(ops)
+            LayerOp::Batch(ops)
         }
         INSERT => {
             let index = r.len(usize::MAX)?;
@@ -393,9 +393,9 @@ fn read_layer_op_in(
             index: r.len(usize::MAX)?,
             name: read_name(r, budget)?,
         },
-        GROUP if in_group => {
+        GROUP if in_batch => {
             return Err(Error::InvalidFile(
-                "history: a layer group inside a group".into(),
+                "history: a layer batch inside a batch".into(),
             ));
         }
         tag => {

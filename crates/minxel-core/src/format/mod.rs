@@ -61,7 +61,7 @@ use container::{Method, ZipReader, ZipWriter};
 ///   still load.
 /// - 3: layer locks (`lock` in the manifest's layers, a byte in history's
 ///   layer blobs). Earlier files load with every layer unlocked.
-/// - 4: grouped layers-chain entries (splitting a layer by color is one
+/// - 4: batched layers-chain entries (splitting a layer by color is one
 ///   step: `history.bin`'s Group entry). Nothing else changed: earlier
 ///   files load as they are.
 /// - 5: reference layers and colorize's working layers (`reference` and
@@ -783,9 +783,9 @@ fn validate_ids(live: &[u32], next: u32) -> Result<(), Error> {
 /// the chain; see `validate_layers_chain`.)
 fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Error> {
     let (undo, redo) = history.stacks();
-    // A group's entries count as entries (groups aren't nested).
+    // A batch's entries count as entries (batches aren't nested).
     let flat = undo.iter().chain(redo).flat_map(|op| match op {
-        LayerOp::Group(ops) => ops.as_slice(),
+        LayerOp::Batch(ops) => ops.as_slice(),
         single => std::slice::from_ref(single),
     });
     for op in flat {
@@ -822,11 +822,11 @@ fn validate_layers_chain(
     // would leave one that can't preview or apply. (Checked between steps
     // only: within one, starting a session inserts its layers one by one.)
     let mut roles = live_roles.clone();
-    // Most recent entry first; a group's own entries in their stored order,
+    // Most recent entry first; a batch's own entries in their stored order,
     // the order applying it takes them in. (Groups aren't nested.)
     for step in stack.iter().rev() {
         let ops = match step {
-            LayerOp::Group(ops) => ops.as_slice(),
+            LayerOp::Batch(ops) => ops.as_slice(),
             single => std::slice::from_ref(single),
         };
         replay_layer_ops(ops, &mut ids, &mut present, &mut roles)?;
@@ -899,7 +899,7 @@ fn replay_layer_ops(
             }
             // (Unreachable from a file, whose reader refuses it first; kept
             // so the replay is total.)
-            LayerOp::Group(_) => return Err("a layer group inside a group".into()),
+            LayerOp::Batch(_) => return Err("a layer batch inside a batch".into()),
         }
     }
     Ok(())

@@ -173,8 +173,8 @@ layers entry  = byte tag, then by tag:
                   1  Remove:  varint position
                   2  Move:    varint from, varint to
                   3  Rename:  varint position, string name
-                  4  Group:   varint n (1 or more), then n layers entries,
-                              none of them a Group (version 4 on)
+                  4  Batch:   varint n (1 or more), then n layers entries,
+                              none of them a Batch (version 4 on)
 
 tile entry    = varint n, (varint tile_index, tile slot) × n
                 (tile indices strictly increasing)
@@ -213,13 +213,15 @@ Applying each kind of entry:
 | Remove  | remove the layer at `position`                                                   | Insert of that layer                    |
 | Move    | take the layer at `from`, put it at `to`                                         | Move with `from`/`to` swapped           |
 | Rename  | swap the stored name with the name of the layer at `position`                    | the layer's previous name               |
-| Group   | apply its entries in order, each to the list the one before left                 | each entry's opposite, in reverse order |
+| Batch   | apply its entries in order, each to the list the one before left                 | each entry's opposite, in reverse order |
 
-A Group is several layer changes taken as one step: splitting a layer by
-color inserts its pieces and removes it, all undone at once. Within a group
+A Batch is several layer changes taken as one step: splitting a layer by
+color inserts its pieces and removes it, all undone at once. Within a batch
 every position is checked as it applies, just as single entries are, and so
 is the layer limit: the list may never hold more than 1000 layers, even for
-a moment in the middle of a group. A group inside a group is refused.
+a moment in the middle of a batch. A batch inside a batch is refused. (Until
+layer groups came, 2026-12-29, a batch was called a Group; the tag is the
+same.)
 
 So the most recent undo entry, applied to the current document, gives the
 state before the last action. Deleted layers have no PNG. They live,
@@ -287,5 +289,5 @@ Readers ignore unknown fields.
 | 1       | the first format                                                                                                  |
 | 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries               |
 | 3       | layer locks: `lock` in the manifest's layers, and a lock byte in layer blobs                                      |
-| 4       | grouped layers entries (tag 4, Group): one undo step for several layer changes                                    |
+| 4       | batched layers entries (tag 4, Batch): one undo step for several layer changes                                    |
 | 5       | reference layers and colorize roles: `reference` and `role` in the manifest's layers, a flags byte in layer blobs |

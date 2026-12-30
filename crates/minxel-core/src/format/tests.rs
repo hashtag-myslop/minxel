@@ -762,7 +762,7 @@ fn rejects_inconsistent_manifests() {
 
 #[test]
 fn a_split_layer_saves_as_one_step() {
-    // Splitting is a group of layers-chain entries: it must load, undo in
+    // Splitting is a batch of layers-chain entries: it must load, undo in
     // one step (the original back, with its history), and redo.
     let mut d = Document::new(150, 90, &[INK, RED]).unwrap();
     stroke(&mut d, (0, 0), (149, 89), 1);
@@ -784,22 +784,22 @@ fn a_split_layer_saves_as_one_step() {
 }
 
 #[test]
-fn nested_or_empty_layer_groups_are_refused() {
+fn nested_or_empty_layer_batches_are_refused() {
     let mut d = Document::new(16, 16, &[INK]).unwrap();
-    let nested = LayerOp::Group(vec![LayerOp::Group(vec![LayerOp::Move { from: 0, to: 0 }])]);
+    let nested = LayerOp::Batch(vec![LayerOp::Batch(vec![LayerOp::Move { from: 0, to: 0 }])]);
     d.layers_history = History::from_stacks(vec![nested], vec![]);
     let why = load_error(&d.to_bytes().unwrap());
-    assert!(why.contains("a layer group inside a group"), "{why}");
-    d.layers_history = History::from_stacks(vec![LayerOp::Group(vec![])], vec![]);
+    assert!(why.contains("a layer batch inside a batch"), "{why}");
+    d.layers_history = History::from_stacks(vec![LayerOp::Batch(vec![])], vec![]);
     let why = load_error(&d.to_bytes().unwrap());
-    assert!(why.contains("empty layer group"), "{why}");
+    assert!(why.contains("empty layer batch"), "{why}");
 }
 
 #[test]
 fn a_group_whose_steps_go_out_of_range_is_refused() {
-    // Each entry of a group is checked where it applies, as single ones are.
+    // Each entry of a batch is checked where it applies, as single ones are.
     let mut d = Document::new(16, 16, &[INK]).unwrap();
-    let group = LayerOp::Group(vec![
+    let group = LayerOp::Batch(vec![
         LayerOp::Move { from: 0, to: 0 },
         LayerOp::Remove { index: 0 }, // would empty the list
     ]);

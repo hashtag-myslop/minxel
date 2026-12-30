@@ -640,7 +640,7 @@ freely (only the golden hashes need updating).
   - **apply** makes the flats a new ordinary layer ("Flats", where the
     preview was, selected) and takes every working layer away; **cancel**
     takes them away. Start, apply and cancel are one layers-chain step
-    each (grouped entries, as split's), so undo brings a session back;
+    each (batched entries, as split's), so undo brings a session back;
   - the result is one layer; **split by color** (below) turns it into
     alpha-lockable pieces, a separate action because it's useful anyway;
   - cost (natively, lineart of 80 long lines): about 0.5 s at 4096², 0.7 s
@@ -664,15 +664,15 @@ freely (only the golden hashes need updating).
   - pieces in palette order from the bottom, named after the layer and
     their color ("Lines #1a1c2c"), with its visibility and lock and new,
     empty histories; the top piece is selected if the layer was;
-  - **one step on the layers chain**: a new grouped entry
-    (`LayerOp::Group`, the pieces inserted, then the layer removed; the
+  - **one step on the layers chain**: a new batched entry
+    (`LayerOp::Batch`, the pieces inserted, then the layer removed; the
     way back is each inverse in reverse order). Undo brings the layer back
     whole, history and all, and selects it. Saved as format version 4;
   - a layer of fewer than two colors has nothing to split: nothing
     changes, and the app says so;
   - **limits**: the pieces go in before the layer comes out, so there must
     be room for all of them and it at once (the layer limit holds inside
-    a group too: loading checks every entry). And each painted tile
+    a batch too: loading checks every entry). And each painted tile
     becomes a tile per color in it, so a noisy or dithered layer could
     take up to 255 times its memory; a split making more than
     `MAX_SPLIT_TILES` (256 MiB of tiles) is refused before anything is
