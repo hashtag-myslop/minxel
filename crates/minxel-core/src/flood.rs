@@ -243,34 +243,50 @@ pub(crate) fn scan<S: ?Sized>(
     Ok(())
 }
 
-/// Fill the region around (x, y), as `options` say (what it sees, how far
-/// it reaches, what gaps it closes), with palette index `color`, on
-/// `layers[active]`, which has an edit open. `resolve` is the palette's
-/// replacement table (`Palette::resolve_table`). The caller has checked
-/// the point is on the canvas and the color and layer may be used.
+/// Which layers a fill seeing `source` looks at, topmost first, given
+/// which show (`shown`, by position: `Document::layers_shown`) and which
+/// one it paints (`active`). Chosen once, not at every pixel: a fill
+/// changes only the active layer's pixels, never which layers show or
+/// are reference layers.
+pub(crate) fn looked_at(
+    layers: &[Layer],
+    shown: &[bool],
+    active: usize,
+    source: FillSource,
+) -> Vec<usize> {
+    (0..layers.len())
+        .rev()
+        .filter(|&i| match source {
+            FillSource::Layer => i == active,
+            FillSource::Visible => shown[i],
+            FillSource::Reference => shown[i] && layers[i].reference(),
+        })
+        .collect()
+}
+
+/// Fill the region around (x, y), as `options` say (how far it reaches,
+/// what gaps it closes), with palette index `color`, on `layers[active]`,
+/// which has an edit open, seeing the layers `looked` (`looked_at`, from
+/// `options.source`). `resolve` is the palette's replacement table
+/// (`Palette::resolve_table`). The caller has checked the point is on the
+/// canvas and the color and layer may be used.
 ///
 /// The layer's own writes keep its alpha lock (an alpha-locked layer only
 /// recolors its paint: the empty pixels of a region stay empty).
 pub(crate) fn flood(
     layers: &mut [Layer],
+    looked: &[usize],
     active: usize,
     resolve: &[u8; 256],
-    (width, height): (u32, u32),
     (x, y): (u32, u32),
     color: u8,
     options: FillOptions,
 ) -> Result<(), Error> {
-    // The layers the fill looks at, topmost first: chosen once, not at
-    // every pixel (a fill changes only `layers[active]`'s pixels, never
-    // which layers show or are reference layers).
-    let looked: Vec<usize> = (0..layers.len())
-        .rev()
-        .filter(|&i| match options.source {
-            FillSource::Layer => i == active,
-            FillSource::Visible => layers[i].visible(),
-            FillSource::Reference => layers[i].visible() && layers[i].reference(),
-        })
-        .collect();
+    // (Every layer is the canvas's size.)
+    let (width, height) = {
+        let raster = layers[active].raster();
+        (raster.width(), raster.height())
+    };
     // The color the region is made of, at any pixel: the topmost paint
     // there among those layers. (A function of `layers` rather than a
     // closure holding on to it, so `layers[active]` can be painted between

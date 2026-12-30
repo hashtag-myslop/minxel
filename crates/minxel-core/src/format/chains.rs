@@ -89,18 +89,34 @@ const INSERT: u8 = 0;
 const REMOVE: u8 = 1;
 const MOVE: u8 = 2;
 const RENAME: u8 = 3;
-const GROUP: u8 = 4;
+const BATCH: u8 = 4;
+const SET_PARENT: u8 = 5;
 
 /// A layer blob's flags byte (format version 5 on): bit 0, a reference
-/// layer; bits 1 and 2, its colorize role (`Role::code`). The other bits
-/// are kept for later marks and refused for now.
+/// layer; bits 1 and 2, its colorize role (`Role::code`); from version 6,
+/// bit 3 a layer group, bit 4 a group shown folded. The other bits are
+/// kept for later marks and refused for now.
 const REFERENCE: u8 = 1;
 const ROLE_SHIFT: u8 = 1;
-const KNOWN_FLAGS: u8 = 0b111;
+const GROUP: u8 = 1 << 3;
+const FOLDED: u8 = 1 << 4;
+
+/// The flags a file of `version` may set.
+fn known_flags(version: u32) -> u8 {
+    if version >= 6 { 0b1_1111 } else { 0b111 }
+}
 
 fn layer_flags(layer: &Layer) -> u8 {
-    let reference = if layer.reference() { REFERENCE } else { 0 };
-    reference | layer.role().code() << ROLE_SHIFT
+    let mark = |on: bool, bit: u8| if on { bit } else { 0 };
+    mark(layer.reference(), REFERENCE)
+        | layer.role().code() << ROLE_SHIFT
+        | mark(layer.is_group(), GROUP)
+        | mark(layer.folded(), FOLDED)
+}
+
+/// A layer's group, as written: its id, or 0 for none (ids are positive).
+fn parent_code(parent: Option<LayerId>) -> u64 {
+    parent.map_or(0, |p| u64::from(p.0))
 }
 
 // ----- encoding ---------------------------------------------------------------
@@ -188,8 +204,13 @@ fn write_layer_op<W: Write>(w: &mut Writer<W>, op: &LayerOp) {
             w.len(*index);
             w.str(name);
         }
-        LayerOp::Group(ops) => {
-            w.u8(GROUP);
+        LayerOp::SetParent { index, parent } => {
+            w.u8(SET_PARENT);
+            w.len(*index);
+            w.varint(parent_code(*parent));
+        }
+        LayerOp::Batch(ops) => {
+            w.u8(BATCH);
             w.len(ops.len());
             for op in ops {
                 write_layer_op(w, op);
@@ -219,6 +240,7 @@ fn write_layer_blob<W: Write>(w: &mut Writer<W>, layer: &Layer) {
     w.bool(layer.visible());
     w.u8(layer.lock().code());
     w.u8(layer_flags(layer));
+    w.varint(parent_code(layer.parent()));
     let raster = layer.raster();
     let painted: Vec<usize> = (0..raster.tile_count())
         .filter(|&i| raster.tile(i).is_some())
@@ -348,31 +370,31 @@ fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result
     read_layer_op_in(r, bounds, budget, false)
 }
 
-/// One layers-chain entry; `in_group` when it's inside a group, where
-/// another group is refused (groups are never nested, so reading one is
+/// One layers-chain entry; `in_batch` when it's inside a batch, where
+/// another batch is refused (batches are never nested, so reading one is
 /// never deeper than this).
 fn read_layer_op_in(
     r: &mut Reader,
     bounds: &Bounds,
     budget: &mut Budget,
-    in_group: bool,
+    in_batch: bool,
 ) -> Result<LayerOp, Error> {
     // Positions are range-checked later by replaying the whole chain (see
     // `validate_layers_chain` in the parent module).
     Ok(match r.u8()? {
-        GROUP if !in_group && bounds.version >= 4 => {
+        BATCH if !in_batch && bounds.version >= 4 => {
             // Each entry takes at least a byte, which caps the count; the
             // list grows only as entries are really read (`read_chain`).
             let count = r.len(r.remaining())?;
             if count == 0 {
-                return Err(Error::InvalidFile("history: empty layer group".into()));
+                return Err(Error::InvalidFile("history: empty layer batch".into()));
             }
             let mut ops = Vec::new();
             for _ in 0..count {
                 let op = read_layer_op_in(r, bounds, budget, true)?;
                 push_charged(&mut ops, op, budget)?;
             }
-            LayerOp::Group(ops)
+            LayerOp::Batch(ops)
         }
         INSERT => {
             let index = r.len(usize::MAX)?;
@@ -393,9 +415,13 @@ fn read_layer_op_in(
             index: r.len(usize::MAX)?,
             name: read_name(r, budget)?,
         },
-        GROUP if in_group => {
+        SET_PARENT if bounds.version >= 6 => LayerOp::SetParent {
+            index: r.len(usize::MAX)?,
+            parent: read_parent(r)?,
+        },
+        BATCH if in_batch => {
             return Err(Error::InvalidFile(
-                "history: a layer group inside a group".into(),
+                "history: a layer batch inside a batch".into(),
             ));
         }
         tag => {
@@ -480,10 +506,24 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
         Lock::None
     };
     let flags = if bounds.version >= 5 { r.u8()? } else { 0 };
-    if flags & !KNOWN_FLAGS != 0 {
+    if flags & !known_flags(bounds.version) != 0 {
         return Err(Error::InvalidFile("history: unknown layer flags".into()));
     }
-    let role = Role::from_code(flags >> ROLE_SHIFT).expect("two bits: every value is a role");
+    let role =
+        Role::from_code(flags >> ROLE_SHIFT & 0b11).expect("two bits: every value is a role");
+    let parent = if bounds.version >= 6 {
+        read_parent(r)?
+    } else {
+        None
+    };
+    let (group, folded) = (flags & GROUP != 0, flags & FOLDED != 0);
+    // What only a layer has, or only a group (see `group_marks_fit`).
+    let mark_flags = flags & (REFERENCE | 0b110);
+    if !super::group_marks_fit(group, folded, mark_flags != 0, parent.is_some()) {
+        return Err(Error::InvalidFile(
+            "history: a deleted layer's group marks don't fit together".into(),
+        ));
+    }
     // A deleted layer needs a full tile table, even if it's empty: charge it.
     budget.charge(bounds.tile_table_bytes(), "deleted layers")?;
     let mut raster = Raster::new(bounds.width, bounds.height);
@@ -496,8 +536,26 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     }
     raster.take_dirty();
     let history = read_chain(r, budget, |r, b| read_tile_edit(r, bounds, b))?;
+    // A group has no pixels, so nothing to undo either.
+    let (undo, redo) = history.stacks();
+    if group && (painted > 0 || !undo.is_empty() || !redo.is_empty()) {
+        return Err(Error::InvalidFile(
+            "history: a deleted group has pixels or history".into(),
+        ));
+    }
     let mut layer = Layer::restore(LayerId(id), name, visible, lock, raster, history);
     layer.set_reference(flags & REFERENCE != 0);
     layer.set_role(role);
+    if group {
+        layer.make_group();
+        layer.set_folded(folded);
+    }
+    layer.set_parent(parent);
     Ok(layer)
+}
+
+/// A layer's group as `parent_code` wrote it.
+fn read_parent(r: &mut Reader) -> Result<Option<LayerId>, Error> {
+    let code = r.len(u32::MAX as usize)? as u32;
+    Ok((code != 0).then_some(LayerId(code)))
 }

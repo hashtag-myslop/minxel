@@ -36,6 +36,7 @@ import {
   ICONS,
   type IconButton,
   type IconName,
+  type LayerRow,
   type Layers,
   type Menu,
   type MenuItem,
@@ -682,6 +683,8 @@ export function createInterface(host: InterfaceHost): Interface {
     lock: LayerLock;
     reference: boolean;
     to: number;
+    parent: number | null;
+    folded: boolean;
     name: string;
   }>;
   layers.addEventListener("layer-select", (e) =>
@@ -710,10 +713,15 @@ export function createInterface(host: InterfaceHost): Interface {
   );
   layers.addEventListener("layer-move", (e) => {
     // `to` counts rows from the top; the engine counts positions from the
-    // bottom of the stack.
-    const { id, to } = (e as LayerEvent).detail;
+    // bottom of the stack. (For a group, both are its own row's place.)
+    const { id, to, parent } = (e as LayerEvent).detail;
     const count = doc.layers().length;
-    act(() => doc.moveLayer(id, count - 1 - to));
+    act(() => doc.moveLayer(id, count - 1 - to, parent));
+  });
+  // A group folded shut or open: saved with the drawing, not history.
+  layers.addEventListener("layer-fold", (e) => {
+    const { id, folded } = (e as LayerEvent).detail;
+    act(() => doc.setGroupFolded(id, folded));
   });
   layers.addEventListener("layer-rename", (e) => {
     const { id, name } = (e as LayerEvent).detail;
@@ -729,10 +737,23 @@ export function createInterface(host: InterfaceHost): Interface {
     if (!panels.layers.open) layerMenu.hidden = true;
   }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
   // (Never for colorize's working layers: ⋯ rests on them, see render.)
-  layerMenu.items = [
-    { id: "merge-down", label: "merge down", icon: "mergeDown" },
-    { id: "split", label: "split by color", icon: "split" },
-  ] satisfies MenuItem[];
+  // What it holds depends on what's selected: a group's actions for a
+  // group; for a layer, putting it in a new group (unless it's in one:
+  // groups go one level deep), merging down and splitting. Set in render.
+  const LAYER_ACTIONS = {
+    group: { id: "group", label: "put in a new group", icon: "group" },
+    mergeDown: { id: "merge-down", label: "merge down", icon: "mergeDown" },
+    split: { id: "split", label: "split by color", icon: "split" },
+    mergeGroup: { id: "merge-group", label: "merge group into one layer", icon: "mergeDown" },
+    ungroup: { id: "ungroup", label: "ungroup", icon: "open" },
+  } satisfies Record<string, MenuItem>;
+  /** The menu for the selected layer (see LAYER_ACTIONS). */
+  function layerMenuItems(): MenuItem[] {
+    const active = doc.layers().find((l) => l.id === doc.activeLayer);
+    const a = LAYER_ACTIONS;
+    if (active?.group) return [a.mergeGroup, a.ungroup];
+    return active?.parent != null ? [a.mergeDown, a.split] : [a.group, a.mergeDown, a.split];
+  }
   el("layer-more").onclick = () => {
     layerMenu.hidden = !layerMenu.hidden;
   };
@@ -741,8 +762,15 @@ export function createInterface(host: InterfaceHost): Interface {
     layerMenu.hidden = true;
     // This layer painted over the one below, as one: one step in the
     // layers panel's undo. (The engine says why a merge is refused: the
-    // bottom layer, hidden or locked.)
-    if (id === "merge-down") act(() => doc.mergeLayerDown(doc.activeLayer));
+    // bottom layer, hidden or locked.) A group merges the same way: its
+    // layers, flattened, into one in its place.
+    if (id === "merge-down" || id === "merge-group") {
+      act(() => doc.mergeLayerDown(doc.activeLayer));
+    }
+    // Groups: a new one holding the selected layer, or the selected one
+    // taken away (its layers stay). One undo step each.
+    if (id === "group") act(() => doc.groupLayer(doc.activeLayer));
+    if (id === "ungroup") act(() => doc.ungroup(doc.activeLayer));
     // One layer per color, in its place (one undo step in the layers
     // history). A layer of one color has nothing to split: say so.
     if (id === "split") {
@@ -775,9 +803,16 @@ export function createInterface(host: InterfaceHost): Interface {
   // from, the layer's pixel version and the palette version, so a stroke
   // redraws only its own layer's thumbnail. Only while the panel is open:
   // nobody sees them otherwise, and big layers cost a few ms each.
+  //
+  // A group's thumbnail is its layers flattened (the engine does that for a
+  // group id), drawn into a smaller box so the list can frame it as a
+  // folder (owner, 2026-12-30). It's redrawn when any of its layers' pixels
+  // change, one is switched on or off, or one moves in or out.
   const thumbnails = new Map<number, { canvas: HTMLCanvasElement; drawn: string }>();
-  /** The box a thumbnail fits in, in CSS px (layers.ts `.thumb`). */
+  /** The box a layer's thumbnail fits in, in CSS px (layers.ts `.thumb`). */
   const THUMB_BOX = { width: 60, height: 45 };
+  /** The box a group's fits in, inside its folder frame (layers.ts `.folder`). */
+  const GROUP_THUMB_BOX = { width: 50, height: 33 };
 
   function thumbnailFor(id: number): HTMLCanvasElement {
     let entry = thumbnails.get(id);
@@ -791,27 +826,39 @@ export function createInterface(host: InterfaceHost): Interface {
   }
 
   /** Redraw the thumbnails whose layer (or the palette) changed since they were drawn. */
-  function refreshThumbnails(ids: readonly number[]) {
+  function refreshThumbnails(rows: readonly LayerRow[]) {
     // Drawn at the screen's real pixels and shown at exactly that size (or
     // a whole multiple, for small canvases): any other CSS scaling of a
     // pixel-art thumbnail would drop or smear thin lines. See thumbnail-fit.ts.
     const dpr = window.devicePixelRatio || 1;
-    const fit = fitThumbnail(
-      doc.width,
-      doc.height,
-      Math.floor(THUMB_BOX.width * dpr),
-      Math.floor(THUMB_BOX.height * dpr),
-    );
+    const fitIn = (box: { width: number; height: number }) =>
+      fitThumbnail(
+        doc.width,
+        doc.height,
+        Math.floor(box.width * dpr),
+        Math.floor(box.height * dpr),
+      );
+    const layerFit = fitIn(THUMB_BOX);
+    const groupFit = fitIn(GROUP_THUMB_BOX);
     // Every layer's pixel version in one engine call.
     const versions = doc.layerVersions();
-    for (const id of ids) {
-      const entry = thumbnails.get(id);
+    for (const row of rows) {
+      const entry = thumbnails.get(row.id);
       if (!entry) continue;
+      const fit = row.group ? groupFit : layerFit;
+      // What the picture is made of: the layer's pixels, or for a group,
+      // each of its layers' pixels and whether it's switched on.
+      const source = row.group
+        ? rows
+            .filter((l) => l.parent === row.id)
+            .map((l) => `${l.id}.${versions.get(l.id)}.${l.visible ? 1 : 0}`)
+            .join(",")
+        : `${versions.get(row.id)}`;
       // Anything that changes the picture or its size on screen.
-      const key = `${versions.get(id)}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
+      const key = `${source}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
       if (entry.drawn === key) continue;
       entry.drawn = key;
-      const t = doc.layerThumbnail(id, fit.maxSide);
+      const t = doc.layerThumbnail(row.id, fit.maxSide);
       entry.canvas.width = t.width;
       entry.canvas.height = t.height;
       entry.canvas.style.width = `${(t.width * fit.enlarge) / dpr}px`;
@@ -821,7 +868,7 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     // Forget layers that are gone (a deleted layer brought back by undo
     // just gets a new thumbnail).
-    const live = new Set(ids);
+    const live = new Set(rows.map((l) => l.id));
     for (const id of thumbnails.keys()) if (!live.has(id)) thumbnails.delete(id);
   }
 
@@ -1026,7 +1073,7 @@ export function createInterface(host: InterfaceHost): Interface {
       .layers()
       .filter(
         (l) =>
-          (l.reference && l.visible && l.role === "none") ||
+          (l.reference && l.shown && l.role === "none") ||
           l.role === "hints" ||
           l.role === "blockers",
       )
@@ -1056,12 +1103,14 @@ export function createInterface(host: InterfaceHost): Interface {
    *  thread), so on a big canvas or a slow device it waits for a longer
    *  pause, and drawing stays most of the time. */
   function keepPreviewUpToDate() {
-    if (!working("flats")?.visible || previewInputs() === previewMadeFrom) return;
+    // Only while it shows: `shown`, not its own eye (the preview toggle's
+    // state), as a hidden group (the lineart's) hides it too.
+    if (!working("flats")?.shown || previewInputs() === previewMadeFrom) return;
     clearTimeout(previewTimer);
     previewTimer = setTimeout(
       () => {
         // Mid-stroke, wait: the stroke's end renders, and comes back here.
-        if (doc.isEditing || !working("flats")?.visible) return;
+        if (doc.isEditing || !working("flats")?.shown) return;
         previewMadeFrom = previewInputs(); // (even if it fails: no retrying in a loop)
         act(makePreview);
       },
@@ -1168,6 +1217,8 @@ export function createInterface(host: InterfaceHost): Interface {
   }
 
   let shownLayersVersion = -1;
+  /** What the layer menu's items were made for (see render). */
+  let layerMenuFor = "";
   let shownLibraryVersion = -1;
   let shownMenuVersion = -1;
   let shownSlotsKey = "";
@@ -1264,7 +1315,15 @@ export function createInterface(host: InterfaceHost): Interface {
         .reverse()
         .map((l) => ({ ...l, thumbnail: thumbnailFor(l.id) }));
     }
-    if (panels.layers.open) refreshThumbnails(layers.layers.map((l) => l.id));
+    // The ⋯ menu's actions follow the selected layer (and the list).
+    const menuKey = `${doc.layersVersion}:${doc.activeLayer}`;
+    if (menuKey !== layerMenuFor) {
+      layerMenuFor = menuKey;
+      layerMenu.items = layerMenuItems();
+    }
+    if (panels.layers.open) {
+      refreshThumbnails(layers.layers);
+    }
     layers.active = doc.activeLayer;
     if (
       deleteAsked &&
@@ -1272,13 +1331,14 @@ export function createInterface(host: InterfaceHost): Interface {
     ) {
       panels.layers.dismiss();
     }
-    // The engine refuses to delete the last layer, or one of colorize's
-    // working layers (they go when it's applied or cancelled).
-    const activeRole = layers.layers.find((l) => l.id === doc.activeLayer)?.role ?? "none";
-    el("delete-layer").toggleAttribute(
-      "disabled",
-      layers.layers.length <= 1 || activeRole !== "none",
-    );
+    // The engine refuses to delete the last layer (with pixels: groups
+    // don't count; deleting a group takes its layers too), or one of
+    // colorize's working layers (they go when it's applied or cancelled).
+    const active = layers.layers.find((l) => l.id === doc.activeLayer);
+    const activeRole = active?.role ?? "none";
+    const goes = (l: LayerRow) => l.id === active?.id || l.parent === active?.id;
+    const lastLayer = !layers.layers.some((l) => !l.group && !goes(l));
+    el("delete-layer").toggleAttribute("disabled", lastLayer || activeRole !== "none");
     // Nor do they merge or split (the layer menu): ⋯ rests.
     el("layer-more").toggleAttribute("disabled", activeRole !== "none");
     if (activeRole !== "none") layerMenu.hidden = true;

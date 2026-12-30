@@ -43,7 +43,9 @@ use std::mem::size_of;
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts};
+use crate::document::{
+    Document, LayerOp, MAX_DIMENSION, MAX_LAYERS, MAX_NAME_BYTES, Parts, check_groups,
+};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId, Lock, Role};
@@ -61,14 +63,17 @@ use container::{Method, ZipReader, ZipWriter};
 ///   still load.
 /// - 3: layer locks (`lock` in the manifest's layers, a byte in history's
 ///   layer blobs). Earlier files load with every layer unlocked.
-/// - 4: grouped layers-chain entries (splitting a layer by color is one
+/// - 4: batched layers-chain entries (splitting a layer by color is one
 ///   step: `history.bin`'s Group entry). Nothing else changed: earlier
 ///   files load as they are.
 /// - 5: reference layers and colorize's working layers (`reference` and
 ///   `role` in the manifest's layers, and a flags byte in history's layer
 ///   blobs: bit 0 the mark, bits 1-2 the role). Earlier files load with
 ///   neither.
-pub const FORMAT_VERSION: u32 = 5;
+/// - 6: layer groups (`group`, `parent` and `folded` in the manifest's
+///   layers; flag bits 3-4 and a parent id in history's layer blobs; the
+///   layers chain's SetParent entry, tag 5). Earlier files load with none.
+pub const FORMAT_VERSION: u32 = 6;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";
@@ -156,6 +161,18 @@ struct ManifestLayer {
     /// before version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<ManifestRole>,
+    /// A layer group (`Layer::is_group`); left out when not, and absent
+    /// from files before version 6. Its PNG is empty.
+    #[serde(default, skip_serializing_if = "is_false")]
+    group: bool,
+    /// The id of the group the layer is in; left out when none, and absent
+    /// from files before version 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<u32>,
+    /// A group shown folded in the layer list; left out when not, and
+    /// absent from files before version 6.
+    #[serde(default, skip_serializing_if = "is_false")]
+    folded: bool,
 }
 
 /// A colorize role, in the manifest (`Role` but `None`).
@@ -368,6 +385,9 @@ fn save(doc: &Document, keep_history: bool) -> Result<Vec<u8>, Box<dyn std::erro
                 lock: ManifestLock::from_lock(l.lock()),
                 reference: l.reference(),
                 role: ManifestRole::from_role(l.role()),
+                group: l.is_group(),
+                parent: l.parent().map(|p| p.0),
+                folded: l.folded(),
             })
             .collect(),
         active_layer: doc.active_layer.0,
@@ -615,6 +635,22 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     if !whole_session(live_roles.values()) {
         return Err(invalid(format!("manifest: {BROKEN_SESSION}")));
     }
+    // Layer groups: each entry's marks fit, and the list keeps the rules.
+    for l in &manifest.layers {
+        let marks = l.reference || l.role.is_some();
+        if !group_marks_fit(l.group, l.folded, marks, l.parent.is_some()) {
+            return Err(invalid(format!(
+                "manifest: layer {}'s group marks don't fit together",
+                l.id
+            )));
+        }
+    }
+    let live_shape: Vec<Entry> = manifest
+        .layers
+        .iter()
+        .map(|l| (LayerId(l.id), l.group, l.parent.map(LayerId)))
+        .collect();
+    check_groups(&live_shape).map_err(|e| invalid(format!("manifest: {e}")))?;
 
     // ---- Step 2: history (budgeted), then its structural checks.
     let bounds = chains::Bounds {
@@ -630,9 +666,9 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
     release(&mut budget, history); // the decoded chains hold everything now
     validate_deleted_ids(&chains.layers, manifest.next_layer_id)?;
     let (undo, redo) = chains.layers.stacks();
-    validate_layers_chain(&live, &live_roles, undo)
+    validate_layers_chain(&live_shape, &live_roles, undo)
         .map_err(|e| invalid(format!("layers undo history: {e}")))?;
-    validate_layers_chain(&live, &live_roles, redo)
+    validate_layers_chain(&live_shape, &live_roles, redo)
         .map_err(|e| invalid(format!("layers redo history: {e}")))?;
 
     // ---- Step 3: the live layers' pixels (budgeted).
@@ -677,6 +713,21 @@ fn load(bytes: &[u8], limit: usize) -> Result<Document, Error> {
         );
         layer.set_reference(info.reference);
         layer.set_role(ManifestRole::to_role(info.role));
+        if info.group {
+            // A group has no pixels, so nothing to undo either.
+            let (undo, redo) = layer.history().stacks();
+            let raster = layer.raster();
+            let painted = (0..raster.tile_count()).any(|t| raster.tile(t).is_some());
+            if painted || !undo.is_empty() || !redo.is_empty() {
+                return Err(invalid(format!(
+                    "layer {}: a group has pixels or history",
+                    info.id
+                )));
+            }
+            layer.make_group();
+            layer.set_folded(info.folded);
+        }
+        layer.set_parent(info.parent.map(LayerId));
         layers.push(layer);
     }
 
@@ -783,9 +834,9 @@ fn validate_ids(live: &[u32], next: u32) -> Result<(), Error> {
 /// the chain; see `validate_layers_chain`.)
 fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Error> {
     let (undo, redo) = history.stacks();
-    // A group's entries count as entries (groups aren't nested).
+    // A batch's entries count as entries (batches aren't nested).
     let flat = undo.iter().chain(redo).flat_map(|op| match op {
-        LayerOp::Group(ops) => ops.as_slice(),
+        LayerOp::Batch(ops) => ops.as_slice(),
         single => std::slice::from_ref(single),
     });
     for op in flat {
@@ -809,30 +860,38 @@ fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Err
 /// from out-of-range panics.
 ///
 /// A `HashSet` beside the list makes "is this id present?" instant, and the
-/// layer cap keeps each list update small, so even a huge chain replays fast.
+/// layer cap keeps each list update small. Groups' rules, checked between
+/// steps, walk the whole list (about a microsecond per thousand layers), so
+/// they, and the session check, are skipped after a step that only renames,
+/// which can't change either: a file can hold millions of those cheaply.
 fn validate_layers_chain(
-    live: &[u32],
+    live: &[Entry],
     live_roles: &HashMap<u32, Role>,
     stack: &[LayerOp],
 ) -> Result<(), String> {
     let mut ids = live.to_vec();
-    let mut present: HashSet<u32> = live.iter().copied().collect();
+    let mut present: HashSet<u32> = live.iter().map(|e| e.0.0).collect();
     // Colorize's working layers as the replay goes: after every step a
     // session must still be whole (`whole_session`), or undoing to there
     // would leave one that can't preview or apply. (Checked between steps
     // only: within one, starting a session inserts its layers one by one.)
     let mut roles = live_roles.clone();
-    // Most recent entry first; a group's own entries in their stored order,
+    // Most recent entry first; a batch's own entries in their stored order,
     // the order applying it takes them in. (Groups aren't nested.)
     for step in stack.iter().rev() {
         let ops = match step {
-            LayerOp::Group(ops) => ops.as_slice(),
+            LayerOp::Batch(ops) => ops.as_slice(),
             single => std::slice::from_ref(single),
         };
         replay_layer_ops(ops, &mut ids, &mut present, &mut roles)?;
+        if ops.iter().all(|op| matches!(op, LayerOp::Rename { .. })) {
+            continue; // nothing either check looks at has changed
+        }
         if !whole_session(roles.values()) {
             return Err(BROKEN_SESSION.into());
         }
+        // Groups' rules, like the session, between steps.
+        check_groups(&ids)?;
     }
     Ok(())
 }
@@ -851,11 +910,21 @@ fn whole_session<'a>(roles: impl Iterator<Item = &'a Role>) -> bool {
     counts[1..] == [0; 3] || counts[1..] == [1; 3]
 }
 
-/// One step's entries of `validate_layers_chain`, replayed on the ids
+/// Whether a layer's marks fit together: a group (no pixels) is never a
+/// reference or working layer, nor in a group; only a group is folded.
+pub(super) fn group_marks_fit(group: bool, folded: bool, marks: bool, parent: bool) -> bool {
+    if group { !marks && !parent } else { !folded }
+}
+
+/// A layer list entry as layer groups' rules see it: id, whether it's a
+/// group, and its group (`check_groups`).
+type Entry = (LayerId, bool, Option<LayerId>);
+
+/// One step's entries of `validate_layers_chain`, replayed on the entries
 /// (and the working layers' roles).
 fn replay_layer_ops(
     ops: &[LayerOp],
-    ids: &mut Vec<u32>,
+    ids: &mut Vec<Entry>,
     present: &mut HashSet<u32>,
     roles: &mut HashMap<u32, Role>,
 ) -> Result<(), String> {
@@ -872,7 +941,7 @@ fn replay_layer_ops(
                 if ids.len() == MAX_LAYERS {
                     return Err(format!("more than {MAX_LAYERS} layers"));
                 }
-                ids.insert(*index, id);
+                ids.insert(*index, (layer.id(), layer.is_group(), layer.parent()));
                 if layer.role() != Role::None {
                     roles.insert(id, layer.role());
                 }
@@ -881,7 +950,7 @@ fn replay_layer_ops(
                 if *index >= ids.len() || ids.len() == 1 {
                     return Err("remove position out of range".into());
                 }
-                let id = ids.remove(*index);
+                let id = ids.remove(*index).0.0;
                 present.remove(&id);
                 roles.remove(&id);
             }
@@ -897,9 +966,16 @@ fn replay_layer_ops(
                     return Err("rename position out of range".into());
                 }
             }
+            LayerOp::SetParent { index, parent } => {
+                let Some(entry) = ids.get_mut(*index) else {
+                    return Err("group change position out of range".into());
+                };
+                // (Whether the group is one is checked after the step.)
+                entry.2 = *parent;
+            }
             // (Unreachable from a file, whose reader refuses it first; kept
             // so the replay is total.)
-            LayerOp::Group(_) => return Err("a layer group inside a group".into()),
+            LayerOp::Batch(_) => return Err("a layer batch inside a batch".into()),
         }
     }
     Ok(())

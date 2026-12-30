@@ -18,29 +18,42 @@
  *     keeps the new name, Escape puts the old one back.
  *   Colorize's working layers have only the lock and rename (the engine
  *   refuses copying them, and as temporary layers they aren't offered as
- *   references).
+ *   references), and groups have no reference mark.
+ * - **Groups** (owner, 2026-12-29): a group's row has a chevron that
+ *   folds it shut (hiding its layers' rows)
+ *   or open; its layers' rows sit indented below it. A group is selected,
+ *   hidden, locked and moved like a layer; its visibility and lock apply
+ *   to every layer in it. One level deep. Its thumbnail (owner,
+ *   2026-12-30) is its layers flattened, a little smaller than a layer's
+ *   and framed as a folder, tab on top, so it reads as a group at a glance.
  * - **Reordering:** press and hold a row (about a third of a second), then
  *   drag it up or down. A quick vertical swipe scrolls the list instead,
  *   and a sideways one opens the tray. With a mouse, just drag. The list
  *   rearranges while the row moves, and only the drop is reported, so a
- *   drag is one move (and one undo step), however far it goes.
+ *   drag is one move (and one undo step), however far it goes. Dragging a
+ *   group carries its layers; dropping a layer among a group's layers puts
+ *   it in the group, and elsewhere takes it out (the rules, and the
+ *   ambiguous gap at a group's bottom, are in layer-drop.ts).
  * - **Keyboard:** each row's thumbnail is a button (Enter selects, or with
  *   a tray open puts it away, like a tap). On it, arrow up / down move the
- *   layer, arrow left opens the tray (its buttons then follow the eye in the tab
+ *   layer (into and out of groups, by the same gaps as dragging), arrow
+ *   left opens the tray (its buttons then follow the eye in the tab
  *   order), arrow right or Escape closes it (from the tray's buttons too,
  *   focus going back to the thumbnail), and F2 renames.
  * - **Screen readers:** a swipe is the reader's own gesture, so each row
  *   also has an "actions" button, unseen and out of the tab order but
  *   in the reader's list, that opens and closes the tray.
  *
- * Properties: `layers` (`LayerRow[]`, **top first**), `active` (the
- * selected layer's id).
+ * Properties: `layers` (`LayerRow[]`, **top first**, a group's layers just
+ * below it), `active` (the selected layer's id).
  *
  * Events: `layer-select` `{ id }`, `layer-visibility` `{ id, visible }`,
  * `layer-lock` `{ id, lock }` (the lock it asks for: the next in turn),
  * `layer-reference` `{ id, reference }`, `layer-duplicate` `{ id }`,
- * `layer-rename` `{ id, name }`, `layer-move` `{ id, to }` (`to` counts rows
- * from the top, like `layers`).
+ * `layer-rename` `{ id, name }`, `layer-fold` `{ id, folded }` (a group),
+ * `layer-move` `{ id, to, parent }` (`to` counts rows from the top, like
+ * `layers`, after the move: for a group, its own row's place; `parent` the
+ * group it ends up in, or null).
  * (Adding and deleting layers are the panel's title-bar buttons, owned by
  * the host.)
  */
@@ -49,6 +62,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import "./icon-button";
 import { ICONS, type IconName } from "./icons";
+import { carried, type Drop, dropAt, moves, shownRows } from "./layer-drop";
 import { base, emit, scrollParent } from "./shared";
 
 /** A layer's lock: none, alpha (only recolor its paint) or full (no changes). */
@@ -91,9 +105,17 @@ export interface LayerRow {
   readonly role?: "none" | "hints" | "blockers" | "flats";
   /**
    * A small picture of the layer (the host draws it and may redraw it in
-   * place; the same canvas is shown, not a copy). Null: none yet.
+   * place; the same canvas is shown, not a copy). Null: none yet. A
+   * group's is its layers together, drawn to fit inside the folder frame
+   * (50 × 33 CSS px, smaller than a layer's 60 × 45 box).
    */
   readonly thumbnail?: HTMLCanvasElement | null;
+  /** A layer group: its layers are the rows just below it naming it `parent`. */
+  readonly group?: boolean;
+  /** The group this layer is in (left out or null: none). */
+  readonly parent?: number | null;
+  /** A group folded shut: its layers' rows are hidden. */
+  readonly folded?: boolean;
 }
 
 /** How long a finger or pen must rest on a row before it picks it up, in ms. */
@@ -129,7 +151,7 @@ export class Layers extends LitElement {
   static override properties = {
     layers: { attribute: false },
     active: { type: Number },
-    order: { state: true },
+    preview: { state: true },
     opened: { state: true },
     slide: { state: true },
     renaming: { state: true },
@@ -138,10 +160,11 @@ export class Layers extends LitElement {
   declare layers: readonly LayerRow[];
   declare active: number;
   /**
-   * While a row is dragged: the ids in the order shown (the drag's preview);
-   * null otherwise, when `layers`' own order is shown.
+   * While a row is dragged: where it would land now (`dropAt`), shown as
+   * the list's order and the row's indent; null otherwise, when `layers`
+   * is shown as it is.
    */
-  declare order: number[] | null;
+  declare preview: Drop | null;
   /** The row whose tray is open, if any. */
   declare opened: number | null;
   /** A swipe in progress: its row, and how far its face has slid (≤ 0). */
@@ -159,7 +182,7 @@ export class Layers extends LitElement {
     super();
     this.layers = [];
     this.active = -1;
-    this.order = null;
+    this.preview = null;
     this.opened = null;
     this.slide = null;
     this.renaming = null;
@@ -244,6 +267,49 @@ export class Layers extends LitElement {
       .row.working.active .face {
         background: color-mix(in srgb, var(--mx-focus) 22%, var(--mx-sky));
       }
+      /* A group's layers: indented under it, along a slate rule. */
+      .row.child .face {
+        padding-left: 20px;
+      }
+      .row.child .face::before {
+        content: "";
+        position: absolute;
+        left: 8px;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: var(--mx-slate);
+        opacity: 0.35;
+      }
+      /* A group's chevron, before its folder, narrower than other buttons. */
+      .fold {
+        --mx-tap: 28px;
+        flex: none;
+      }
+      /* A group's thumbnail: its layers' picture, framed as a folder (an
+         outline hugging the picture, and a tab on its top left like the
+         folder icon's) in the same 60 × 45 box as a layer's. The host
+         draws it to fit 50 × 33 so the frame (2px a side) and the tab
+         (6px) fit too. The margin above the frame makes room for the tab. */
+      .thumb .folder {
+        position: relative;
+        display: grid;
+        margin-top: 6px;
+        border: 2px solid var(--mx-slate);
+        border-radius: 0 2px 2px 2px;
+      }
+      .thumb .folder::before {
+        content: "";
+        position: absolute;
+        bottom: 100%;
+        left: -2px; /* over the frame's left edge, flush with it */
+        width: max(14px, 45%);
+        height: 6px;
+        background: var(--mx-slate);
+        /* Square on the left, a slanted right edge: a folder's tab. */
+        clip-path: polygon(0 0, 70% 0, 100% 100%, 0 100%);
+        border-radius: 2px 0 0 0;
+      }
       /* The row being dragged: lifted above the others. */
       .row.dragging {
         z-index: 1;
@@ -318,7 +384,11 @@ export class Layers extends LitElement {
 
   // ----- the tray -----------------------------------------------------------------
 
-  /** The tray's buttons for `layer` (fewer for colorize's working layers). */
+  /**
+   * The tray's buttons for `layer`: lock, reference, duplicate, rename.
+   * Colorize's working layers have only lock and rename, groups no
+   * reference (see `#trayWidth`).
+   */
   #trayButtons(layer: LayerRow) {
     const lock = LOCKS[layer.lock ?? "none"];
     const working = (layer.role ?? "none") !== "none";
@@ -344,7 +414,7 @@ export class Layers extends LitElement {
         () => emit(this, "layer-lock", { id: layer.id, lock: lock.next }),
         `lock ${layer.lock ?? "none"}`,
       ),
-      working
+      working || layer.group
         ? nothing
         : button(
             "reference",
@@ -367,7 +437,8 @@ export class Layers extends LitElement {
 
   /** How wide `layer`'s tray is (CSS px): how far its face slides open. */
   #trayWidth(layer: LayerRow) {
-    return ((layer.role ?? "none") !== "none" ? 2 : 4) * TRAY_BUTTON;
+    const buttons = (layer.role ?? "none") !== "none" ? 2 : layer.group ? 3 : 4;
+    return buttons * TRAY_BUTTON;
   }
 
   /**
@@ -442,7 +513,8 @@ export class Layers extends LitElement {
     const target = e.target as Element;
     // The tray's buttons and the name being typed in are theirs. (The eye
     // isn't: a swipe often starts on it, at the row's right end. A tap on
-    // it still reaches it, and `#eye` ignores the click a swipe ends with.)
+    // it still reaches it, and `#faceButton` ignores the click a swipe ends
+    // with. Likewise a group's chevron.)
     if (target.closest(".tray, input")) return;
     const face = target.closest<HTMLElement>(".face");
     const id = Number(face?.closest<HTMLElement>(".row")?.dataset.id);
@@ -560,12 +632,18 @@ export class Layers extends LitElement {
       pointerId: press.pointerId,
       offset: startY - (box.top + box.height / 2),
     };
-    this.order = this.layers.map((l) => l.id);
+    // Where it is now: as if dropped back in place.
+    const at = this.layers.findIndex((l) => l.id === press.id);
+    this.preview = {
+      order: this.layers.map((l) => l.id),
+      parent: this.layers[at]?.parent ?? null,
+      to: at,
+    };
   }
 
   #moveDrag(e: PointerEvent) {
     const drag = this.#drag;
-    if (!drag || e.pointerId !== drag.pointerId || !this.order) return;
+    if (!drag || e.pointerId !== drag.pointerId || !this.preview) return;
     // Near the top or bottom of whatever scrolls the list (the panel, when
     // there are many layers), scroll along so a row can travel far.
     const scroller = scrollParent(this);
@@ -574,32 +652,32 @@ export class Layers extends LitElement {
       if (e.clientY < box.top + 24) scroller.scrollTop -= 8;
       else if (e.clientY > box.bottom - 24) scroller.scrollTop += 8;
     }
-    // Where the dragged row's middle would be; its new place is how many of
-    // the other rows have their middle above that.
+    // Where the dragged row's middle would be; the gap it's in is how many
+    // of the other rows shown (not those it carries: a group's layers) have
+    // their middle above that. Where that gap can't take it (a group into
+    // a group), the last good place stays.
     const y = e.clientY - drag.offset;
+    const moving = carried(this.layers, drag.id);
     const rows = [...this.renderRoot.querySelectorAll<HTMLElement>(".row")];
-    const to = rows.filter((r) => {
-      if (Number(r.dataset.id) === drag.id) return false;
+    const slot = rows.filter((r) => {
+      if (moving.includes(Number(r.dataset.id))) return false;
       const b = r.getBoundingClientRect();
       return b.top + b.height / 2 < y;
     }).length;
-    if (to !== this.order.indexOf(drag.id)) {
-      const order = this.order.filter((x) => x !== drag.id);
-      order.splice(to, 0, drag.id);
-      this.order = order;
-    }
+    const drop = dropAt(this.layers, drag.id, slot);
+    const now = this.preview;
+    if (drop && (drop.to !== now.to || drop.parent !== now.parent)) this.preview = drop;
   }
 
   #drop(e: PointerEvent) {
     const drag = this.#drag;
     if (!drag || e.pointerId !== drag.pointerId) return;
-    const to = this.order?.indexOf(drag.id) ?? -1;
-    const from = this.layers.findIndex((l) => l.id === drag.id);
+    const drop = this.preview;
     this.#drag = null;
-    this.order = null;
+    this.preview = null;
     // A cancelled pointer (the browser took it away) drops nothing.
-    if (e.type === "pointerup" && to >= 0 && to !== from) {
-      emit(this, "layer-move", { id: drag.id, to });
+    if (e.type === "pointerup" && drop && moves(this.layers, drag.id, drop)) {
+      emit(this, "layer-move", { id: drag.id, to: drop.to, parent: drop.parent });
     }
   }
 
@@ -620,14 +698,17 @@ export class Layers extends LitElement {
     if (layer.id !== this.active) emit(this, "layer-select", { id: layer.id });
   }
 
-  /** The eye: show or hide the layer, unless this click ends a swipe. */
-  #eye(e: MouseEvent, layer: LayerRow) {
+  /**
+   * A click on a button on the face (the eye, a group's chevron): `act`,
+   * unless this click ends a swipe or drag that started on the button.
+   */
+  #faceButton(e: MouseEvent, act: () => void) {
     e.stopPropagation(); // not a tap on the row
     if (this.#swallowClick && e.detail !== 0) {
       this.#swallowClick = false;
       return;
     }
-    emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible });
+    act();
   }
 
   /** Keys on a row's thumbnail button: move, open or close the tray, rename. */
@@ -635,9 +716,9 @@ export class Layers extends LitElement {
     const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
     if (step !== 0) {
       e.preventDefault(); // don't scroll the panel
-      const to = this.layers.findIndex((l) => l.id === layer.id) + step;
-      if (to < 0 || to >= this.layers.length) return;
-      emit(this, "layer-move", { id: layer.id, to });
+      const drop = this.#stepped(layer.id, step);
+      if (!drop) return;
+      emit(this, "layer-move", { id: layer.id, to: drop.to, parent: drop.parent });
       // The row moves in the page, which drops keyboard focus: put it back
       // on its thumbnail, so repeated presses keep moving the same layer.
       void this.updateComplete.then(() =>
@@ -654,13 +735,41 @@ export class Layers extends LitElement {
     }
   }
 
+  /**
+   * Where layer `id` lands a gap up (`step` -1) or down (1) from where it
+   * is, past gaps that change nothing or can't take it; null at the end.
+   */
+  #stepped(id: number, step: number): Drop | null {
+    const moving = carried(this.layers, id);
+    const at = this.layers.findIndex((l) => l.id === id);
+    // Its gap now: how many of the other rows shown are above it.
+    const others = this.layers.filter((l) => !moving.includes(l.id));
+    const shown = shownRows(others);
+    let slot = shown.filter((l) => this.layers.indexOf(l) < at).length;
+    for (slot += step; slot >= 0 && slot <= shown.length; slot += step) {
+      const drop = dropAt(this.layers, id, slot);
+      if (drop && moves(this.layers, id, drop)) return drop;
+    }
+    return null;
+  }
+
   // ----- rendering ----------------------------------------------------------------
 
   override render() {
     const id = this.active;
     const byId = new Map(this.layers.map((l) => [l.id, l]));
-    // While dragging, the drag's order (dropping any layer that vanished).
-    const shown = this.order ? this.order.flatMap((x) => byId.get(x) ?? []) : this.layers;
+    // While dragging, the drag's order and the dragged row's group (dropping
+    // any layer that vanished); then all but the layers of folded groups.
+    const preview = this.preview;
+    const drag = this.#drag;
+    const rows = preview
+      ? preview.order.flatMap((x) => {
+          const l = byId.get(x);
+          if (!l) return [];
+          return x === drag?.id ? [{ ...l, parent: preview.parent }] : [l];
+        })
+      : this.layers;
+    const shown = shownRows(rows);
     return html`
       <div
         class="list"
@@ -698,7 +807,7 @@ export class Layers extends LitElement {
             const lock = layer.lock ?? "none";
             return html`
               <div
-                class="row ${layer.id === id ? "active" : ""} ${layer.id === this.#drag?.id ? "dragging" : ""} ${(layer.role ?? "none") !== "none" ? "working" : ""}"
+                class="row ${layer.id === id ? "active" : ""} ${layer.id === drag?.id ? "dragging" : ""} ${(layer.role ?? "none") !== "none" ? "working" : ""} ${layer.parent != null ? "child" : ""}"
                 data-id=${layer.id}
               >
                 <div
@@ -706,6 +815,20 @@ export class Layers extends LitElement {
                   style=${x === 0 ? "" : `transform: translateX(${x}px)`}
                   @click=${(e: MouseEvent) => this.#tap(e, layer)}
                 >
+                  ${
+                    layer.group
+                      ? html`<mx-icon-button
+                          class="fold"
+                          quiet
+                          icon=${layer.folded ? "collapsed" : "expanded"}
+                          label=${layer.folded ? "unfold" : "fold"}
+                          @click=${(e: MouseEvent) =>
+                            this.#faceButton(e, () =>
+                              emit(this, "layer-fold", { id: layer.id, folded: !layer.folded }),
+                            )}
+                        ></mx-icon-button>`
+                      : nothing
+                  }
                   <button
                     class="thumb"
                     aria-label=${
@@ -716,7 +839,11 @@ export class Layers extends LitElement {
                     aria-current=${layer.id === id ? "true" : nothing}
                     @keydown=${(e: KeyboardEvent) => this.#key(e, layer)}
                   >
-                    ${layer.thumbnail ?? nothing}
+                    ${
+                      layer.group
+                        ? html`<span class="folder">${layer.thumbnail ?? nothing}</span>`
+                        : (layer.thumbnail ?? nothing)
+                    }
                   </button>
                   <button
                     class="unseen"
@@ -761,7 +888,10 @@ export class Layers extends LitElement {
                     quiet
                     icon=${layer.visible ? "visible" : "hidden"}
                     label=${layer.visible ? "hide" : "show"}
-                    @click=${(e: MouseEvent) => this.#eye(e, layer)}
+                    @click=${(e: MouseEvent) =>
+                      this.#faceButton(e, () =>
+                        emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible }),
+                      )}
                   ></mx-icon-button>
                 </div>
                 <!-- After the face, so its buttons come next in the tab

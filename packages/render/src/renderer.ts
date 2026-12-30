@@ -71,8 +71,11 @@ interface ViewAnimation {
 export interface RenderSource {
   readonly width: number;
   readonly height: number;
-  /** Bottom layer first. */
-  layers(): readonly { readonly id: number; readonly visible: boolean }[];
+  /**
+   * Bottom layer first. `shown`: whether it shows (it and its group are
+   * visible). `group`: a layer group, which has no pixels: nothing to draw.
+   */
+  layers(): readonly RenderLayer[];
   readonly layersVersion: number;
   readonly paletteVersion: number;
   /**
@@ -84,6 +87,13 @@ export interface RenderSource {
   takeDirtyTiles(): readonly { readonly layerId: number; readonly tile: number }[];
   /** A tile's 4096 index bytes, or undefined if all transparent. */
   tileView(layerId: number, tile: number): Uint8Array<ArrayBuffer> | undefined;
+}
+
+/** A layer as the renderer sees it (see `RenderSource.layers`). */
+export interface RenderLayer {
+  readonly id: number;
+  readonly shown: boolean;
+  readonly group: boolean;
 }
 
 export interface RendererOptions {
@@ -228,7 +238,7 @@ export class Renderer {
   // What the GPU copy currently reflects. -1 = "never synced".
   #paletteVersion = -1;
   #layersVersion = -1;
-  #layers: readonly { readonly id: number; readonly visible: boolean }[] = [];
+  #layers: readonly RenderLayer[] = [];
 
   // Whether the screen needs redrawing.
   #viewportVersion = -1;
@@ -471,7 +481,8 @@ export class Renderer {
     }
 
     if (source.layersVersion !== this.#layersVersion) {
-      this.#layers = source.layers();
+      // (Groups have no pixels: no texture, and nothing to draw.)
+      this.#layers = source.layers().filter((l) => !l.group);
       const current = new Set(this.#layers.map((l) => l.id));
       // Layers that are gone (deleted, or their add undone): free their textures.
       for (const [id, texture] of this.#layerTextures) {
@@ -618,7 +629,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     for (const layer of this.#layers) {
       const texture = this.#layerTextures.get(layer.id);
-      if (!layer.visible || !texture) continue;
+      if (!layer.shown || !texture) continue;
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }

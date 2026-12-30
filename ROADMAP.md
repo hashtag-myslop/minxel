@@ -33,11 +33,13 @@ The order isn't decided: pick from here.
 - **Swipe-left row actions** (Procreate-like). Swiping a row left reveals
   lock, reference, duplicate and rename. With rename there, tap-to-rename
   goes away. The name then becomes a place to drag from, so the drag
-  handles can go too.
-- **Duplicate layer.** Built (layers ⋯), being tested.
-- Merge Layers. Merge down built (layers ⋯), being tested; merging a
-  group, or everything visible, could come with groups.
-- Layer Groups
+  handles can go too. Built (hold to drag), being tested.
+- **Duplicate layer.** Built (row tray), being tested.
+- Merge Layers. Merge down and merging a group built (layers ⋯), being
+  tested; merging everything visible could come later.
+- Layer Groups. Built, being tested: one level deep, fold, drag in and
+  out, group actions in ⋯ and the tray. Later: multi-select to group
+  several layers at once.
 
 ### Fill
 

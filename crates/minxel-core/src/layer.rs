@@ -85,6 +85,17 @@ impl Lock {
         }
     }
 
+    /// The stronger of two locks (full over alpha over none): a layer's
+    /// lock as it applies, given its group's (owner, 2026-12-29: locking a
+    /// group locks every layer in it).
+    pub fn stronger(self, other: Lock) -> Lock {
+        match (self, other) {
+            (Lock::Full, _) | (_, Lock::Full) => Lock::Full,
+            (Lock::Alpha, _) | (_, Lock::Alpha) => Lock::Alpha,
+            _ => Lock::None,
+        }
+    }
+
     /// The lock a byte from `code` stands for; `None` for any other byte.
     pub fn from_code(code: u8) -> Option<Lock> {
         match code {
@@ -216,6 +227,18 @@ pub struct Layer {
     reference: bool,
     /// A colorize working layer's role (`Role`), or `Role::None`.
     role: Role,
+    /// A **layer group** (owner, 2026-12-29) rather than a layer of pixels:
+    /// a heading in the layer list that holds the layers just below it
+    /// (those whose `parent` it is). It has a name, visibility and lock,
+    /// which apply to every layer in it, but no pixels of its own (its
+    /// raster stays empty, and drawing on it is refused). One level deep:
+    /// a group is never in a group. See `Document`'s "layer groups".
+    group: bool,
+    /// The group this layer is in, if any (never set on a group).
+    parent: Option<LayerId>,
+    /// A group shown folded shut in the layer list: saved with the drawing,
+    /// not history (how the user is looking at the list, like visibility).
+    folded: bool,
     raster: Raster,
     history: History<TileEdit>,
     /// `Some` while an edit is in progress.
@@ -231,6 +254,9 @@ struct Pending {
     tiles: BTreeMap<usize, TileSlot>,
     /// Which pixels show paint, for an alpha lock (see the module docs).
     paint: PaintMask,
+    /// Whether an alpha lock applies to this edit: the layer's own, or its
+    /// group's (the document decides, as only it knows the group).
+    recolor: bool,
 }
 
 impl Layer {
@@ -250,6 +276,9 @@ impl Layer {
             lock,
             reference: false, // (set after, by `set_reference`)
             role: Role::None, // (and `set_role`)
+            group: false,     // (and `make_group`, `set_parent`, `set_folded`)
+            parent: None,
+            folded: false,
             raster,
             history,
             pending: None,
@@ -264,6 +293,9 @@ impl Layer {
             lock: Lock::None,
             reference: false,
             role: Role::None,
+            group: false,
+            parent: None,
+            folded: false,
             raster: Raster::new(width, height),
             history: History::default(),
             pending: None,
@@ -301,6 +333,41 @@ impl Layer {
 
     pub(crate) fn set_reference(&mut self, reference: bool) {
         self.reference = reference;
+    }
+
+    /// A new, empty layer group (see the `group` field).
+    pub(crate) fn new_group(id: LayerId, name: String, width: u32, height: u32) -> Self {
+        let mut group = Layer::new(id, name, width, height);
+        group.group = true;
+        group
+    }
+
+    /// Whether it's a layer group, not a layer of pixels (see the field).
+    pub fn is_group(&self) -> bool {
+        self.group
+    }
+
+    /// Mark a restored layer as a group (loading; see `new_group`).
+    pub(crate) fn make_group(&mut self) {
+        self.group = true;
+    }
+
+    /// The group it's in, if any.
+    pub fn parent(&self) -> Option<LayerId> {
+        self.parent
+    }
+
+    pub(crate) fn set_parent(&mut self, parent: Option<LayerId>) {
+        self.parent = parent;
+    }
+
+    /// Whether a group is shown folded shut (see the field).
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    pub(crate) fn set_folded(&mut self, folded: bool) {
+        self.folded = folded;
     }
 
     /// Its colorize role (see `Role`).
@@ -367,15 +434,20 @@ impl Layer {
         &self.history
     }
 
-    /// Start an edit. `paint` is the palette's `PaintMask`: which pixels
-    /// show paint, which an alpha lock keeps (see the module docs).
-    pub(crate) fn begin_edit(&mut self, paint: PaintMask) -> Result<(), Error> {
+    /// Start an edit. `lock` is the lock that applies: the layer's own or
+    /// its group's, whichever is stronger (`Document::lock_at`; a layer
+    /// doesn't know its group, so it is told). Only an alpha lock matters
+    /// here: the caller has already refused a full one. `paint` is the
+    /// palette's `PaintMask`: which pixels show paint, which an alpha lock
+    /// keeps (see the module docs).
+    pub(crate) fn begin_edit(&mut self, lock: Lock, paint: PaintMask) -> Result<(), Error> {
         if self.pending.is_some() {
             return Err(Error::EditInProgress);
         }
         self.pending = Some(Pending {
             tiles: BTreeMap::new(),
             paint,
+            recolor: lock == Lock::Alpha,
         });
         Ok(())
     }
@@ -392,7 +464,7 @@ impl Layer {
         };
         // Alpha lock: only recolor paint that's there, with a color that
         // shows (see `Lock::Alpha`).
-        if self.lock == Lock::Alpha {
+        if pending.recolor {
             let paint = &pending.paint;
             let painted = self
                 .raster
@@ -423,7 +495,7 @@ impl Layer {
         }
         // Alpha lock: never write a color that shows nothing (see
         // `Lock::Alpha`); `recolor_run` writes only over paint.
-        let recolor = self.lock == Lock::Alpha;
+        let recolor = pending.recolor;
         if recolor && !pending.paint.shows(value) {
             return Ok(());
         }
@@ -580,8 +652,8 @@ mod tests {
     fn pixels_only_change_inside_an_edit() {
         let mut l = layer();
         assert_eq!(l.set_pixel(1, 1, 2), Err(Error::NoEditInProgress));
-        l.begin_edit(PAINT).unwrap();
-        assert_eq!(l.begin_edit(PAINT), Err(Error::EditInProgress));
+        l.begin_edit(Lock::None, PAINT).unwrap();
+        assert_eq!(l.begin_edit(Lock::None, PAINT), Err(Error::EditInProgress));
         l.set_pixel(1, 1, 2).unwrap();
         assert!(l.end_edit().unwrap());
         assert_eq!(l.raster().get(1, 1), 2);
@@ -590,7 +662,7 @@ mod tests {
     #[test]
     fn one_edit_is_one_undo_step() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.draw_line((0, 0), (99, 99), 3).unwrap(); // crosses 2 tiles diagonally
         l.end_edit().unwrap();
         assert_eq!(l.history().lens(), (1, 0));
@@ -608,7 +680,7 @@ mod tests {
     #[test]
     fn fill_span_crosses_tiles_and_clips_to_the_canvas() {
         let mut l = layer(); // 100×100: tiles 0..64 and 64..100 across
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.fill_span(5, -10, 200, 3).unwrap(); // whole row, clipped both ends
         l.fill_span(-1, 0, 10, 3).unwrap(); // above the canvas: ignored
         l.fill_span(150, 0, 10, 3).unwrap(); // below: ignored
@@ -626,11 +698,11 @@ mod tests {
     #[test]
     fn cancel_restores_pixels_and_records_nothing() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.set_pixel(1, 1, 2).unwrap();
         l.end_edit().unwrap();
 
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.draw_line((0, 1), (99, 1), 3).unwrap(); // overwrites (1, 1) too
         l.cancel_edit().unwrap();
         assert_eq!(l.raster().get(1, 1), 2);
@@ -642,7 +714,7 @@ mod tests {
     #[test]
     fn no_op_edit_records_nothing() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.set_pixel(5, 5, 0).unwrap(); // transparent onto transparent
         assert!(!l.end_edit().unwrap());
         assert_eq!(l.history().lens(), (0, 0));
@@ -651,7 +723,7 @@ mod tests {
     #[test]
     fn off_canvas_pixels_are_ignored() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.draw_line((-50, 10), (150, 10), 1).unwrap();
         l.end_edit().unwrap();
         assert_eq!(l.raster().get(0, 10), 1);
@@ -661,7 +733,7 @@ mod tests {
     #[test]
     fn absurd_coordinates_are_rejected() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         // i32::MIN is the tricky one: its absolute value doesn't fit in an i32.
         for (from, to) in [
             ((0, 0), (i32::MAX, 0)),
@@ -682,11 +754,10 @@ mod tests {
     #[test]
     fn alpha_lock_only_recolors_paint() {
         let mut l = layer();
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.fill_span(5, 0, 10, 1).unwrap(); // paint at x 0..10 of row 5
         l.end_edit().unwrap();
-        l.set_lock(Lock::Alpha);
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::Alpha, PAINT).unwrap();
         l.fill_span(5, 5, 80, 2).unwrap(); // crosses into empty pixels and an empty tile
         l.set_pixel(20, 20, 2).unwrap(); // empty: stays empty
         l.set_pixel(1, 5, 0).unwrap(); // erasing: refused
@@ -714,11 +785,11 @@ mod tests {
         // Paint, then recolor, then erase one pixel and paint another
         // (the same amount of paint, moved).
         for (x, value) in [(3, 1), (3, 2)] {
-            l.begin_edit(PAINT).unwrap();
+            l.begin_edit(Lock::None, PAINT).unwrap();
             l.set_pixel(x, 3, value).unwrap();
             l.end_edit().unwrap();
         }
-        l.begin_edit(PAINT).unwrap();
+        l.begin_edit(Lock::None, PAINT).unwrap();
         l.set_pixel(3, 3, 0).unwrap();
         l.set_pixel(4, 3, 2).unwrap();
         l.end_edit().unwrap();
@@ -738,7 +809,7 @@ mod tests {
             ((5, 30), (5, 2)),
         ] {
             let mut l = layer();
-            l.begin_edit(PAINT).unwrap();
+            l.begin_edit(Lock::None, PAINT).unwrap();
             l.draw_line(a, b, 1).unwrap();
             l.end_edit().unwrap();
             assert_eq!(l.raster().get(a.0 as u32, a.1 as u32), 1);
