@@ -766,12 +766,34 @@ freely (only the golden hashes need updating).
   drawing and remap its colors to the new palette.
 - **Canvas (owner, 2026-12-29):** crop, uncrop (adding canvas around the
   drawing), and scaling the canvas.
-- **Select and transform tools (owner, 2026-12-28).** Selecting part of a
-  layer, and moving, scaling, rotating or flipping what's selected (or a
-  whole layer). To design: how a selection is shown and stored, whether a
-  transform is one step on the layer's chain, how a transform resamples
-  hard palette pixels (nearest neighbor, with pixel-art care for scaling
-  and rotating), and how it treats locked layers.
+- **Select and transform tools (owner, 2026-12-28; built 2026-12-30).**
+  Selecting part of a layer, and moving, scaling, rotating or flipping
+  what's selected (or a whole layer).
+  - **The selection** (`selection.rs`) is a bit per canvas pixel, the
+    document's, not a layer's (owner: it survives unlocking a layer), and
+    like the view it's neither history nor saved. Rectangles and lasso
+    polygons (even-odd, pixel centers), combined by replace, add or
+    subtract. The renderer draws it from a mask texture: crawling ants one
+    screen pixel wide at any zoom (`dFdx`/`dFdy` edge test) and a dark wash
+    over the rest (owner).
+  - **A transform** (`transform.rs`) lifts the selected pixels of the
+    active layer into a floating copy and _places_ them by an affine map
+    as often as the host likes, all inside the layer's one pending edit:
+    each placement puts back the tiles the last one covered, then stamps
+    again. So the preview is exactly the result, commit is one step on
+    the layer's chain (owner), and cancel restores everything. While it's
+    on, the document is mid-edit: everything else waits.
+  - **Resampling:** nearest neighbor, each placed pixel the lifted pixel
+    under its center mapped back. No new colors; flips, quarter turns and
+    whole-pixel moves exact. A whole iPad-sized layer places in about
+    16 ms natively (more in WASM): the app places at most once a frame.
+  - **Locked layers** (either lock) refuse transforms (owner): lifting
+    erases what it lifts.
+  - **The app** keeps the box as parameters (move, scale, turn), not a
+    product of matrices, so quarter turns stay exact; it snaps moves and
+    sizes to whole pixels and the box's left and top to pixel edges, and
+    has its own working undo and redo until done (owner;
+    `apps/web/src/transform-session.ts`).
 - **Real UI (owner, 2026-12-26).** Visual language and layout decisions live
   in `docs/ui-design.md`.
 - **Document navigator window (owner).** A small overview of the whole

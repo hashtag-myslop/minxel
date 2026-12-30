@@ -243,7 +243,7 @@
       z-index: 3;
     }
     #tip-preview canvas { display: block; }
-    #tip-outline {
+    #tip-outline, #overlay {
       position: fixed;
       inset: 0;
       width: 100%;
@@ -751,6 +751,10 @@
 </head>
 <body>
   <canvas id="canvas"></canvas>
+  <!-- What the select and transform tools are doing: the shape being
+       dragged out, a transform's box and handles (selection-tools.ts).
+       Presses go through it to the drawing. -->
+  <canvas id="overlay"></canvas>
   <!-- A big brush tip's outline, while its size slider moves: right above
        the drawing and under every control (later elements cover it). -->
   <canvas id="tip-outline" hidden></canvas>
@@ -790,6 +794,37 @@
           <button role="radio" data-setting="fillExtent" data-value="everywhere" title="fill every pixel of the color">every pixel</button>
         </div>
         <mx-icon-button class="tool-more" data-panel="fill" icon="more" quiet label="fill settings"></mx-icon-button>
+      </div>
+      <!-- The select tool (owner, 2026-12-30): the shape a press drags out,
+           how it combines with the selection, transforming what's
+           selected, and ⋯ for select all, nothing and invert. -->
+      <div class="tool-options bar glass" data-tool="select" hidden>
+        <div class="segments" role="radiogroup" aria-label="the shape to select">
+          <button role="radio" data-setting="selectShape" data-value="rect" title="drag out a rectangle">rectangle</button>
+          <button role="radio" data-setting="selectShape" data-value="lasso" title="draw around what to select">lasso</button>
+        </div>
+        <div class="segments" role="radiogroup" aria-label="how it combines with the selection">
+          <button role="radio" data-setting="selectMode" data-value="replace" title="select just this (a tap selects nothing)">new</button>
+          <button role="radio" data-setting="selectMode" data-value="add" title="add to the selection (shift)">add</button>
+          <button role="radio" data-setting="selectMode" data-value="subtract" title="take from the selection (alt)">subtract</button>
+        </div>
+        <mx-icon-button id="select-transform" icon="transform" quiet label="move, scale or turn what's selected"></mx-icon-button>
+        <mx-icon-button class="tool-more" data-panel="select" icon="more" quiet label="more selecting"></mx-icon-button>
+      </div>
+      <!-- A transform in progress (owner, 2026-12-30): flips and a quarter
+           turn, its own undo and redo (working steps, until it's done),
+           cancel and done. Drags on the drawing move the box, its handles
+           scale it, the knob above it turns it (interface.ts). -->
+      <div class="tool-options bar glass" data-tool="transform" hidden>
+        <mx-icon-button id="transform-flip-h" icon="swap" quiet label="flip left to right"></mx-icon-button>
+        <mx-icon-button id="transform-flip-v" icon="swapVertical" quiet label="flip top to bottom"></mx-icon-button>
+        <mx-icon-button id="transform-turn" icon="turn" quiet label="turn a quarter clockwise"></mx-icon-button>
+        <mx-icon-button id="transform-undo" icon="undo" quiet label="undo a transform step"></mx-icon-button>
+        <mx-icon-button id="transform-redo" icon="redo" quiet label="redo a transform step"></mx-icon-button>
+        <div class="segments">
+          <button id="transform-cancel" title="put everything back (Escape)">cancel</button>
+          <button id="transform-done" title="keep it: one undo step on the layer (Enter)">done</button>
+        </div>
       </div>
       <!-- Colorize (owner, 2026-12-29), while a session is on: which working
            layer you draw on, the preview, finishing it, and ⋯ for its
@@ -908,6 +943,13 @@
       <mx-range id="fill-gap-size" label="up to" min="2" step="2" unit="px"></mx-range>
     </div>
     <p class="panel-note">Pattern and texture fills will live here.</p>
+  </mx-panel>
+
+  <!-- The select tool's ⋯ (interface.ts, "select and transform"). -->
+  <mx-panel id="select-panel" heading="select">
+    <mx-menu id="select-menu"></mx-menu>
+    <p class="panel-note">A selection stays when you change layers. Transform moves what's
+      selected on the selected layer, or the whole layer with nothing selected.</p>
   </mx-panel>
 
   <!-- Colorize's settings, from ⋯ on its bar (interface.ts). -->

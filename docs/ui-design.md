@@ -267,6 +267,29 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   **close gaps in lines** and **up to**, and **merge specks under** (0–256
   px, 16 by default).
 
+  **Select and transform (owner, 2026-12-30)** are hotbar tools ("add to
+  hotbar" offers them):
+  - **select**: a press on the drawing drags out a shape. Its bar:
+    **rectangle · lasso** and **new · add · subtract** (shift adds, alt
+    takes away, whatever the bar says), the transform button, and ⋯:
+    select all, nothing, invert. A tap in "new" selects nothing. The
+    selection shows as crawling ants around it and a thin dark wash over
+    the rest (owner). It belongs to the drawing, not a layer: it stays
+    while layers change, lock or unlock. Keys: ⌘A, ⌘D, ⌘⇧I.
+  - **transform** (the tool, or the select bar's button): lifts what's
+    selected on the selected layer (the whole layer with nothing
+    selected) and shows a box. Dragging anywhere moves it (in whole
+    pixels), the square handles scale it (corners keep the proportions,
+    shift frees them; sides are whole pixels), the knob above turns it
+    (snapping to quarter turns near them, 15° steps with shift). Its bar
+    takes the tool bar's place: **flip ↔**, **flip ↕**, **turn ↻**, its
+    own **undo** and **redo**, **cancel · done**. While it's on, every
+    undo (side bar, finger taps, ⌘Z) steps through its working steps
+    (owner); done is one undo step on the layer. Enter is done, Escape
+    cancels, arrows nudge a pixel (shift: ten). Another tool, or leaving
+    the drawing, keeps it. A small box on screen moves when pressed
+    inside; its handles are grabbed from outside.
+
 **Second round (owner feedback, 2026-12-26):**
 
 - **Tip preview:** while the size or rotation slider moves, one dab of the

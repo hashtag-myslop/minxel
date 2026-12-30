@@ -87,6 +87,19 @@ export interface RenderSource {
   takeDirtyTiles(): readonly { readonly layerId: number; readonly tile: number }[];
   /** A tile's 4096 index bytes, or undefined if all transparent. */
   tileView(layerId: number, tile: number): Uint8Array<ArrayBuffer> | undefined;
+  /**
+   * The selection, if the source has one: bumped whenever it changes, and
+   * one byte per document pixel (non-zero: selected), rows top to bottom,
+   * or null for nothing selected. Shown as marching ants around it and a
+   * dark wash over the rest (`SELECTION_SHADER`).
+   */
+  readonly selectionVersion?: number;
+  selectionMask?(): Uint8Array | null;
+  /**
+   * While true, the selection isn't drawn: it's moving with a transform,
+   * whose host draws its own box (it lands where the pixels do on commit).
+   */
+  readonly isTransforming?: boolean;
 }
 
 /** A layer as the renderer sees it (see `RenderSource.layers`). */
@@ -207,6 +220,62 @@ void main() {
   color = vec4(0.5, 0.5, 0.5, u_opacity);
 }`;
 
+/**
+ * The selection, over everything: a dark wash over the unselected part of
+ * the document, and "marching ants" along its edge (owner, 2026-12-30:
+ * "typical crawling ants, with thin dark overlay on unselected items").
+ *
+ * **The edge**, one screen pixel wide at any zoom or turn: `dFdx(v_doc)`
+ * and `dFdy(v_doc)` are how far one screen pixel to the right, and one
+ * down, reach in the document. A screen pixel is on the edge if the mask
+ * under it differs from the mask one screen pixel right or down: each
+ * edge between selected and unselected document pixels is crossed by
+ * exactly one such step, so the line is one pixel wide, never two. The
+ * left and top of the document have nothing drawn past them (this pass
+ * covers the document only), so a selected pixel there whose step left or
+ * up leaves the document is an edge too.
+ *
+ * **The ants**: dashes of black and white along diagonals of the screen,
+ * 4 CSS pixels each, shifted by `u_phase` as time passes so they crawl.
+ */
+const SELECTION_SHADER = `#version 300 es
+precision highp float;
+precision highp usampler2D;
+uniform usampler2D u_mask;  // non-zero: selected
+uniform vec2 u_docSize;
+uniform float u_dash;       // dash length, screen (device) pixels
+uniform float u_phase;      // how far the ants have crawled, in dashes
+in vec2 v_doc;
+out vec4 color;
+
+bool outside(vec2 p) {
+  return p.x < 0.0 || p.y < 0.0 || p.x >= u_docSize.x || p.y >= u_docSize.y;
+}
+
+bool selected(vec2 p) {
+  if (outside(p)) return false;
+  return texelFetch(u_mask, ivec2(floor(p)), 0).r != 0u;
+}
+
+void main() {
+  vec2 dx = dFdx(v_doc);
+  vec2 dy = dFdy(v_doc);
+  bool here = selected(v_doc);
+  bool edge = here != selected(v_doc + dx) || here != selected(v_doc + dy)
+    || (here && (outside(v_doc - dx) || outside(v_doc - dy)));
+  if (edge) {
+    float dash = floor((gl_FragCoord.x + gl_FragCoord.y) / u_dash + u_phase);
+    color = mod(dash, 2.0) < 1.0 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(1.0);
+  } else if (!here) {
+    color = vec4(0.0, 0.0, 0.0, 0.22);  // the wash: dimmed, still readable
+  } else {
+    discard;
+  }
+}`;
+
+/** How long the ants take to crawl one dash, in milliseconds. */
+const ANT_STEP_MS = 120;
+
 /** Uploaded for tiles that have become empty: 4096 zeros. */
 const EMPTY_TILE = new Uint8Array(TILE_SIZE * TILE_SIZE);
 
@@ -232,13 +301,21 @@ export class Renderer {
   #workspaceProgram!: Program;
   #frameProgram!: Program;
   #gridProgram!: Program;
+  #selectionProgram!: Program;
   #paletteTexture!: WebGLTexture;
+  /** The selection's mask, or null for nothing selected. */
+  #selectionTexture: WebGLTexture | null = null;
   #layerTextures = new Map<number, WebGLTexture>();
 
   // What the GPU copy currently reflects. -1 = "never synced".
   #paletteVersion = -1;
   #layersVersion = -1;
+  #selectionVersion = -1;
   #layers: readonly RenderLayer[] = [];
+  /** The ants' step last drawn (see `ANT_STEP_MS`). */
+  #antPhase = 0;
+  /** `source.isTransforming` as last drawn. */
+  #transforming = false;
 
   // Whether the screen needs redrawing.
   #viewportVersion = -1;
@@ -416,6 +493,14 @@ export class Renderer {
     this.#stepAnimation();
     this.#resizeIfNeeded();
     this.#sync();
+    // The ants crawl: a new step redraws (only while they show).
+    if (this.#showsSelection()) {
+      const phase = Math.floor(performance.now() / ANT_STEP_MS);
+      if (phase !== this.#antPhase) {
+        this.#antPhase = phase;
+        this.#dirty = true;
+      }
+    }
     if (this.#dirty || this.viewport.version !== this.#viewportVersion) {
       this.#draw();
       this.#dirty = false;
@@ -499,6 +584,18 @@ export class Renderer {
       this.#dirty = true;
     }
 
+    const selectionVersion = source.selectionVersion ?? -1;
+    if (selectionVersion !== this.#selectionVersion) {
+      this.#uploadSelection(source.selectionMask?.() ?? null);
+      this.#selectionVersion = selectionVersion;
+      this.#dirty = true;
+    }
+    // (Drawn or not, transforming switches it: redraw when that changes.)
+    if ((source.isTransforming ?? false) !== this.#transforming) {
+      this.#transforming = source.isTransforming ?? false;
+      this.#dirty = true;
+    }
+
     const changed = source.takeDirtyTiles();
     for (const { layerId, tile } of changed) {
       const texture = this.#layerTextures.get(layerId);
@@ -549,6 +646,33 @@ export class Renderer {
     gl.pixelStorei(gl.UNPACK_ROW_LENGTH, TILE_SIZE);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED_INTEGER, gl.UNSIGNED_BYTE, bytes);
     gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  }
+
+  /** Replace the selection's texture with `mask` (null: none). */
+  #uploadSelection(mask: Uint8Array | null): void {
+    const gl = this.#gl;
+    if (this.#selectionTexture) gl.deleteTexture(this.#selectionTexture);
+    this.#selectionTexture = null;
+    if (!mask) return;
+    const { width, height } = this.#source;
+    if (mask.length !== width * height) return; // not this document's: ignore
+    this.#selectionTexture = this.#createTexture();
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.R8UI,
+      width,
+      height,
+      0,
+      gl.RED_INTEGER,
+      gl.UNSIGNED_BYTE,
+      mask,
+    );
+  }
+
+  /** Whether the selection is drawn now. */
+  #showsSelection(): boolean {
+    return this.#selectionTexture !== null && !this.#transforming;
   }
 
   #tilesAcross(): number {
@@ -634,13 +758,27 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
-    // The grid last, blended over everything, once zoomed in far enough.
+    // The grid, blended over the layers, once zoomed in far enough.
     const [start, full] = GRID_FADE_IN;
     const fade = Math.min(1, Math.max(0, (this.viewport.scale - start) / (full - start)));
     if (this.#grid && fade > 0) {
       this.#useProgram(this.#gridProgram, matrix, docSize);
       gl.uniform1f(this.#uniform(this.#gridProgram, "u_opacity"), GRID_OPACITY * fade);
       gl.uniform2f(this.#uniform(this.#gridProgram, "u_pxPerDoc"), ...pxPerDoc);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.BLEND);
+    }
+
+    // The selection last, over everything (see `SELECTION_SHADER`).
+    if (this.#showsSelection()) {
+      const p = this.#selectionProgram;
+      this.#useProgram(p, matrix, docSize);
+      gl.uniform1f(this.#uniform(p, "u_dash"), 4 * devicePerCss[0]);
+      gl.uniform1f(this.#uniform(p, "u_phase"), this.#antPhase % 2);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.#selectionTexture);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -681,6 +819,8 @@ export class Renderer {
     this.#workspaceProgram = this.#createProgram(WORKSPACE_SHADER, FULLSCREEN_VERTEX);
     this.#frameProgram = this.#createProgram(FRAME_SHADER, FRAME_VERTEX);
     this.#gridProgram = this.#createProgram(GRID_SHADER);
+    this.#selectionProgram = this.#createProgram(SELECTION_SHADER);
+    // (Its mask is on unit 0, as a layer's is: the default.)
     // Texture units: the layer always on unit 0, the palette on unit 1.
     gl.useProgram(this.#layerProgram.program);
     gl.uniform1i(gl.getUniformLocation(this.#layerProgram.program, "u_indices"), 0);
@@ -700,6 +840,8 @@ export class Renderer {
     this.#paletteVersion = -1;
     this.#layersVersion = -1;
     this.#layerTextures.clear();
+    this.#selectionVersion = -1;
+    this.#selectionTexture = null;
     this.#dirty = true;
   }
 
@@ -712,6 +854,9 @@ export class Renderer {
     gl.deleteProgram(this.#workspaceProgram.program);
     gl.deleteProgram(this.#frameProgram.program);
     gl.deleteProgram(this.#gridProgram.program);
+    gl.deleteProgram(this.#selectionProgram.program);
+    if (this.#selectionTexture) gl.deleteTexture(this.#selectionTexture);
+    this.#selectionTexture = null;
     gl.deleteVertexArray(this.#vertexArray);
   }
 

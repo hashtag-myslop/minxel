@@ -40,9 +40,13 @@ import {
   layersSharp,
   lockClosedSharp,
   lockOpenSharp,
+  moveSharp,
+  refreshSharp,
   removeSharp,
   saveSharp,
+  scanSharp,
   swapHorizontalSharp,
+  swapVerticalSharp,
   trashSharp,
 } from "ionicons/icons";
 
@@ -103,10 +107,19 @@ export const ICONS = {
   open: svg(folderOpenSharp),
   redo: svg(arrowRedoSharp),
   save: svg(saveSharp),
+  /** The select tool: the corners of a frame. */
+  select: svg(scanSharp),
   settings: svg(cogSharp),
-  /** Swapping two things (a new drawing's width and height). */
+  /** Swapping two things (a new drawing's width and height); also flipping
+   *  left to right. */
   swap: svg(swapHorizontalSharp),
+  /** Flipping top to bottom. */
+  swapVertical: svg(swapVerticalSharp),
+  /** The transform tool: arrows four ways. */
+  transform: svg(moveSharp),
   trash: svg(trashSharp),
+  /** A quarter turn clockwise. */
+  turn: svg(refreshSharp),
   undo: svg(arrowUndoSharp),
   unlocked: svg(lockOpenSharp),
   visible: svg(eyeSharp),
