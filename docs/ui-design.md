@@ -340,40 +340,48 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   (`Document::layer_thumbnail_rgba`, the library thumbnails' block rule, so
   thin lines survive). Only redrawn while the panel is open, and only for
   layers whose pixels changed (`Raster::version`) or after a palette change.
-- **Reordering:** drag a row by its ≡ handle. The list rearranges while
-  dragging; the drop is one move, so one undo step.
-- **Renaming:** tap the selected layer's name and type in place (Return
-  keeps, Escape cancels). Tapping another layer's name selects it, so most
-  of each row stays a target for selecting.
-- **Locking (2026-12-28):** a lock button before the eye, tapped to go
-  from unlocked (an open lock, faint, so ordinary rows stay quiet) to
-  alpha-locked (a lock with a transparency checker in its body) to locked
-  (a closed lock) and back to unlocked. What each lock refuses is in
+- **Rows (owner, 2026-12-29, after Procreate):** a row is its
+  thumbnail, its name and the eye; everything else is in a **tray**
+  behind it. Tapping a row selects it.
+  - **Swipe a row left** to slide it open and show the tray: **lock**,
+    **reference**, **duplicate** and **rename** (colorize's working layers
+    have only lock and rename). Swiping it back, tapping any row, or
+    opening another row's tray puts it away. Lock and reference keep the
+    tray open (a lock steps on with each tap); duplicate and rename close it.
+  - **Reordering:** press and hold a row (0.3 s), then drag it; with a
+    mouse, just drag. A quick swipe up or down still scrolls the list. The
+    list rearranges while dragging; the drop is one move, so one undo
+    step. There are no drag handles any more: the whole row is the handle.
+  - **Renaming:** from the tray; the name becomes a text field in place
+    (Return keeps, Escape cancels). Tapping a name no longer renames, so
+    the name is part of the row to tap or hold.
+  - **Keyboard:** on a row's thumbnail, arrow up / down move the layer,
+    left opens the tray, right or Escape closes it, F2 renames.
+- **Locking (2026-12-28; in the tray since 2026-12-29):** the tray's lock
+  goes from unlocked to alpha-locked (a lock with a transparency checker
+  in its body) to locked (a closed lock) and back. A locked row shows a
+  small lock after its name. What each lock refuses is in
   architecture.md, "Locked layers"; a refusal shows its reason like any
   engine error.
 - **Deleting:** the trash button (title bar, beside "+") asks "delete
   <name>?" in place of the title bar, where the button was: the text on
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
-  the selected layer's other actions over the list, a menu put away again
-  by choosing or by ⋯: **duplicate** (a copy just above, selected) and
-  **merge down** (onto the layer below; 2026-12-29), **use as reference
-  (lineart)** / **stop using as reference**, and **split by color** (one
-  layer per color, in its place); each one undo step. Room to grow
-  without crowding the title bar (the swipe-left row actions are planned
-  to take some of these over). The menu follows the selection while it's open,
-  and closes with the panel.
+  the selected layer's actions that aren't in its row's tray, a menu put
+  away again by choosing or by ⋯: **merge down** (onto the layer below;
+  2026-12-29) and **split by color** (one layer per color, in its place);
+  each one undo step. It closes with the panel.
 - **Colorize's working layers (2026-12-29):** hints, blockers and the flats
   preview are highlighted (owner: different and temporary): the focus teal
   down the row's edge, a tint of it, and a dashed outline. A session is
   started from the fill tool's panel (it needs a reference layer).
 - **Reference layers (2026-12-29):** a small bookmark before the name marks
   a reference layer (lineart that fills, and colorize, can see from other
-  layers). Only shown, not tapped: rows stay as they were, and making one
-  is in ⋯.
+  layers). Only shown, not tapped: making one is in the row's tray.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
-- The old move up / move down / rename buttons are gone.
+- The old move up / move down / rename buttons are gone, and so are the
+  ≡ drag handles and tap-to-rename (2026-12-29).
 
 **Brush studio (2026-12-26, owner):** a full-screen editor (it will grow
 in depth), opened from the brushes panel's pencil. `apps/web/src/brush-studio.ts`.

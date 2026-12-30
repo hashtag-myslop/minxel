@@ -1,27 +1,44 @@
 /**
- * `<mx-layers>`: the layer list, top of the stack first, rows butted
- * together. Each row: a thumbnail of the layer, its name (after a
- * bookmark if it's a reference layer: lineart fills can see), a lock, a
- * visibility toggle, and a handle (≡) to drag it up or down the stack. (The
- * host offers making a layer a reference; the row only shows it.)
+ * `<mx-layers>`: the layer list, top of the stack first. Each row shows a
+ * thumbnail of the layer, its name (after a bookmark if it's a reference
+ * layer: lineart fills can see), a small lock if it's locked, and a
+ * visibility toggle. Its other actions sit in a **tray** behind the row,
+ * revealed by swiping the row left (owner, 2026-12-29, after Procreate).
  *
- * - **Selecting:** tap a row.
- * - **Locking:** tap the lock to go from unlocked (a faint open lock) to
- *   alpha-locked (a lock with a checker: only paint already there can
- *   change color) to locked (a closed lock: no changes) and back.
- * - **Renaming:** tap the *selected* layer's name: it's a text field. Return
- *   or tapping away keeps the new name, Escape puts the old one back.
- *   (Tapping another layer's name selects that layer, so most of a row
- *   stays a target for selecting.)
- * - **Reordering:** drag a row by its handle. The list rearranges while the
- *   row moves, and only the drop is reported, so a drag is one move (and
- *   one undo step), however far it goes.
+ * - **Selecting:** tap a row. (With a tray open, a tap on a row, anywhere
+ *   but its eye, just puts the tray away.)
+ * - **The tray:** swipe a row left to slide it open; swipe it back right,
+ *   tap a row, or open another row's tray to put it away. It holds:
+ *   - the **lock**, showing the layer's lock: tap to go from unlocked to
+ *     alpha-locked (only paint already there can change color) to locked
+ *     (no changes) and back. The tray stays open, so taps can step on;
+ *   - **reference** (lineart fills can see), on or off; stays open too;
+ *   - **duplicate**: a copy just above (closes the tray);
+ *   - **rename**: the name becomes a text field. Return or tapping away
+ *     keeps the new name, Escape puts the old one back.
+ *   Colorize's working layers have only the lock and rename (the engine
+ *   refuses copying them, and as temporary layers they aren't offered as
+ *   references).
+ * - **Reordering:** press and hold a row (about a third of a second), then
+ *   drag it up or down. A quick vertical swipe scrolls the list instead,
+ *   and a sideways one opens the tray. With a mouse, just drag. The list
+ *   rearranges while the row moves, and only the drop is reported, so a
+ *   drag is one move (and one undo step), however far it goes.
+ * - **Keyboard:** each row's thumbnail is a button (Enter selects, or with
+ *   a tray open puts it away, like a tap). On it, arrow up / down move the
+ *   layer, arrow left opens the tray (its buttons then follow the eye in the tab
+ *   order), arrow right or Escape closes it (from the tray's buttons too,
+ *   focus going back to the thumbnail), and F2 renames.
+ * - **Screen readers:** a swipe is the reader's own gesture, so each row
+ *   also has an "actions" button, unseen and out of the tab order but
+ *   in the reader's list, that opens and closes the tray.
  *
  * Properties: `layers` (`LayerRow[]`, **top first**), `active` (the
  * selected layer's id).
  *
  * Events: `layer-select` `{ id }`, `layer-visibility` `{ id, visible }`,
  * `layer-lock` `{ id, lock }` (the lock it asks for: the next in turn),
+ * `layer-reference` `{ id, reference }`, `layer-duplicate` `{ id }`,
  * `layer-rename` `{ id, name }`, `layer-move` `{ id, to }` (`to` counts rows
  * from the top, like `layers`).
  * (Adding and deleting layers are the panel's title-bar buttons, owned by
@@ -39,12 +56,24 @@ export type LayerLockState = "none" | "alpha" | "full";
 
 /** Each lock, what it shows, and what tapping it asks for next. */
 const LOCKS = {
-  none: { icon: "unlocked", label: "unlocked (tap to alpha-lock)", next: "alpha" },
-  alpha: { icon: "alphaLock", label: "alpha-locked (tap to lock)", next: "full" },
-  full: { icon: "locked", label: "locked (tap to unlock)", next: "none" },
+  // `name`: the state alone (the row's lock badge); `label`: the tray
+  // button's, which says what a tap does too.
+  none: {
+    icon: "unlocked",
+    name: "unlocked",
+    label: "unlocked (tap to alpha-lock)",
+    next: "alpha",
+  },
+  alpha: {
+    icon: "alphaLock",
+    name: "alpha-locked",
+    label: "alpha-locked (tap to lock)",
+    next: "full",
+  },
+  full: { icon: "locked", name: "locked", label: "locked (tap to unlock)", next: "none" },
 } as const satisfies Record<
   LayerLockState,
-  { icon: IconName; label: string; next: LayerLockState }
+  { icon: IconName; name: string; label: string; next: LayerLockState }
 >;
 
 export interface LayerRow {
@@ -67,11 +96,43 @@ export interface LayerRow {
   readonly thumbnail?: HTMLCanvasElement | null;
 }
 
+/** How long a finger or pen must rest on a row before it picks it up, in ms. */
+const HOLD_MS = 300;
+/**
+ * How far (CSS px) a pointer may move and still be a tap or a hold; past
+ * it, the direction decides: sideways swipes the tray, up or down scrolls
+ * (or, with a mouse, drags).
+ */
+const SLOP = 8;
+/** Each tray button's width, in CSS px: the tray is as wide as its buttons. */
+const TRAY_BUTTON = 44;
+
+/**
+ * A pointer that went down on a row, until it's clear what it's doing:
+ * `pending` (a tap, or a hold not yet long enough), `swipe` (sliding the
+ * tray), `drag` (moving the row; see `#drag`) or `scroll` (the browser's,
+ * which will cancel the pointer).
+ */
+interface Press {
+  id: number;
+  pointerId: number;
+  x: number;
+  y: number;
+  mode: "pending" | "swipe" | "drag" | "scroll";
+  /** The hold timer, while pending (touch and pen only). */
+  timer: number;
+  /** Where the row's face was when the press began (0, or the tray open). */
+  base: number;
+}
+
 export class Layers extends LitElement {
   static override properties = {
     layers: { attribute: false },
     active: { type: Number },
     order: { state: true },
+    opened: { state: true },
+    slide: { state: true },
+    renaming: { state: true },
   };
 
   declare layers: readonly LayerRow[];
@@ -81,15 +142,27 @@ export class Layers extends LitElement {
    * null otherwise, when `layers`' own order is shown.
    */
   declare order: number[] | null;
+  /** The row whose tray is open, if any. */
+  declare opened: number | null;
+  /** A swipe in progress: its row, and how far its face has slid (≤ 0). */
+  declare slide: { id: number; x: number } | null;
+  /** The row whose name is a text field, if any. */
+  declare renaming: number | null;
 
+  #press: Press | null = null;
   /** The drag in progress: which layer, which pointer, and the grab offset. */
   #drag: { id: number; pointerId: number; offset: number } | null = null;
+  /** Set when a press turned into a swipe or drag, so its click isn't a tap. */
+  #swallowClick = false;
 
   constructor() {
     super();
     this.layers = [];
     this.active = -1;
     this.order = null;
+    this.opened = null;
+    this.slide = null;
+    this.renaming = null;
   }
 
   static override styles = [
@@ -99,15 +172,6 @@ export class Layers extends LitElement {
         display: block;
         --mx-tap: 34px;
       }
-      .row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        min-height: 45px;
-        padding-left: 4px;
-        background: var(--mx-paper);
-        cursor: pointer;
-      }
       /* Rows stand apart by a space showing the panel's glass. */
       .list {
         display: flex;
@@ -115,29 +179,76 @@ export class Layers extends LitElement {
         gap: var(--mx-gap);
         padding: var(--mx-gap);
       }
-      .row.active {
+      /* A row is its tray (behind, at the right) and its face (on top),
+         which slides left to show the tray. */
+      .row {
+        position: relative;
+        overflow: hidden;
+        min-height: 45px;
+        /* No long-press callout or text selection on a held row (iOS). */
+        -webkit-touch-callout: none;
+      }
+      .tray {
+        position: absolute;
+        inset: 0 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        background: var(--mx-slate);
+      }
+      .tray mx-icon-button {
+        --mx-tap: ${TRAY_BUTTON}px;
+        /* The row clips (it hides the tray): keep focus rings inside. */
+        --mx-focus-offset: -3px;
+      }
+      /* The screen readers' way to the tray (see the header): in the
+         accessibility tree, but not seen. */
+      .unseen {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      .face {
+        position: relative;
+        z-index: 1; /* over the tray, which comes after it */
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 45px;
+        padding: 0 4px;
+        background: var(--mx-paper);
+        cursor: pointer;
+        /* Up and down pan the list (the browser's scroll); sideways moves
+           come here, for the swipe. */
+        touch-action: pan-y pinch-zoom; /* pinch stays, as everywhere (shared.ts) */
+      }
+      /* Gliding open or shut after a swipe, or on a tap; never while a
+         finger is moving it. */
+      .face.settling {
+        transition: transform 0.15s ease-out;
+      }
+      .row.active .face {
         background: var(--mx-sky);
       }
       /* Colorize's working layers (owner, 2026-12-29: a color highlight, as
          they're different and temporary): the focus teal down the edge,
          and a tint of it, dashed off from the rows around. */
-      .row.working {
+      .row.working .face {
         box-shadow: inset 4px 0 0 var(--mx-focus);
         background: color-mix(in srgb, var(--mx-focus) 14%, var(--mx-paper));
         outline: 1px dashed var(--mx-focus);
         outline-offset: -1px;
       }
-      .row.working.active {
+      .row.working.active .face {
         background: color-mix(in srgb, var(--mx-focus) 22%, var(--mx-sky));
       }
+      /* The row being dragged: lifted above the others. */
       .row.dragging {
-        position: relative;
         z-index: 1;
-        background: var(--mx-paper);
         box-shadow: var(--mx-shadow);
-      }
-      .row.active.dragging {
-        background: var(--mx-sky);
+        cursor: grabbing;
       }
       /* The thumbnail: the layer, whole and unblurred, centred in a fixed
          box whatever the canvas's shape. Thumbnails shrink by whole steps
@@ -152,71 +263,153 @@ export class Layers extends LitElement {
         display: grid;
         place-items: center;
         overflow: hidden; /* the host sizes thumbnails to fit; never scaled here */
+        /* As tall as the row, which clips: keep the focus ring inside. */
+        --mx-focus-offset: -3px;
       }
       .thumb canvas {
         display: block;
         image-rendering: pixelated;
         background: repeating-conic-gradient(#dcdcdc 0 25%, #ffffff 0 50%) 0 0 / 8px 8px;
       }
-      /* The name is always a text field, but only the selected layer's
-         takes taps; elsewhere the tap falls through to the row (select). */
+      /* The name: plain text, part of the row (tap selects, a hold drags),
+         or a text field while renaming. */
       .name {
         flex: 1;
         min-width: 0;
         padding: 8px 4px;
-        border: none;
-        background: none;
-        font: inherit;
         font-size: 15px;
         color: var(--mx-text-strong);
+        white-space: nowrap;
+        overflow: hidden;
         text-overflow: ellipsis;
-        pointer-events: none;
       }
-      .row.active .name {
-        pointer-events: auto;
-        cursor: text;
-      }
-      .name:focus {
+      input.name {
+        border: none;
+        font: inherit;
+        font-size: 15px;
         background: var(--mx-paper);
         outline: 2px solid var(--mx-focus);
         outline-offset: -2px;
+        -webkit-user-select: text;
+        user-select: text;
       }
-      /* A reference layer's mark: small, before the name, part of the row
-         (a tap there selects, like the name). */
-      .reference {
+      /* Marks on the row, only shown (their switches are in the tray): a
+         reference layer's bookmark before the name, a lock after it. */
+      .mark {
         flex: none;
         width: 16px;
         height: 16px;
-        margin-left: 6px;
         color: var(--mx-slate);
       }
-      .reference svg {
+      .mark.reference {
+        margin-left: 6px;
+      }
+      .mark svg {
         display: block;
         width: 100%;
         height: 100%;
       }
-      /* Unlocked is the usual state: shown faintly, so the rows stay quiet
-         and a locked layer stands out. */
-      .lock.none {
-        opacity: 0.35;
-      }
-      .handle {
-        flex: none;
-        width: 40px;
-        height: 45px;
-        padding: 10px 8px;
-        color: var(--mx-slate);
-        cursor: grab;
-        touch-action: none; /* a drag here moves the row, never scrolls */
-      }
-      .handle svg {
-        width: 100%;
-        height: 100%;
+      /* Unlocked, in the tray: shown faintly, as the usual state. */
+      .tray .lock.none {
+        opacity: 0.6;
       }
     `,
   ];
 
-  // ----- renaming ---------------------------------------------------------------
+  // ----- the tray -----------------------------------------------------------------
+
+  /** The tray's buttons for `layer` (fewer for colorize's working layers). */
+  #trayButtons(layer: LayerRow) {
+    const lock = LOCKS[layer.lock ?? "none"];
+    const working = (layer.role ?? "none") !== "none";
+    // Not quiet: the icon button's own slate with a sky icon is the tray's
+    // look, and a toggle that's on shows pressed (sky, slate icon).
+    const button = (icon: IconName, label: string, act: () => void, cls = "", on?: boolean) => html`
+      <mx-icon-button
+        class=${cls}
+        icon=${icon}
+        label=${label}
+        ?toggle=${on !== undefined}
+        ?active=${on ?? false}
+        @click=${(e: Event) => {
+          e.stopPropagation(); // not a tap on the row
+          act();
+        }}
+      ></mx-icon-button>
+    `;
+    return [
+      button(
+        lock.icon,
+        lock.label,
+        () => emit(this, "layer-lock", { id: layer.id, lock: lock.next }),
+        `lock ${layer.lock ?? "none"}`,
+      ),
+      working
+        ? nothing
+        : button(
+            "reference",
+            // One label, on or off: the button's pressed state says which
+            // (a label that flipped too would announce the state twice).
+            "reference layer (lineart)",
+            () => emit(this, "layer-reference", { id: layer.id, reference: !layer.reference }),
+            "",
+            Boolean(layer.reference),
+          ),
+      working
+        ? nothing
+        : button("duplicate", "duplicate", () => {
+            this.#closeTray();
+            emit(this, "layer-duplicate", { id: layer.id });
+          }),
+      button("edit", "rename", () => this.#startRename(layer.id)),
+    ];
+  }
+
+  /** How wide `layer`'s tray is (CSS px): how far its face slides open. */
+  #trayWidth(layer: LayerRow) {
+    return ((layer.role ?? "none") !== "none" ? 2 : 4) * TRAY_BUTTON;
+  }
+
+  /**
+   * Put the open tray away. If keyboard focus was on one of its buttons,
+   * it goes back to that row's thumbnail: the tray turns inert as it
+   * closes, and a focused element turning inert drops focus to the page.
+   */
+  #closeTray() {
+    const focused = this.shadowRoot?.activeElement;
+    const row = focused?.closest(".tray")?.closest<HTMLElement>(".row");
+    this.opened = null;
+    if (row) {
+      void this.updateComplete.then(() => row.querySelector<HTMLElement>(".thumb")?.focus());
+    }
+  }
+
+  /** Keys on a tray's buttons: arrow right or Escape put it away. */
+  #trayKey(e: KeyboardEvent) {
+    if (e.key === "ArrowRight" || e.key === "Escape") {
+      e.preventDefault();
+      this.#closeTray();
+    }
+  }
+
+  /** Where `layer`'s face sits now (CSS px, ≤ 0). */
+  #faceX(layer: LayerRow) {
+    if (this.slide?.id === layer.id) return this.slide.x;
+    return this.opened === layer.id ? -this.#trayWidth(layer) : 0;
+  }
+
+  // ----- renaming -----------------------------------------------------------------
+
+  #startRename(id: number) {
+    this.opened = null;
+    this.renaming = id;
+    // Focus the field once it's drawn, its text selected to type over.
+    void this.updateComplete.then(() => {
+      const input = this.renderRoot.querySelector<HTMLInputElement>("input.name");
+      input?.focus();
+      input?.select();
+    });
+  }
 
   #renameKey(e: KeyboardEvent, row: LayerRow) {
     // Keys pressed while an input method (IME) is composing text belong to
@@ -229,30 +422,148 @@ export class Layers extends LitElement {
   }
 
   #renameDone(e: FocusEvent, row: LayerRow) {
-    const input = e.currentTarget as HTMLInputElement;
-    const name = input.value.trim();
-    input.value = row.name; // the host's new name arrives as a property
-    // An empty name would leave nothing to tap: keep the old one.
+    const name = (e.currentTarget as HTMLInputElement).value.trim();
+    this.renaming = null;
+    // An empty name would leave nothing to see: keep the old one.
     if (name !== "" && name !== row.name) emit(this, "layer-rename", { id: row.id, name });
   }
 
-  // ----- dragging -----------------------------------------------------------------
-  // The handle starts it; the list (which never moves) keeps the pointer
-  // while rows are rearranged under it.
+  // ----- pressing: tap, swipe, hold to drag ----------------------------------------
+  // The handlers sit on the list, which never moves, rather than on rows:
+  // while dragging, rows are rearranged under the pointer, and Lit moves
+  // their elements around, which could cost one its pointer capture.
 
-  #grab(e: PointerEvent, id: number) {
-    if (!e.isPrimary || e.button !== 0 || this.#drag) return;
-    const list = this.renderRoot.querySelector<HTMLElement>(".list");
-    const row = (e.currentTarget as HTMLElement).closest(".row");
-    if (!list || !row) return;
-    e.preventDefault(); // no text selection while dragging
-    list.setPointerCapture(e.pointerId);
-    const box = row.getBoundingClientRect();
-    this.#drag = { id, pointerId: e.pointerId, offset: e.clientY - (box.top + box.height / 2) };
+  #down(e: PointerEvent) {
+    if (!e.isPrimary || e.button !== 0) return;
+    // A mouse press still pending here is stale: it was let go outside the
+    // list, which (holding no capture yet) never heard. Forget it.
+    if (this.#press?.mode === "pending") this.#endPress();
+    if (this.#press || this.#drag) return;
+    const target = e.target as Element;
+    // The tray's buttons and the name being typed in are theirs. (The eye
+    // isn't: a swipe often starts on it, at the row's right end. A tap on
+    // it still reaches it, and `#eye` ignores the click a swipe ends with.)
+    if (target.closest(".tray, input")) return;
+    const face = target.closest<HTMLElement>(".face");
+    const id = Number(face?.closest<HTMLElement>(".row")?.dataset.id);
+    const layer = this.layers.find((l) => l.id === id);
+    if (!face || !layer) return;
+    this.#swallowClick = false;
+    const press: Press = {
+      id,
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      mode: "pending",
+      timer: 0,
+      base: this.#faceX(layer),
+    };
+    // A finger or pen picks the row up by resting on it (a mouse drags at
+    // once, below): a quick swipe up or down is the list's scroll.
+    if (e.pointerType !== "mouse") {
+      press.timer = window.setTimeout(() => {
+        if (this.#press === press && press.mode === "pending") {
+          this.#startDrag(press, face, e.clientY);
+        }
+      }, HOLD_MS);
+    }
+    this.#press = press;
+    // (No pointer capture yet: a tap's click must land on the row. A swipe
+    // or drag takes the pointer, `#capture`.)
+  }
+
+  /** Forget a pending press (one that never became a swipe or drag). */
+  #endPress() {
+    if (this.#press) clearTimeout(this.#press.timer);
+    this.#press = null;
+  }
+
+  /**
+   * Keep a swiping or dragging pointer on the list, wherever it goes. (A
+   * finger's pointer was the row's until now; the hand-over makes the row
+   * lose it, which the list ignores: see `render`.)
+   */
+  #capture(pointerId: number) {
+    this.renderRoot.querySelector<HTMLElement>(".list")?.setPointerCapture(pointerId);
+  }
+
+  #movePress(e: PointerEvent) {
+    const press = this.#press;
+    if (!press || e.pointerId !== press.pointerId) return;
+    // No button held: a mouse let go outside the list before it took the
+    // pointer. The press is over; treat it as cancelled (`#upPress`: not a
+    // pointerup, so nothing is dropped and a tray goes back as it was).
+    if (e.buttons === 0) {
+      this.#upPress(e);
+      return;
+    }
+    const dx = e.clientX - press.x;
+    const dy = e.clientY - press.y;
+    if (press.mode === "pending") {
+      if (Math.hypot(dx, dy) < SLOP) return;
+      clearTimeout(press.timer);
+      if (Math.abs(dx) > Math.abs(dy)) {
+        press.mode = "swipe";
+        this.#capture(press.pointerId);
+        // One tray open at a time: another row's closes.
+        if (this.opened !== press.id) this.opened = null;
+      } else if (e.pointerType === "mouse") {
+        const face = this.#face(press.id);
+        if (face) this.#startDrag(press, face, press.y);
+      } else {
+        press.mode = "scroll"; // the browser's: it will cancel this pointer
+      }
+    }
+    if (press.mode === "swipe") {
+      const layer = this.layers.find((l) => l.id === press.id);
+      if (!layer) return;
+      const x = Math.min(0, Math.max(-this.#trayWidth(layer), press.base + dx));
+      this.slide = { id: press.id, x };
+      this.#swallowClick = true;
+    }
+    if (press.mode === "drag") this.#moveDrag(e);
+  }
+
+  #upPress(e: PointerEvent) {
+    const press = this.#press;
+    if (!press || e.pointerId !== press.pointerId) return;
+    clearTimeout(press.timer);
+    this.#press = null;
+    if (press.mode === "swipe") {
+      // Past halfway open, it opens; otherwise it shuts. A cancelled
+      // pointer puts it back as it was.
+      const layer = this.layers.find((l) => l.id === press.id);
+      const x = this.slide?.x ?? press.base;
+      const cancelled = e.type !== "pointerup";
+      const open = cancelled ? press.base < 0 : layer && x < -this.#trayWidth(layer) / 2;
+      this.opened = open ? press.id : null;
+      this.slide = null;
+    }
+    if (press.mode === "drag") this.#drop(e);
+  }
+
+  /** The face of the row for layer `id`, as shown. */
+  #face(id: number) {
+    return this.renderRoot.querySelector<HTMLElement>(`.row[data-id="${id}"] .face`);
+  }
+
+  // ----- dragging -----------------------------------------------------------------
+
+  #startDrag(press: Press, face: HTMLElement, startY: number) {
+    press.mode = "drag";
+    this.#capture(press.pointerId);
+    this.#swallowClick = true;
+    this.opened = null;
+    const box = face.getBoundingClientRect();
+    this.#drag = {
+      id: press.id,
+      pointerId: press.pointerId,
+      offset: startY - (box.top + box.height / 2),
+    };
     this.order = this.layers.map((l) => l.id);
   }
 
-  #move(e: PointerEvent) {
+  #moveDrag(e: PointerEvent) {
     const drag = this.#drag;
     if (!drag || e.pointerId !== drag.pointerId || !this.order) return;
     // Near the top or bottom of whatever scrolls the list (the panel, when
@@ -279,21 +590,6 @@ export class Layers extends LitElement {
     }
   }
 
-  /** The keyboard's way to reorder: arrow up / down on a row's handle. */
-  #nudge(e: KeyboardEvent, id: number) {
-    const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-    if (step === 0) return;
-    e.preventDefault(); // don't scroll the panel
-    const to = this.layers.findIndex((l) => l.id === id) + step;
-    if (to < 0 || to >= this.layers.length) return;
-    emit(this, "layer-move", { id, to });
-    // The row moves in the page, which drops keyboard focus: put it back on
-    // its handle, so repeated presses keep moving the same layer.
-    void this.updateComplete.then(() =>
-      this.renderRoot.querySelector<HTMLElement>(`.row[data-id="${id}"] .handle`)?.focus(),
-    );
-  }
-
   #drop(e: PointerEvent) {
     const drag = this.#drag;
     if (!drag || e.pointerId !== drag.pointerId) return;
@@ -302,8 +598,59 @@ export class Layers extends LitElement {
     this.#drag = null;
     this.order = null;
     // A cancelled pointer (the browser took it away) drops nothing.
-    if (e.type !== "pointercancel" && to >= 0 && to !== from) {
+    if (e.type === "pointerup" && to >= 0 && to !== from) {
       emit(this, "layer-move", { id: drag.id, to });
+    }
+  }
+
+  // ----- tapping and keys ----------------------------------------------------------
+
+  #tap(e: MouseEvent, layer: LayerRow) {
+    // `detail` 0: a click made by the keyboard (Enter / Space), never the
+    // tail of a swipe or drag.
+    if (this.#swallowClick && e.detail !== 0) {
+      this.#swallowClick = false;
+      return;
+    }
+    // With a tray open, a tap (or Enter on a thumbnail) only puts it away.
+    if (this.opened !== null) {
+      this.#closeTray();
+      return;
+    }
+    if (layer.id !== this.active) emit(this, "layer-select", { id: layer.id });
+  }
+
+  /** The eye: show or hide the layer, unless this click ends a swipe. */
+  #eye(e: MouseEvent, layer: LayerRow) {
+    e.stopPropagation(); // not a tap on the row
+    if (this.#swallowClick && e.detail !== 0) {
+      this.#swallowClick = false;
+      return;
+    }
+    emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible });
+  }
+
+  /** Keys on a row's thumbnail button: move, open or close the tray, rename. */
+  #key(e: KeyboardEvent, layer: LayerRow) {
+    const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    if (step !== 0) {
+      e.preventDefault(); // don't scroll the panel
+      const to = this.layers.findIndex((l) => l.id === layer.id) + step;
+      if (to < 0 || to >= this.layers.length) return;
+      emit(this, "layer-move", { id: layer.id, to });
+      // The row moves in the page, which drops keyboard focus: put it back
+      // on its thumbnail, so repeated presses keep moving the same layer.
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector<HTMLElement>(`.row[data-id="${layer.id}"] .thumb`)?.focus(),
+      );
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      this.opened = layer.id;
+    } else if (e.key === "ArrowRight" || e.key === "Escape") {
+      if (this.opened === layer.id) this.opened = null;
+    } else if (e.key === "F2") {
+      e.preventDefault();
+      this.#startRename(layer.id);
     }
   }
 
@@ -317,81 +664,119 @@ export class Layers extends LitElement {
     return html`
       <div
         class="list"
-        @pointermove=${this.#move}
-        @pointerup=${this.#drop}
-        @pointercancel=${this.#drop}
-        @lostpointercapture=${this.#drop}
+        @pointerdown=${this.#down}
+        @pointermove=${this.#movePress}
+        @pointerup=${this.#upPress}
+        @pointercancel=${this.#upPress}
+        @lostpointercapture=${(e: PointerEvent) => {
+          // Only the list's own capture ending counts (not a row's, handed over).
+          if (e.target === e.currentTarget) this.#upPress(e);
+        }}
+        @touchmove=${{
+          // A held row being dragged: the touch began when the list still
+          // scrolled (touch-action is fixed when a finger lands), so stop
+          // the browser scrolling, which would cancel the drag. Likewise a
+          // swipe, so a finger drifting up or down doesn't become a scroll.
+          // (Non-passive, so the browser waits for this before scrolling:
+          // the cost of being able to say no.)
+          handleEvent: (e: TouchEvent) => {
+            if (this.#drag || this.#press?.mode === "swipe") e.preventDefault();
+          },
+          passive: false,
+        }}
+        @contextmenu=${(e: Event) => {
+          // A long press is a pick-up here, not the platform's menu.
+          if (this.#press) e.preventDefault();
+        }}
       >
         ${repeat(
           shown,
           (layer) => layer.id,
-          (layer) => html`
-            <div
-              class="row ${layer.id === id ? "active" : ""} ${layer.id === this.#drag?.id ? "dragging" : ""} ${(layer.role ?? "none") !== "none" ? "working" : ""}"
-              data-id=${layer.id}
-              @click=${() => {
-                if (layer.id !== id) emit(this, "layer-select", { id: layer.id });
-              }}
-            >
-              <button
-                class="thumb"
-                aria-label=${layer.id === id ? `${layer.name} (selected)` : `select ${layer.name}`}
-                aria-current=${layer.id === id ? "true" : nothing}
+          (layer) => {
+            const x = this.#faceX(layer);
+            const open = x < 0;
+            const lock = layer.lock ?? "none";
+            return html`
+              <div
+                class="row ${layer.id === id ? "active" : ""} ${layer.id === this.#drag?.id ? "dragging" : ""} ${(layer.role ?? "none") !== "none" ? "working" : ""}"
+                data-id=${layer.id}
               >
-                ${layer.thumbnail ?? nothing}
-              </button>
-              ${
-                layer.reference
-                  ? html`<span class="reference" title="reference layer" role="img" aria-label="reference layer"
-                      >${unsafeSVG(ICONS.reference)}</span
-                    >`
-                  : nothing
-              }
-              <input
-                class="name"
-                .value=${layer.name}
-                aria-label=${layer.id === id ? "layer name (tap to rename)" : layer.name}
-                tabindex=${layer.id === id ? 0 : -1}
-                enterkeyhint="done"
-                spellcheck="false"
-                @focus=${(e: FocusEvent) => (e.currentTarget as HTMLInputElement).select()}
-                @keydown=${(e: KeyboardEvent) => this.#renameKey(e, layer)}
-                @blur=${(e: FocusEvent) => this.#renameDone(e, layer)}
-              />
-              <mx-icon-button
-                quiet
-                class="lock ${layer.lock ?? "none"}"
-                icon=${LOCKS[layer.lock ?? "none"].icon}
-                label=${LOCKS[layer.lock ?? "none"].label}
-                @click=${(e: Event) => {
-                  e.stopPropagation(); // not a select
-                  emit(this, "layer-lock", {
-                    id: layer.id,
-                    lock: LOCKS[layer.lock ?? "none"].next,
-                  });
-                }}
-              ></mx-icon-button>
-              <mx-icon-button
-                quiet
-                icon=${layer.visible ? "visible" : "hidden"}
-                label=${layer.visible ? "hide" : "show"}
-                @click=${(e: Event) => {
-                  e.stopPropagation(); // not a select
-                  emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible });
-                }}
-              ></mx-icon-button>
-              <button
-                class="handle"
-                title="drag to move"
-                aria-label="move ${layer.name} (arrow keys)"
-                @pointerdown=${(e: PointerEvent) => this.#grab(e, layer.id)}
-                @click=${(e: Event) => e.stopPropagation()}
-                @keydown=${(e: KeyboardEvent) => this.#nudge(e, layer.id)}
-              >
-                ${unsafeSVG(ICONS.reorder)}
-              </button>
-            </div>
-          `,
+                <div
+                  class="face ${this.slide?.id === layer.id ? "" : "settling"}"
+                  style=${x === 0 ? "" : `transform: translateX(${x}px)`}
+                  @click=${(e: MouseEvent) => this.#tap(e, layer)}
+                >
+                  <button
+                    class="thumb"
+                    aria-label=${
+                      layer.id === id
+                        ? `${layer.name} (selected; arrow keys move, left arrow for actions, F2 renames)`
+                        : `select ${layer.name}`
+                    }
+                    aria-current=${layer.id === id ? "true" : nothing}
+                    @keydown=${(e: KeyboardEvent) => this.#key(e, layer)}
+                  >
+                    ${layer.thumbnail ?? nothing}
+                  </button>
+                  <button
+                    class="unseen"
+                    tabindex="-1"
+                    aria-label="actions for ${layer.name}"
+                    aria-expanded=${String(open)}
+                    @click=${(e: Event) => {
+                      e.stopPropagation(); // not a tap on the row
+                      this.opened = open ? null : layer.id;
+                    }}
+                  ></button>
+                  ${
+                    layer.reference
+                      ? html`<span class="mark reference" title="reference layer" role="img" aria-label="reference layer"
+                          >${unsafeSVG(ICONS.reference)}</span
+                        >`
+                      : nothing
+                  }
+                  ${
+                    this.renaming === layer.id
+                      ? html`<input
+                          class="name"
+                          .value=${layer.name}
+                          aria-label="layer name"
+                          enterkeyhint="done"
+                          spellcheck="false"
+                          @keydown=${(e: KeyboardEvent) => this.#renameKey(e, layer)}
+                          @blur=${(e: FocusEvent) => this.#renameDone(e, layer)}
+                          @click=${(e: Event) => e.stopPropagation()}
+                        />`
+                      : html`<span class="name">${layer.name}</span>`
+                  }
+                  ${
+                    lock !== "none"
+                      ? html`<span class="mark lock" title=${LOCKS[lock].name} role="img"
+                          aria-label=${LOCKS[lock].name}
+                          >${unsafeSVG(ICONS[LOCKS[lock].icon])}</span
+                        >`
+                      : nothing
+                  }
+                  <mx-icon-button
+                    quiet
+                    icon=${layer.visible ? "visible" : "hidden"}
+                    label=${layer.visible ? "hide" : "show"}
+                    @click=${(e: MouseEvent) => this.#eye(e, layer)}
+                  ></mx-icon-button>
+                </div>
+                <!-- After the face, so its buttons come next in the tab
+                     order; the face sits above it (z-index) until it slides. -->
+                <div
+                  class="tray"
+                  style="width: ${this.#trayWidth(layer)}px"
+                  ?inert=${!open}
+                  @keydown=${this.#trayKey}
+                >
+                  ${this.#trayButtons(layer)}
+                </div>
+              </div>
+            `;
+          },
         )}
       </div>
     `;

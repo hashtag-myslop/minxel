@@ -35,7 +35,10 @@ export const base = css`
   }
   :focus-visible {
     outline: 2px solid var(--mx-focus);
-    outline-offset: 1px;
+    /* Just outside the element; a negative --mx-focus-offset draws it just
+       inside, where something around it clips (the layer rows). Custom
+       properties inherit into shadow DOM, so a host can set it. */
+    outline-offset: var(--mx-focus-offset, 1px);
   }
   /* Ionicons' styling hooks: most icons are solid shapes, a few (like
      "add") are stroked lines that rely on these classes. */
