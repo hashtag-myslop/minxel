@@ -188,6 +188,34 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("duplicates a layer and merges one down, each one undoable step", () => {
+    const doc = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
+    const bottom = doc.activeLayer;
+    doc.beginEdit();
+    doc.setPixel(1, 1, 1);
+    doc.endEdit();
+    // Duplicate: a copy above, selected, with an empty history.
+    const copy = doc.duplicateLayer(bottom);
+    expect(doc.layers().map((l) => l.id)).toEqual([bottom, copy]);
+    expect(doc.layers()[1]?.name).toBe("Layer 1 copy");
+    expect(doc.activeLayer).toBe(copy);
+    expect(doc.historyDepth({ kind: "layer", layerId: copy })).toEqual({ undo: 0, redo: 0 });
+    // Paint red on the copy, then merge it down: the red on top.
+    doc.beginEdit();
+    doc.setPixel(1, 1, 2);
+    doc.setPixel(2, 2, 2);
+    doc.endEdit();
+    const merged = doc.mergeLayerDown(copy);
+    expect(doc.layers().map((l) => l.id)).toEqual([merged]);
+    expect(doc.layers()[0]?.name).toBe("Layer 1");
+    expect([doc.colorAt(1, 1), doc.colorAt(2, 2)]).toEqual([2, 2]);
+    // Undo brings both back; the bottom one can't merge down.
+    doc.undo({ kind: "layers" });
+    expect(doc.layers().map((l) => l.id)).toEqual([bottom, copy]);
+    expect(() => doc.mergeLayerDown(bottom)).toThrow("no layer below");
+    doc.dispose();
+  });
+
   it("marks reference layers, which a fill can see from another layer", () => {
     const doc = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
     const lines = doc.activeLayer;

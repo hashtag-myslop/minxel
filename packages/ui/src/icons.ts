@@ -14,6 +14,7 @@
  */
 import {
   addSharp,
+  arrowDownCircleSharp,
   arrowRedoSharp,
   arrowUndoSharp,
   bookmarkSharp,
@@ -25,6 +26,7 @@ import {
   cogSharp,
   colorFillSharp,
   colorWandSharp,
+  copySharp,
   createSharp,
   cutSharp,
   downloadSharp,
@@ -81,6 +83,9 @@ export const ICONS = {
   reference: svg(bookmarkSharp),
   /** Splitting a layer by color. */
   split: svg(cutSharp),
+  /** Duplicating a layer, and merging one down onto the layer below. */
+  duplicate: svg(copySharp),
+  mergeDown: svg(arrowDownCircleSharp),
   /** Colorize: flats behind lineart. */
   colorize: svg(colorWandSharp),
   download: svg(downloadSharp),

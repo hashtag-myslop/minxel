@@ -720,6 +720,8 @@ export function createInterface(host: InterfaceHost): Interface {
     // (Never for colorize's working layers: ⋯ rests on them, see render.)
     const layer = doc.layers().find((l) => l.id === doc.activeLayer);
     return [
+      { id: "duplicate", label: "duplicate", icon: "duplicate" },
+      { id: "merge-down", label: "merge down", icon: "mergeDown" },
       layer?.reference
         ? { id: "unreference", label: "stop using as reference", icon: "reference" }
         : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
@@ -735,6 +737,11 @@ export function createInterface(host: InterfaceHost): Interface {
     layerMenu.hidden = true;
     // A reference layer is lineart that fills seeing "reference" find their
     // area in, wherever they paint (saved, not history, like a lock).
+    // A copy just above, selected; or this layer painted over the one
+    // below, as one. Each one step in the layers panel's undo. (The engine
+    // says why a merge is refused: the bottom layer, hidden or locked.)
+    if (id === "duplicate") act(() => doc.duplicateLayer(doc.activeLayer));
+    if (id === "merge-down") act(() => doc.mergeLayerDown(doc.activeLayer));
     if (id === "reference" || id === "unreference") {
       act(() => doc.setLayerReference(doc.activeLayer, id === "reference"));
     }

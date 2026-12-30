@@ -527,6 +527,26 @@ impl WasmDocument {
         Ok(pieces.into_iter().map(|id| id.0).collect())
     }
 
+    /// Duplicate a layer just above it, selected (see the engine's
+    /// `duplicate_layer`). The copy's id.
+    #[wasm_bindgen(js_name = duplicateLayer)]
+    pub fn duplicate_layer(&mut self, id: f64) -> Result<u32, JsError> {
+        self.inner
+            .duplicate_layer(layer_id(id)?)
+            .map(|id| id.0)
+            .map_err(js)
+    }
+
+    /// Merge a layer down onto the one below, selected (see the engine's
+    /// `merge_layer_down`). The merged layer's id.
+    #[wasm_bindgen(js_name = mergeLayerDown)]
+    pub fn merge_layer_down(&mut self, id: f64) -> Result<u32, JsError> {
+        self.inner
+            .merge_layer_down(layer_id(id)?)
+            .map(|id| id.0)
+            .map_err(js)
+    }
+
     #[wasm_bindgen(js_name = moveLayer)]
     pub fn move_layer(&mut self, id: f64, to: f64) -> Result<(), JsError> {
         self.inner

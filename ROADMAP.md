@@ -34,8 +34,9 @@ The order isn't decided: pick from here.
   lock, reference, duplicate and rename. With rename there, tap-to-rename
   goes away. The name then becomes a place to drag from, so the drag
   handles can go too.
-- **Duplicate layer.**
-- Merge Layers
+- **Duplicate layer.** Built (layers ⋯), being tested.
+- Merge Layers. Merge down built (layers ⋯), being tested; merging a
+  group, or everything visible, could come with groups.
 - Layer Groups
 
 ### Fill

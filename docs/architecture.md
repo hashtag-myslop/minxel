@@ -675,7 +675,30 @@ freely (only the golden hashes need updating).
     rather than pixel by pixel);
   - tool options: a shared segmented control (packages/ui) with arrow-key
     moves between choices, once a second tool has options.
-- **Layers (owner, 2026-12-29):** duplicate a layer.
+- **Duplicate and merge down (owner, 2026-12-29; built 2026-12-30).**
+  Both are one step on the layers chain, and neither is offered for
+  colorize's working layers:
+  - **duplicate** (`Document::duplicate_layer`): a copy of the pixels
+    just above, selected, named "‹name› copy", with the layer's
+    visibility, lock and reference mark. Its history starts empty: it's a
+    new layer from then on (a copied history would double its memory, and
+    undo on the copy would go back past its own making);
+  - **merge down** (`Document::merge_layer_down`): the selected layer
+    painted over the one below, as it shows (a color replaced by
+    transparency lets the pixel below through), into one layer in the
+    lower one's place, with its name and reference mark, selected. Each
+    pixel keeps its own palette index, so the palette's undo still works.
+    The merged layer's history starts empty (its pixels came from two
+    histories); undo on the layers chain brings both back, histories and
+    all. The upper one goes out first, so the group never holds more
+    layers than before, and a full document (1000 layers) merges too;
+  - merge down is refused for the bottom layer, when either layer is
+    hidden (the hidden-layer rule) and when the lower one is locked,
+    fully or alpha (the merge paints on it). The upper one's own lock
+    doesn't matter: it goes, as a locked layer may be deleted.
+- **Layers, next (owner, 2026-12-29 and 2026-12-30):** layer groups;
+  merging more than two layers (a group, or everything visible) may come
+  with them; and a UX pass on the rows (`ROADMAP.md`).
 - **Palettes (owner, 2026-12-29):** a palette library; importing and
   exporting palettes; and a palette swap: bring a palette into an existing
   drawing and remap its colors to the new palette.

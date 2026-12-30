@@ -316,6 +316,28 @@ export class MinxelDocument {
     return Array.from(this.#wasm.splitLayerByColor(id));
   }
 
+  /**
+   * Duplicate a layer: a copy of its pixels just above it, named "‹name›
+   * copy", with its visibility, lock and reference mark, and an empty
+   * history; the copy is selected. One step on the "layers" chain. Not for
+   * colorize's working layers. Returns the copy's id.
+   */
+  duplicateLayer(id: number): number {
+    return this.#wasm.duplicateLayer(id);
+  }
+
+  /**
+   * Merge a layer down: paint it over the layer below into one layer, in
+   * the lower one's place with its name, selected, with an empty history.
+   * One step on the "layers" chain: undo brings both back, histories and
+   * all. Refused (with a message saying why) for the bottom layer, if
+   * either layer is hidden, if the lower one is locked, and for colorize's
+   * working layers. Returns the merged layer's id.
+   */
+  mergeLayerDown(id: number): number {
+    return this.#wasm.mergeLayerDown(id);
+  }
+
   // ----- colorize -----------------------------------------------------------
   // Flat colors behind lineart, all at once (the engine's `colorize`
   // module). A session is three working layers (`LayerInfo.role`): hints

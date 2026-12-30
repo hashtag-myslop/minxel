@@ -107,19 +107,24 @@ pub(crate) enum LayerOp {
     Group(Vec<LayerOp>),
 }
 
-/// A split piece's name: the layer's, then its color as `#rrggbb` (just
-/// the color, for a layer with no name). Cut short (at a character
-/// boundary) to fit `MAX_NAME_BYTES`.
-fn piece_name(layer: &str, hex: u32) -> String {
+/// A layer's name with a word after it, for a layer made from it (a split
+/// piece's color, a duplicate's "copy"): `"Lines #1a1c2c"`, or just the
+/// word for a layer with no name. The name is cut short (at a character
+/// boundary) so the whole fits `MAX_NAME_BYTES`.
+fn name_with(layer: &str, word: &str) -> String {
     if layer.is_empty() {
-        return format!("#{hex:06x}");
+        return word.to_owned();
     }
-    let color = format!(" #{hex:06x}");
-    let mut end = layer.len().min(MAX_NAME_BYTES - color.len());
+    let mut end = layer.len().min(MAX_NAME_BYTES - 1 - word.len());
     while !layer.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{color}", &layer[..end])
+    format!("{} {word}", &layer[..end])
+}
+
+/// A split piece's name: the layer's, then its color as `#rrggbb`.
+fn piece_name(layer: &str, hex: u32) -> String {
+    name_with(layer, &format!("#{hex:06x}"))
 }
 
 impl Revert<Vec<Layer>> for LayerOp {
@@ -1031,6 +1036,138 @@ impl Document {
             self.active_layer = ids[ids.len() - 1];
         }
         Ok(ids)
+    }
+
+    /// Duplicate a layer (owner, 2026-12-29): a copy of its pixels just
+    /// above it, named "‹name› copy", with its visibility, lock and
+    /// reference mark, selected. The copy starts with an **empty history**:
+    /// it's a new layer from here on (copying the history would double its
+    /// memory, and undo on the copy would go back past its own making).
+    /// One step on the layers chain; undo takes the copy away. Not for
+    /// colorize's working layers (`Error::WorkingLayer`: a session has one
+    /// of each). Returns the copy's id.
+    pub fn duplicate_layer(&mut self, id: LayerId) -> Result<LayerId, Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        let source = &self.layers[index];
+        if source.role() != Role::None {
+            return Err(Error::WorkingLayer);
+        }
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
+        let copy_id = LayerId(self.next_layer_id);
+        let next = copy_id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
+        // A whole copy of the tiles (empty tiles stay unallocated). The
+        // clone carries the source's list of changed tiles too: cleared,
+        // as a new layer list has the host redraw everything anyway.
+        let mut raster = source.raster().clone();
+        raster.take_dirty();
+        let mut copy = Layer::restore(
+            copy_id,
+            name_with(source.name(), "copy"),
+            source.visible(),
+            source.lock(),
+            raster,
+            History::default(),
+        );
+        copy.set_reference(source.reference());
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Insert {
+            index: index + 1,
+            layer: Box::new(copy),
+        });
+        self.active_layer = copy_id;
+        Ok(copy_id)
+    }
+
+    /// Merge a layer down (owner, 2026-12-29): paint it over the layer just
+    /// below, as it shows, into one layer that takes the lower one's place,
+    /// name and reference mark, selected. Each pixel keeps its own palette
+    /// index (the upper one's where it shows paint, the lower one's
+    /// elsewhere), so the palette's undo still works on both.
+    ///
+    /// One step on the layers chain: undo brings both layers back, history
+    /// and all. The merged layer starts with an empty history (as a split's
+    /// pieces do): its pixels came from two histories, and undoing either
+    /// one's strokes on it would make no sense.
+    ///
+    /// Refused for the bottom layer (`NoLayerBelow`); if either layer is
+    /// hidden (`LayerHidden`, `LayerBelowHidden`: the hidden-layer rule, no
+    /// changing what can't be seen); if the lower one is locked, fully or
+    /// alpha (`LayerBelowLocked`: the merge paints on it); and for
+    /// colorize's working layers (`WorkingLayer`). The upper layer's own
+    /// lock doesn't matter: it goes, as deleting a locked layer may.
+    /// Returns the merged layer's id.
+    pub fn merge_layer_down(&mut self, id: LayerId) -> Result<LayerId, Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        if index == 0 {
+            return Err(Error::NoLayerBelow);
+        }
+        let (upper, lower) = (&self.layers[index], &self.layers[index - 1]);
+        if upper.role() != Role::None || lower.role() != Role::None {
+            return Err(Error::WorkingLayer);
+        }
+        if !upper.visible() {
+            return Err(Error::LayerHidden(LayerAction::MergeDown));
+        }
+        if !lower.visible() {
+            return Err(Error::LayerBelowHidden);
+        }
+        if lower.lock() != Lock::None {
+            return Err(Error::LayerBelowLocked(lower.lock()));
+        }
+        let merged_id = LayerId(self.next_layer_id);
+        let next = merged_id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
+        // Tile by tile: where the upper layer has no tile, the lower one's
+        // as it is; otherwise a copy of the lower one (or an empty tile)
+        // with the upper one's showing pixels on top. "Showing": a color
+        // removed and replaced by transparency shows nothing, so the lower
+        // pixel stays (as the screen shows it now).
+        let resolve = self.palette.resolve_table();
+        let (top, bottom) = (upper.raster(), lower.raster());
+        let mut raster = Raster::new(self.width, self.height);
+        for t in 0..bottom.tile_count() {
+            let tile = match (top.tile(t), bottom.tile(t)) {
+                (None, None) => continue,
+                (None, Some(b)) => Box::new(*b),
+                (Some(a), b) => {
+                    let mut tile = Box::new(b.copied().unwrap_or([TRANSPARENT; TILE_AREA]));
+                    for (out, &v) in tile.iter_mut().zip(a.iter()) {
+                        if resolve[v as usize] != TRANSPARENT {
+                            *out = v;
+                        }
+                    }
+                    tile
+                }
+            };
+            raster.set_tile(t, Some(tile));
+        }
+        let mut merged = Layer::restore(
+            merged_id,
+            lower.name().to_owned(),
+            true,
+            Lock::None,
+            raster,
+            History::default(),
+        );
+        merged.set_reference(lower.reference());
+        // The upper layer out, the merged one in its place (just above the
+        // lower one), then the lower one out: never more layers than before
+        // (the limit holds at every moment of a group, `LayerOp::Group`),
+        // and never none (a two-layer document merges too).
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Group(vec![
+            LayerOp::Remove { index },
+            LayerOp::Insert {
+                index,
+                layer: Box::new(merged),
+            },
+            LayerOp::Remove { index: index - 1 },
+        ]));
+        self.active_layer = merged_id;
+        Ok(merged_id)
     }
 
     // ----- colorize --------------------------------------------------------
@@ -1973,6 +2110,194 @@ mod tests {
         assert!(d.undo(Chain::Layers).unwrap());
         assert!(d.colorize_on());
         assert_eq!(d.active_layer(), lines);
+    }
+
+    // ----- duplicate and merge down ------------------------------------------
+
+    #[test]
+    fn duplicating_copies_the_pixels_above_with_a_fresh_history() {
+        let mut d = doc();
+        let source = d.active_layer();
+        d.rename_layer(source, "Lines".into()).unwrap();
+        dot(&mut d, 3, 3, 1);
+        d.set_layer_reference(source, true).unwrap();
+        d.set_layer_lock(source, Lock::Alpha).unwrap();
+        let copy = d.duplicate_layer(source).unwrap();
+
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [source, copy], "just above it");
+        assert_eq!(d.active_layer(), copy);
+        let c = d.layer(copy).unwrap();
+        assert_eq!(c.name(), "Lines copy");
+        assert_eq!(
+            (c.lock(), c.reference(), c.visible()),
+            (Lock::Alpha, true, true)
+        );
+        assert_eq!(pixel(&d, copy, 3, 3), 1);
+        assert_eq!(d.history_lens(Chain::Layer(copy)), Some((0, 0)), "fresh");
+        assert_eq!(d.history_lens(Chain::Layer(source)), Some((1, 0)), "kept");
+
+        // Each changes alone from here on.
+        d.set_layer_lock(copy, Lock::None).unwrap();
+        dot(&mut d, 4, 4, 2);
+        assert_eq!(pixel(&d, source, 4, 4), 0);
+
+        // One layers step: undo takes the copy away and selects the source.
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert_eq!(d.layers().len(), 1);
+        assert_eq!(d.active_layer(), source);
+    }
+
+    #[test]
+    fn a_duplicate_is_refused_at_the_limit_and_for_working_layers() {
+        let mut d = Document::new(16, 8, &[INK]).unwrap();
+        let first = d.active_layer();
+        for _ in 1..MAX_LAYERS {
+            d.add_layer().unwrap();
+        }
+        assert_eq!(d.duplicate_layer(first), Err(Error::TooManyLayers));
+
+        let mut d = doc();
+        d.set_layer_reference(d.active_layer(), true).unwrap();
+        d.start_colorize().unwrap();
+        let hints = d
+            .layers()
+            .iter()
+            .find(|l| l.role() == Role::Hints)
+            .unwrap()
+            .id();
+        assert_eq!(d.duplicate_layer(hints), Err(Error::WorkingLayer));
+        // A copy of a nameless layer is just "copy"; a long name is cut.
+        let mut d = doc();
+        let id = d.active_layer();
+        d.rename_layer(id, String::new()).unwrap();
+        let copy = d.duplicate_layer(id).unwrap();
+        assert_eq!(d.layer(copy).unwrap().name(), "copy");
+        assert!(name_with(&"é".repeat(MAX_NAME_BYTES / 2), "copy").len() <= MAX_NAME_BYTES);
+    }
+
+    /// A two-layer document: ink at (1, 1) and (2, 2) on the bottom layer,
+    /// red at (2, 2) and (3, 3) on the top one (selected). (bottom, top).
+    fn two_layers() -> (Document, LayerId, LayerId) {
+        let mut d = doc();
+        let bottom = d.active_layer();
+        d.rename_layer(bottom, "Lines".into()).unwrap();
+        dot(&mut d, 1, 1, 1);
+        dot(&mut d, 2, 2, 1);
+        let top = d.add_layer().unwrap();
+        dot(&mut d, 2, 2, 2);
+        dot(&mut d, 3, 3, 2);
+        (d, bottom, top)
+    }
+
+    #[test]
+    fn merging_down_paints_the_layer_over_the_one_below() {
+        let (mut d, bottom, top) = two_layers();
+        d.set_layer_reference(bottom, true).unwrap();
+        let merged = d.merge_layer_down(top).unwrap();
+        assert_eq!(d.layers().len(), 1);
+        assert_eq!(d.active_layer(), merged);
+        let m = d.layer(merged).unwrap();
+        assert_eq!(
+            (m.name(), m.reference()),
+            ("Lines", true),
+            "the lower one's"
+        );
+        assert_eq!(
+            [(1, 1), (2, 2), (3, 3), (4, 4)].map(|(x, y)| pixel(&d, merged, x, y)),
+            [1, 2, 2, 0],
+            "the upper layer on top"
+        );
+        assert_eq!(d.history_lens(Chain::Layer(merged)), Some((0, 0)));
+
+        // Undo brings both back, histories and all, the upper one selected.
+        assert!(d.undo(Chain::Layers).unwrap());
+        let ids: Vec<LayerId> = d.layers().iter().map(Layer::id).collect();
+        assert_eq!(ids, [bottom, top]);
+        assert_eq!(d.active_layer(), top);
+        assert_eq!(d.history_lens(Chain::Layer(bottom)), Some((2, 0)));
+        assert_eq!(pixel(&d, bottom, 2, 2), 1);
+        assert!(d.redo(Chain::Layers).unwrap());
+        assert_eq!(pixel(&d, merged, 2, 2), 2);
+    }
+
+    #[test]
+    fn merging_down_keeps_each_pixels_own_index_as_it_shows() {
+        // A removed color replaced by another stays its own index (so the
+        // palette's undo still works); one replaced by transparency shows
+        // nothing, so the pixel below shows through.
+        let (mut d, _, top) = two_layers();
+        let gold = d.add_color(Rgb::new(245, 200, 110)).unwrap();
+        let gone = d.add_color(Rgb::new(0, 90, 160)).unwrap();
+        dot(&mut d, 1, 1, gone);
+        dot(&mut d, 5, 5, gold);
+        d.remove_color_replacing(gold, 2).unwrap();
+        d.remove_color_replacing(gone, TRANSPARENT).unwrap();
+        let merged = d.merge_layer_down(top).unwrap();
+        assert_eq!(pixel(&d, merged, 5, 5), gold);
+        assert_eq!(pixel(&d, merged, 1, 1), 1, "the ink below");
+    }
+
+    #[test]
+    fn merging_down_is_refused_where_it_would_change_what_it_mustnt() {
+        let (mut d, bottom, top) = two_layers();
+        let before = d.history_lens(Chain::Layers);
+        assert_eq!(d.merge_layer_down(bottom), Err(Error::NoLayerBelow));
+        d.set_layer_visible(top, false).unwrap();
+        assert_eq!(
+            d.merge_layer_down(top),
+            Err(Error::LayerHidden(LayerAction::MergeDown))
+        );
+        d.set_layer_visible(top, true).unwrap();
+        d.set_layer_visible(bottom, false).unwrap();
+        assert_eq!(d.merge_layer_down(top), Err(Error::LayerBelowHidden));
+        d.set_layer_visible(bottom, true).unwrap();
+        for lock in [Lock::Alpha, Lock::Full] {
+            d.set_layer_lock(bottom, lock).unwrap();
+            assert_eq!(d.merge_layer_down(top), Err(Error::LayerBelowLocked(lock)));
+        }
+        assert_eq!(d.history_lens(Chain::Layers), before, "nothing changed");
+        // The upper layer's own lock doesn't matter: it goes.
+        d.set_layer_lock(bottom, Lock::None).unwrap();
+        d.set_layer_lock(top, Lock::Full).unwrap();
+        assert!(d.merge_layer_down(top).is_ok());
+    }
+
+    #[test]
+    fn merging_down_works_at_the_layer_limit_and_saves() {
+        let (mut d, _, _) = two_layers();
+        for _ in 2..MAX_LAYERS {
+            d.add_layer().unwrap();
+        }
+        let top = d.active_layer();
+        d.merge_layer_down(top).unwrap();
+        assert_eq!(d.layers().len(), MAX_LAYERS - 1);
+        // Its history (a group never past the limit, never empty) loads,
+        // and undoes after loading.
+        let mut back = Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        assert!(back.undo(Chain::Layers).unwrap());
+        assert_eq!(back.layers().len(), MAX_LAYERS);
+        // A two-layer document merges into one.
+        let (mut d, _, top) = two_layers();
+        d.merge_layer_down(top).unwrap();
+        let mut back = Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        assert!(back.undo(Chain::Layers).unwrap());
+        assert_eq!(back.layers().len(), 2);
+    }
+
+    #[test]
+    fn working_layers_are_not_merged() {
+        let (mut d, bottom, _) = two_layers();
+        d.set_layer_reference(bottom, true).unwrap();
+        d.start_colorize().unwrap();
+        // The hints layer is at the top, above blockers.
+        let hints = d
+            .layers()
+            .iter()
+            .find(|l| l.role() == Role::Hints)
+            .unwrap()
+            .id();
+        assert_eq!(d.merge_layer_down(hints), Err(Error::WorkingLayer));
     }
 
     #[test]
