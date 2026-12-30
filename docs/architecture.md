@@ -734,8 +734,9 @@ freely (only the golden hashes need updating).
     composite, merges) reads these;
   - **whole-group actions:** moving, deleting and duplicating a group take
     its layers with it (one step each); merging a group flattens its
-    layers, as they stack, into one layer in its place, named after it
-    (refused if it or a layer in it is hidden, or it's empty); ungrouping
+    layers, as they stack, into one layer in its place, with its name and
+    lock but not a reference layer, whichever its layers were (refused if
+    it or a layer in it is hidden, or it's empty); ungrouping
     takes the group away and leaves its layers in place;
   - **inside a group:** a new layer added from a layer in a group joins
     it, and one added with the group selected goes in at its top;
@@ -743,8 +744,10 @@ freely (only the golden hashes need updating).
     group; merge down stays within a group (a group's bottom layer has
     nothing below to merge into, and nothing merges onto a group);
   - **colorize:** working layers can't be grouped or moved in or out of
-    groups, and a group holding one can't be deleted, duplicated or
-    merged (a session has one of each). The flats preview goes in the
+    groups, and a group holding one can't be deleted, duplicated, merged
+    or ungrouped (a session has one of each). A drawing keeps a layer of
+    pixels that isn't a working layer (a group has no pixels), so the
+    session's end can't leave just a group. The flats preview goes in the
     lineart's group, if it's in one, since it sits just below it;
   - **file format version 6** carries it all (`docs/file-format.md`).
 - **Layers, next:** merging everything visible, and multi-select, may

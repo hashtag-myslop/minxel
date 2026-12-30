@@ -1103,12 +1103,14 @@ export function createInterface(host: InterfaceHost): Interface {
    *  thread), so on a big canvas or a slow device it waits for a longer
    *  pause, and drawing stays most of the time. */
   function keepPreviewUpToDate() {
-    if (!working("flats")?.visible || previewInputs() === previewMadeFrom) return;
+    // Only while it shows: `shown`, not its own eye (the preview toggle's
+    // state), as a hidden group (the lineart's) hides it too.
+    if (!working("flats")?.shown || previewInputs() === previewMadeFrom) return;
     clearTimeout(previewTimer);
     previewTimer = setTimeout(
       () => {
         // Mid-stroke, wait: the stroke's end renders, and comes back here.
-        if (doc.isEditing || !working("flats")?.visible) return;
+        if (doc.isEditing || !working("flats")?.shown) return;
         previewMadeFrom = previewInputs(); // (even if it fails: no retrying in a loop)
         act(makePreview);
       },

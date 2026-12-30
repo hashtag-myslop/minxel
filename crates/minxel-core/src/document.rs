@@ -552,7 +552,9 @@ impl Document {
     pub fn begin_edit(&mut self) -> Result<(), Error> {
         self.ensure_editable(LayerAction::Draw)?;
         let paint = self.palette.paint_mask();
-        self.active_mut().begin_edit(paint)?;
+        // The lock as it applies: a group's alpha lock holds its layers too.
+        let lock = self.lock_at(self.active_index());
+        self.active_mut().begin_edit(lock, paint)?;
         Ok(())
     }
 
@@ -930,7 +932,8 @@ impl Document {
 
     /// Delete a layer, or a group with every layer in it. It can be
     /// restored, history and all, by undo. Refused if no layer of pixels
-    /// would be left (`LastLayer`), and for colorize's working layers, or a
+    /// would be left (`LastLayer`; colorize's working layers don't count,
+    /// as they go when the session ends), and for colorize's working layers, or a
     /// group holding one (`WorkingLayer`).
     pub fn delete_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
@@ -945,7 +948,7 @@ impl Document {
             return Err(Error::WorkingLayer);
         }
         let left = (0..self.layers.len())
-            .filter(|i| !block.contains(i) && !self.layers[*i].is_group())
+            .filter(|i| !block.contains(i) && self.is_lasting_pixels(*i))
             .count();
         if left == 0 {
             return Err(Error::LastLayer);
@@ -1074,7 +1077,9 @@ impl Document {
 
     /// Take a group away, leaving its layers where they are, in no group.
     /// If the group was selected, its top layer is (if it had any). One
-    /// step on the layers chain. Refused for a layer (`NotAGroup`).
+    /// step on the layers chain. Refused for a layer (`NotAGroup`), and
+    /// for a group holding one of colorize's working layers
+    /// (`WorkingLayer`: they don't move in or out of groups).
     pub fn ungroup(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
@@ -1082,6 +1087,12 @@ impl Document {
             return Err(Error::NotAGroup);
         }
         let block = self.block(index);
+        if self.layers[block.clone()]
+            .iter()
+            .any(|l| l.role() != Role::None)
+        {
+            return Err(Error::WorkingLayer);
+        }
         let mut ops: Vec<LayerOp> = (*block.start()..index)
             .map(|index| LayerOp::SetParent {
                 index,
@@ -1371,8 +1382,9 @@ impl Document {
     /// colorize's working layers (`WorkingLayer`). The upper layer's own
     /// lock doesn't matter: it goes, as deleting a locked layer may. A group
     /// is refused if it or a layer in it is hidden (`LayerHidden`,
-    /// `HiddenInGroup`) or it's empty (`EmptyGroup`). Returns the merged
-    /// layer's id.
+    /// `HiddenInGroup`) or it's empty (`EmptyGroup`); its layers become one
+    /// with the group's name and lock, not a reference layer. Returns the
+    /// merged layer's id.
     pub fn merge_layer_down(&mut self, id: LayerId) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
@@ -1456,7 +1468,10 @@ impl Document {
             LayerId(first),
             self.layers[index].name().to_owned(),
             true,
-            Lock::None,
+            // The group's lock, which held all of these pixels, holds them
+            // still. (Its layers' reference marks don't carry over: whether
+            // the flattened picture should wall fills is the user's call.)
+            self.layers[index].lock(),
             self.flatten(&inside),
             History::default(),
         );
@@ -1618,6 +1633,9 @@ impl Document {
         let next = id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
         let mut result = Layer::new(id, "Flats".into(), self.width, self.height);
         result.overwrite(&pixels);
+        // Where the preview was, so in its group (the lineart's) if any:
+        // the preview's layers below would otherwise be cut off from it.
+        result.set_parent(self.layers[at].parent());
         // The result in above the preview, then the working layers out,
         // highest first, so each position still holds when it applies.
         let mut ops = vec![LayerOp::Insert {
@@ -1645,8 +1663,10 @@ impl Document {
         if ops.is_empty() {
             return Err(Error::NoColorizeSession);
         }
-        if ops.len() == self.layers.len() {
-            return Err(Error::LastLayer); // (only in case: never with a whole session)
+        // Only in case (deleting refuses to leave just working layers): a
+        // drawing always keeps a layer of pixels, and groups have none.
+        if !(0..self.layers.len()).any(|i| self.is_lasting_pixels(i)) {
+            return Err(Error::LastLayer);
         }
         let hint = self.active_index();
         self.perform_layer_op(LayerOp::Batch(ops));
@@ -2064,6 +2084,14 @@ impl Document {
         let parent = self.layers[i].parent()?;
         // The group sits just above its layers: look up from here.
         self.layers[i + 1..].iter().find(|l| l.id() == parent)
+    }
+
+    /// Whether the entry at `i` is a layer of pixels that stays: not a
+    /// group, nor one of colorize's working layers (which go when the
+    /// session does). A drawing always keeps one.
+    fn is_lasting_pixels(&self, i: usize) -> bool {
+        let l = &self.layers[i];
+        !l.is_group() && l.role() == Role::None
     }
 
     /// Whether layer `id` shows on the canvas (it and its group are
@@ -3886,10 +3914,12 @@ mod tests {
         dot(&mut d, 4, 4, 1);
         dot(&mut d, 3, 3, 1); // under top's 2 here
         d.rename_layer(g, "Ink".into()).unwrap();
+        d.set_layer_lock(g, Lock::Alpha).unwrap();
         let merged = d.merge_layer_down(g).unwrap();
         assert_eq!(shape(&d), [(bottom, None), (merged, None)]);
         let m = d.layer(merged).unwrap();
         assert_eq!((m.name(), m.is_group()), ("Ink", false));
+        assert_eq!(m.lock(), Lock::Alpha, "the group's lock holds it still");
         assert_eq!(
             [(2, 2), (3, 3), (4, 4), (1, 1)].map(|(x, y)| pixel(&d, merged, x, y)),
             [2, 2, 1, 0],
@@ -3964,5 +3994,41 @@ mod tests {
         // A group holding a working layer stays: the session needs it.
         assert_eq!(d.delete_layer(g), Err(Error::WorkingLayer));
         assert_eq!(d.duplicate_layer(g), Err(Error::WorkingLayer));
+        assert_eq!(d.ungroup(g), Err(Error::WorkingLayer));
+        // Applying puts the result where the preview was: in the group,
+        // which stays whole (and so the drawing saves and loads).
+        let result = d.apply_colorize(ColorizeOptions::default()).unwrap();
+        let after = shape(&d);
+        assert_eq!(&after[..2], [(below, Some(g)), (result, Some(g))]);
+        assert_eq!(&after[after.len() - 2..], [(lines, Some(g)), (g, None)]);
+        Document::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert!(d.redo(Chain::Layers).unwrap());
+        assert_eq!(shape(&d), after);
+    }
+
+    #[test]
+    fn a_drawing_keeps_a_layer_of_pixels_through_colorize() {
+        // The lineart alone in a group: with colorize on, deleting it would
+        // leave only the group and working layers, which go on cancel.
+        let (mut d, lines) = colorizing();
+        let g = d.group_layer(lines).unwrap();
+        assert_eq!(d.delete_layer(lines), Err(Error::LastLayer));
+        d.cancel_colorize().unwrap();
+        assert_eq!(shape(&d), [(lines, Some(g)), (g, None)]);
+    }
+
+    #[test]
+    fn a_groups_alpha_lock_keeps_its_layers_to_recoloring() {
+        let (mut d, _, top, g) = grouped(); // top has paint at (2,2) and (3,3)
+        d.set_layer_lock(g, Lock::Alpha).unwrap();
+        d.select_layer(top).unwrap();
+        d.begin_edit().unwrap();
+        d.set_pixel(2, 2, 1).unwrap(); // paint there: recolored
+        d.set_pixel(10, 10, 1).unwrap(); // empty: stays empty
+        d.end_edit().unwrap();
+        let layer = d.layer(top).unwrap();
+        assert_eq!(layer.raster().get(2, 2), 1);
+        assert_eq!(layer.raster().get(10, 10), 0);
     }
 }

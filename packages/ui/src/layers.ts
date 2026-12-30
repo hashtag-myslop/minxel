@@ -513,7 +513,8 @@ export class Layers extends LitElement {
     const target = e.target as Element;
     // The tray's buttons and the name being typed in are theirs. (The eye
     // isn't: a swipe often starts on it, at the row's right end. A tap on
-    // it still reaches it, and `#eye` ignores the click a swipe ends with.)
+    // it still reaches it, and `#faceButton` ignores the click a swipe ends
+    // with. Likewise a group's chevron.)
     if (target.closest(".tray, input")) return;
     const face = target.closest<HTMLElement>(".face");
     const id = Number(face?.closest<HTMLElement>(".row")?.dataset.id);
@@ -697,14 +698,17 @@ export class Layers extends LitElement {
     if (layer.id !== this.active) emit(this, "layer-select", { id: layer.id });
   }
 
-  /** The eye: show or hide the layer, unless this click ends a swipe. */
-  #eye(e: MouseEvent, layer: LayerRow) {
+  /**
+   * A click on a button on the face (the eye, a group's chevron): `act`,
+   * unless this click ends a swipe or drag that started on the button.
+   */
+  #faceButton(e: MouseEvent, act: () => void) {
     e.stopPropagation(); // not a tap on the row
     if (this.#swallowClick && e.detail !== 0) {
       this.#swallowClick = false;
       return;
     }
-    emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible });
+    act();
   }
 
   /** Keys on a row's thumbnail button: move, open or close the tray, rename. */
@@ -818,10 +822,10 @@ export class Layers extends LitElement {
                           quiet
                           icon=${layer.folded ? "collapsed" : "expanded"}
                           label=${layer.folded ? "unfold" : "fold"}
-                          @click=${(e: Event) => {
-                            e.stopPropagation(); // not a select
-                            emit(this, "layer-fold", { id: layer.id, folded: !layer.folded });
-                          }}
+                          @click=${(e: MouseEvent) =>
+                            this.#faceButton(e, () =>
+                              emit(this, "layer-fold", { id: layer.id, folded: !layer.folded }),
+                            )}
                         ></mx-icon-button>`
                       : nothing
                   }
@@ -884,7 +888,10 @@ export class Layers extends LitElement {
                     quiet
                     icon=${layer.visible ? "visible" : "hidden"}
                     label=${layer.visible ? "hide" : "show"}
-                    @click=${(e: MouseEvent) => this.#eye(e, layer)}
+                    @click=${(e: MouseEvent) =>
+                      this.#faceButton(e, () =>
+                        emit(this, "layer-visibility", { id: layer.id, visible: !layer.visible }),
+                      )}
                   ></mx-icon-button>
                 </div>
                 <!-- After the face, so its buttons come next in the tab

@@ -860,7 +860,10 @@ fn validate_deleted_ids(history: &History<LayerOp>, next: u32) -> Result<(), Err
 /// from out-of-range panics.
 ///
 /// A `HashSet` beside the list makes "is this id present?" instant, and the
-/// layer cap keeps each list update small, so even a huge chain replays fast.
+/// layer cap keeps each list update small. Groups' rules, checked between
+/// steps, walk the whole list (about a microsecond per thousand layers), so
+/// they, and the session check, are skipped after a step that only renames,
+/// which can't change either: a file can hold millions of those cheaply.
 fn validate_layers_chain(
     live: &[Entry],
     live_roles: &HashMap<u32, Role>,
@@ -881,6 +884,9 @@ fn validate_layers_chain(
             single => std::slice::from_ref(single),
         };
         replay_layer_ops(ops, &mut ids, &mut present, &mut roles)?;
+        if ops.iter().all(|op| matches!(op, LayerOp::Rename { .. })) {
+            continue; // nothing either check looks at has changed
+        }
         if !whole_session(roles.values()) {
             return Err(BROKEN_SESSION.into());
         }
