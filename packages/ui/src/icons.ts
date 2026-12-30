@@ -42,6 +42,7 @@ import {
   lockOpenSharp,
   removeSharp,
   saveSharp,
+  swapHorizontalSharp,
   trashSharp,
 } from "ionicons/icons";
 
@@ -103,6 +104,8 @@ export const ICONS = {
   redo: svg(arrowRedoSharp),
   save: svg(saveSharp),
   settings: svg(cogSharp),
+  /** Swapping two things (a new drawing's width and height). */
+  swap: svg(swapHorizontalSharp),
   trash: svg(trashSharp),
   undo: svg(arrowUndoSharp),
   unlocked: svg(lockOpenSharp),

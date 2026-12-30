@@ -267,6 +267,7 @@ async function main() {
       width: $("new-width") as HTMLInputElement,
       height: $("new-height") as HTMLInputElement,
       screen: $("new-screen") as HTMLButtonElement,
+      swap: $("new-swap"),
       palette: $("new-palette") as Palette,
       remove: $("new-remove-color"),
       background: $("new-background") as Toggle,

@@ -5,10 +5,13 @@
  * The panel asks for:
  * - **the size**: by default the device's screen in its real pixels
  *   (owner: "true device pixels"), in the way the device is held now. A
- *   "screen" button puts that back after typing another size.
+ *   "screen" button puts that back after typing another size, and ⇄
+ *   swaps width and height.
  * - **the palette**: a copy of the starting palette to edit before
  *   starting (add, change, remove colors), with the same `<mx-palette>` as
- *   the palette panel. (Once palettes can be saved, picking one from the
+ *   the palette panel, in a tile of its own whose title bar holds the
+ *   trash (owner, 2026-12-30: in the panel's title bar it read as
+ *   deleting the drawing). (Once palettes can be saved, picking one from the
  *   library or a file will join it here.)
  * - **a background**, optionally: the drawing then starts with a layer
  *   named "Background" at the bottom, every pixel the selected color,
@@ -148,6 +151,7 @@ export interface NewDrawingElements {
   width: HTMLInputElement;
   height: HTMLInputElement;
   screen: HTMLButtonElement;
+  swap: HTMLElement;
   palette: Palette;
   remove: HTMLElement;
   background: Toggle;
@@ -220,6 +224,10 @@ export class NewDrawingPanel {
     });
     elements.remove.addEventListener("click", () => this.#remove());
     elements.background.addEventListener("switch", () => this.#show());
+    // Width and height trade places (portrait ↔ landscape).
+    elements.swap.addEventListener("click", () => {
+      [elements.width.value, elements.height.value] = [elements.height.value, elements.width.value];
+    });
     elements.screen.onclick = () => {
       const { width, height } = this.#defaults();
       elements.width.value = String(width);
