@@ -145,22 +145,22 @@ touched.
 
 ## Done
 
-| PR     | What                                                               |
-| ------ | ------------------------------------------------------------------ |
-| #1–3   | Document model, WebGL renderer, `.minxel` format and autosave      |
-| #4–5   | Brush engine; pixel-perfect strokes and the pixel grid             |
-| #6–7   | Save/open, indexed PNG export; a library of drawings               |
-| #8–9   | The real interface; the editable hotbar                            |
-| #10    | Layers panel: thumbnails, drag to reorder, rename                  |
-| #11–12 | Brush studio                                                       |
-| #13    | Visual pass                                                        |
-| #14    | Hidden layers can't change                                         |
-| #15    | Brush textures and the texture editor                              |
-| #17    | Library organization: reorder, groups, unused highlighting         |
-| #18    | Editor gestures; two-/three-finger undo/redo                       |
-| #19    | Layer locks (full and alpha)                                       |
-| #20    | Per-history undo controls                                          |
-| #21    | Rotation jitter and scatter                                        |
-| #22–23 | Fill tool; closing gaps in lines                                   |
-| #24    | Split a layer by color                                             |
-| #25–26 | Reference layers; colorize (merged into their stack, not yet main) |
+| PR     | What                                                              |
+| ------ | ----------------------------------------------------------------- |
+| #1–3   | Document model, WebGL renderer, `.minxel` format and autosave     |
+| #4–5   | Brush engine; pixel-perfect strokes and the pixel grid            |
+| #6–7   | Save/open, indexed PNG export; a library of drawings              |
+| #8–9   | The real interface; the editable hotbar                           |
+| #10    | Layers panel: thumbnails, drag to reorder, rename                 |
+| #11–12 | Brush studio                                                      |
+| #13    | Visual pass                                                       |
+| #14    | Hidden layers can't change                                        |
+| #15    | Brush textures and the texture editor                             |
+| #17    | Library organization: reorder, groups, unused highlighting        |
+| #18    | Editor gestures; two-/three-finger undo/redo                      |
+| #19    | Layer locks (full and alpha)                                      |
+| #20    | Per-history undo controls                                         |
+| #21    | Rotation jitter and scatter                                       |
+| #22–23 | Fill tool; closing gaps in lines                                  |
+| #24    | Split a layer by color                                            |
+| #25–27 | Reference layers; colorize (#27 brought the stacked pair to main) |
