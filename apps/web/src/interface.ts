@@ -1407,7 +1407,9 @@ export function createInterface(host: InterfaceHost): Interface {
   let shownUndoButtons: boolean | null = null;
 
   function render() {
-    if (doc.isEditing) return; // nothing changes mid-stroke
+    // Nothing changes mid-stroke. A transform is one edit from start to
+    // done, though, and its bar, buttons and undo change all along.
+    if (doc.isEditing && !transform) return;
     color = usable(color);
     pencilColor = usable(pencilColor);
     const listed = doc.palette();

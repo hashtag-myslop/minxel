@@ -77,4 +77,14 @@ export class PreviewSource implements RenderSource {
   tileView(layerId: number, tile: number) {
     return this.#doc.tileView(layerId, tile);
   }
+  // The selection, for the renderer's ants (passed through as is).
+  get selectionVersion() {
+    return this.#doc.selectionVersion;
+  }
+  selectionMask() {
+    return this.#doc.selectionMask();
+  }
+  get isTransforming() {
+    return this.#doc.isTransforming;
+  }
 }
