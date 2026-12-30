@@ -35,11 +35,12 @@ The order isn't decided: pick from here.
   goes away. The name then becomes a place to drag from, so the drag
   handles can go too.
 - **Duplicate layer.**
+- Merge Layers
+- Layer Groups
 
 ### Fill
 
 - Pattern and texture fills.
-- Filling with a brush.
 - Faster connected fills on big canvases.
 
 ### Palettes
@@ -52,7 +53,7 @@ The order isn't decided: pick from here.
 ### Canvas
 
 - Crop, and uncrop (adding canvas around the drawing).
-- Scale the canvas.
+- Scale the canvas, with focus on perfect pixel scaling intervals
 
 ### Tools
 
