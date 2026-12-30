@@ -34,10 +34,13 @@ import {
 import {
   applyTheme,
   LIGHT_THEME,
+  type Menu,
   noTapZoom,
   type Palette,
+  type Panel,
   TAP_MAX_MOVE,
   TAP_MAX_MS,
+  type Tiles,
   type Toggle,
 } from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
@@ -67,6 +70,7 @@ import {
   saveChoices,
   screenSize,
 } from "./new-drawing";
+import { PaletteLibrary, PaletteLibraryPanel } from "./palette-library";
 import { PreviewSource } from "./preview-source";
 import { Overlay, SelectDrag } from "./selection-tools";
 import { indexedDbTextures } from "./texture-store";
@@ -210,6 +214,7 @@ async function main() {
     startColor: restored?.color ?? pencil ?? 1,
     showLibrary: () => void showLibrary(),
     newDrawing: () => void newDrawing(),
+    openPaletteLibrary: () => palettes.open("drawing"),
     importFile: () => fileInput.click(),
     save: (history) =>
       act(() => {
@@ -304,6 +309,37 @@ async function main() {
   // "new drawing" (the library's button, the drawing menu's item) asks
   // first: size, palette, background (new-drawing.ts). Creating remembers
   // the choices for next time, then switches to the new drawing.
+  // The palette library (palette-library.ts): saved palettes, and palette
+  // files in and out. A browser's first library holds the starting palette.
+  const palettes = new PaletteLibraryPanel(
+    {
+      panel: $("palettes-panel") as Panel,
+      list: $("palettes") as Tiles,
+      importButton: $("palettes-import"),
+      save: $("palettes-save"),
+      remove: $("palettes-delete"),
+      selected: $("palettes-selected"),
+      name: $("palettes-name") as HTMLInputElement,
+      menu: $("palettes-menu") as Menu,
+      fileInput: $("palette-file-input") as HTMLInputElement,
+    },
+    {
+      library: PaletteLibrary.open(localStorage, { name: "starter", colors: START_PALETTE }),
+      core,
+      // "Save" keeps the palette in front: the new drawing's being edited,
+      // or this drawing's (its listed colors), named after the drawing.
+      current: (mode) =>
+        mode === "new drawing"
+          ? { name: "new palette", colors: newDrawingPanel.colors }
+          : { name: meta.name, colors: doc.palette().map((c) => c.color) },
+      useForNewDrawing: (colors) => newDrawingPanel.useColors(colors),
+      download: (bytes, name, type) => download(bytes, name, type),
+      report: (message) => {
+        $("error").textContent = message;
+      },
+    },
+  );
+
   const newDrawingPanel = new NewDrawingPanel(
     {
       panel: $("new-drawing") as HTMLElement & { open: boolean },
@@ -312,6 +348,7 @@ async function main() {
       screen: $("new-screen") as HTMLButtonElement,
       swap: $("new-swap"),
       palette: $("new-palette") as Palette,
+      library: $("new-palette-library"),
       remove: $("new-remove-color"),
       background: $("new-background") as Toggle,
       create: $("new-create") as HTMLButtonElement,
@@ -324,6 +361,8 @@ async function main() {
         saveChoices(localStorage, choices);
         void switchTo(() => addNew(choices));
       },
+      openLibrary: () => palettes.open("new drawing"),
+      onClose: () => palettes.closeFor("new drawing"),
     },
   );
   const newDrawing = () => newDrawingPanel.open(rememberedChoices());

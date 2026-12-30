@@ -13,7 +13,14 @@
 
 // `init` is the generated loader. The named imports are the items marked
 // `#[wasm_bindgen]` in crates/minxel-wasm/src/lib.rs.
-import init, { brushProblem, coreVersion, tipOutline, WasmDocument } from "../wasm/minxel_wasm.js";
+import init, {
+  brushProblem,
+  coreVersion,
+  readPalette,
+  tipOutline,
+  WasmDocument,
+  writePalette,
+} from "../wasm/minxel_wasm.js";
 import type { Brush, TipPoint } from "./brush";
 import { MinxelDocument } from "./document";
 
@@ -95,7 +102,27 @@ export interface MinxelCore {
    * engine wouldn't accept. For tip editors: the exact shape at any zoom.
    */
   tipOutline(points: readonly TipPoint[], pxPerUnit: number): Float64Array;
+  /**
+   * Read a palette file: `.hex`, `.gpl` (GIMP, Aseprite…), `.pal` (JASC)
+   * or a PNG (its distinct colors, in reading order), told apart by their
+   * contents, not the name. Throws a readable error for anything else, or
+   * for more than 255 colors (refused, not cut short).
+   */
+  readPalette(bytes: Uint8Array): PaletteFile;
+  /** A palette file's bytes, in `format`; `name` goes into a `.gpl`. */
+  writePalette(colors: readonly number[], format: PaletteFormat, name: string): Uint8Array;
 }
+
+/** A palette read from a file (`MinxelCore.readPalette`). */
+export interface PaletteFile {
+  /** The name the file gives itself (a `.gpl`'s), or null: use the file's name. */
+  readonly name: string | null;
+  /** `0xRRGGBB` colors, in the file's order: 1 to 255 of them. */
+  readonly colors: number[];
+}
+
+/** The formats palettes are written in (`MinxelCore.writePalette`). */
+export type PaletteFormat = "hex" | "gpl" | "png";
 
 /**
  * What to load the .wasm from. Omit it in browsers: the generated loader finds
@@ -128,6 +155,15 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
       // Packed as x, y, radius for each point: numbers cross to WASM cheaply.
       tipOutline: (points, pxPerUnit) =>
         tipOutline(Float64Array.from(points.flatMap((p) => [p.x, p.y, p.radius ?? 0])), pxPerUnit),
+      readPalette: (bytes) => {
+        const file = readPalette(bytes);
+        try {
+          return { name: file.name ?? null, colors: Array.from(file.colors) };
+        } finally {
+          file.free(); // a WASM object: its memory is freed by hand
+        }
+      },
+      writePalette: (colors, format, name) => writePalette(Float64Array.from(colors), format, name),
     }),
   );
   return loading;

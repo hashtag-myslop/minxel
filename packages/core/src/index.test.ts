@@ -696,6 +696,20 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("reads and writes palette files", () => {
+    const colors = [0x102030, 0xffeedd, 0x000000];
+    for (const format of ["hex", "gpl", "png"] as const) {
+      const bytes = core.writePalette(colors, format, "Mine");
+      const file = core.readPalette(bytes);
+      expect(file.colors).toEqual(colors);
+      expect(file.name).toBe(format === "gpl" ? "Mine" : null);
+    }
+    expect(() => core.readPalette(new TextEncoder().encode("hello"))).toThrow(
+      "can't read palette: line 1",
+    );
+    expect(() => core.writePalette([], "hex", "")).toThrow("1 to 255 colors");
+  });
+
   it("checks brushes without a document", () => {
     expect(core.brushProblem({ tip: [{ x: 0, y: 0, radius: 0.5 }], size: 10 })).toBeNull();
     expect(core.brushProblem({ tip: [], size: 10 })).toContain("1 to 256 points");

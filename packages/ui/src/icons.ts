@@ -25,6 +25,7 @@ import {
   closeSharp,
   cogSharp,
   colorFillSharp,
+  colorPaletteSharp,
   colorWandSharp,
   copySharp,
   createSharp,
@@ -105,6 +106,8 @@ export const ICONS = {
   locked: svg(lockClosedSharp),
   more: svg(ellipsisHorizontalSharp),
   open: svg(folderOpenSharp),
+  /** The palette library: a painter's palette. */
+  palettes: svg(colorPaletteSharp),
   redo: svg(arrowRedoSharp),
   save: svg(saveSharp),
   /** The select tool: the corners of a frame. */
