@@ -1,4 +1,4 @@
-# The `.minxel` file format, version 3
+# The `.minxel` file format, version 4
 
 This is the specification for minxel working files: documents saved with their
 palette, layers and full history. It's written so someone could read or write
@@ -72,7 +72,7 @@ own index, which is how undoing the removal brings them back.
 ```json
 {
   "format": "minxel",
-  "version": 3,
+  "version": 4,
   "width": 512,
   "height": 384,
   "palette": [
@@ -172,6 +172,8 @@ layers entry  = byte tag, then by tag:
                   1  Remove:  varint position
                   2  Move:    varint from, varint to
                   3  Rename:  varint position, string name
+                  4  Group:   varint n (1 or more), then n layers entries,
+                              none of them a Group (version 4 on)
 
 tile entry    = varint n, (varint tile_index, tile slot) × n
                 (tile indices strictly increasing)
@@ -199,14 +201,21 @@ redo with a single copy of the data:
 
 Applying each kind of entry:
 
-| Entry   | Applying it                                                                      | Becomes                       |
-| ------- | -------------------------------------------------------------------------------- | ----------------------------- |
-| palette | swap the stored slot (color, listed, replacement) with palette slot `slot_index` | the slot's previous value     |
-| tile    | swap each stored tile slot with the layer's tile at `tile_index`                 | the tiles' previous contents  |
-| Insert  | insert the stored layer at `position`                                            | Remove at `position`          |
-| Remove  | remove the layer at `position`                                                   | Insert of that layer          |
-| Move    | take the layer at `from`, put it at `to`                                         | Move with `from`/`to` swapped |
-| Rename  | swap the stored name with the name of the layer at `position`                    | the layer's previous name     |
+| Entry   | Applying it                                                                      | Becomes                                 |
+| ------- | -------------------------------------------------------------------------------- | --------------------------------------- |
+| palette | swap the stored slot (color, listed, replacement) with palette slot `slot_index` | the slot's previous value               |
+| tile    | swap each stored tile slot with the layer's tile at `tile_index`                 | the tiles' previous contents            |
+| Insert  | insert the stored layer at `position`                                            | Remove at `position`                    |
+| Remove  | remove the layer at `position`                                                   | Insert of that layer                    |
+| Move    | take the layer at `from`, put it at `to`                                         | Move with `from`/`to` swapped           |
+| Rename  | swap the stored name with the name of the layer at `position`                    | the layer's previous name               |
+| Group   | apply its entries in order, each to the list the one before left                 | each entry's opposite, in reverse order |
+
+A Group is several layer changes taken as one step: splitting a layer by
+color inserts its pieces and removes it, all undone at once. Within a group
+every position is checked as it applies, just as single entries are, and so
+is the layer limit: the list may never hold more than 1000 layers, even for
+a moment in the middle of a group. A group inside a group is refused.
 
 So the most recent undo entry, applied to the current document, gives the
 state before the last action. Deleted layers have no PNG. They live,
@@ -272,3 +281,4 @@ Readers ignore unknown fields.
 | 1       | the first format                                                                                    |
 | 2       | replaced colors: `replacedBy` in the manifest, and the replacement field in palette history entries |
 | 3       | layer locks: `lock` in the manifest's layers, and a lock byte in layer blobs                        |
+| 4       | grouped layers entries (tag 4, Group): one undo step for several layer changes                      |

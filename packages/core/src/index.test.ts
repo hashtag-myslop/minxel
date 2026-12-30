@@ -161,6 +161,29 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("splits a layer by color as one undoable step", () => {
+    const doc = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
+    const source = doc.activeLayer;
+    doc.beginEdit();
+    doc.setPixel(1, 1, 1);
+    doc.setPixel(2, 2, 2);
+    doc.endEdit();
+    const pieces = doc.splitLayerByColor(source);
+    expect(pieces).toHaveLength(2);
+    expect(doc.layers().map((l) => l.id)).toEqual(pieces);
+    expect(doc.layers()[0]?.name).toBe("Layer 1 #222034");
+    expect(doc.activeLayer).toBe(pieces[0]);
+    doc.undo({ kind: "layers" });
+    expect(doc.layers().map((l) => l.id)).toEqual([source]);
+    // One color: nothing to split.
+    doc.undo({ kind: "layer", layerId: source });
+    doc.beginEdit();
+    doc.setPixel(1, 1, 1);
+    doc.endEdit();
+    expect(doc.splitLayerByColor(source)).toEqual([]);
+    doc.dispose();
+  });
+
   it("leaves a hidden layer alone: no drawing, undo or redo", () => {
     const doc = newDoc();
     doc.beginEdit();

@@ -47,11 +47,11 @@ pixels, where its precision is invisible):
 
 A document has several independent history **chains**:
 
-| Chain         | Records                                          | Count         |
-| ------------- | ------------------------------------------------ | ------------- |
-| layer chain   | pixel edits to that layer                        | one per layer |
-| palette chain | adding, recoloring and removing palette colors   | one           |
-| layers chain  | structural operations: add, delete, move, rename | one           |
+| Chain         | Records                                                          | Count         |
+| ------------- | ---------------------------------------------------------------- | ------------- |
+| layer chain   | pixel edits to that layer                                        | one per layer |
+| palette chain | adding, recoloring and removing palette colors                   | one           |
+| layers chain  | structural operations: add, delete, move, rename, split by color | one           |
 
 - **Each chain is undone by its own controls (owner, 2026-12-28).** Undo and
   redo name the chain they act on (`Document::undo(chain)`). The app gives
@@ -580,16 +580,53 @@ freely (only the golden hashes need updating).
     with 8 layers, about 1.8 s), and "every pixel" is a plain scan, about
     5× faster than a connected fill. A fill that changes nothing snapshots
     no tiles for history;
+- **Split a layer by color (owner, 2026-12-29; built 2026-12-29).** The
+  layers panel's ⋯ → "split by color" puts one layer per color in the
+  selected layer's place (`Document::split_layer_by_color`): each holds
+  just that color's pixels, so it can be alpha-locked and painted alone.
+  The way colorize's flats become separate layers, but useful for anything,
+  so it's its own action. Details:
+  - colors as they _show_: a removed color replaced by another goes with
+    that one (its pixels keep their own index, so palette undo still
+    works); pixels replaced by transparency show nothing and are left out;
+  - pieces in palette order from the bottom, named after the layer and
+    their color ("Lines #1a1c2c"), with its visibility and lock and new,
+    empty histories; the bottom piece is selected if the layer was;
+  - **one step on the layers chain**: a new grouped entry
+    (`LayerOp::Group`, the pieces inserted, then the layer removed; the
+    way back is each inverse in reverse order). Undo brings the layer back
+    whole, history and all, and selects it. Saved as format version 4;
+  - a layer of fewer than two colors has nothing to split: nothing
+    changes, and the app says so;
+  - **limits**: the pieces go in before the layer comes out, so there must
+    be room for all of them and it at once (the layer limit holds inside
+    a group too: loading checks every entry). And each painted tile
+    becomes a tile per color in it, so a noisy or dithered layer could
+    take up to 255 times its memory; a split making more than
+    `MAX_SPLIT_TILES` (256 MiB of tiles) is refused before anything is
+    made. Flats split whole even at 8192².
 - **Later for fill (roadmap):**
   - **flat colors behind lineart (owner, 2026-12-28)**, something like
     Krita's Colorize mask: mark regions of a lineart layer roughly with a
     few colors, and get the flats filled behind it at once, closing small
-    gaps, as **a number of separate layers of flat color**;
+    gaps, as **a number of separate layers of flat color**. Planned
+    (owner, 2026-12-29) as reference layers (lineart the fill sees) and a
+    colorize tool: hint and blocker layers (highlighted as temporary),
+    previewed before applying, flats meeting under the lines with no
+    empty pixels, unmarked areas in palette colors (never new ones) that
+    differ where they touch, small specks merged, gap closing available;
+    then split by color;
   - filling with a texture or a brush;
   - faster connected fills on big canvases (reading tile rows directly,
     rather than pixel by pixel);
   - tool options: a shared segmented control (packages/ui) with arrow-key
     moves between choices, once a second tool has options.
+- **Layers (owner, 2026-12-29):** duplicate a layer.
+- **Palettes (owner, 2026-12-29):** a palette library; importing and
+  exporting palettes; and a palette swap: bring a palette into an existing
+  drawing and remap its colors to the new palette.
+- **Canvas (owner, 2026-12-29):** crop, uncrop (adding canvas around the
+  drawing), and scaling the canvas.
 - **Select and transform tools (owner, 2026-12-28).** Selecting part of a
   layer, and moving, scaling, rotating or flipping what's selected (or a
   whole layer). To design: how a selection is shown and stored, whether a

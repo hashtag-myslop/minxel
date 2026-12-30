@@ -655,6 +655,54 @@ fn rejects_inconsistent_manifests() {
 }
 
 #[test]
+fn a_split_layer_saves_as_one_step() {
+    // Splitting is a group of layers-chain entries: it must load, undo in
+    // one step (the original back, with its history), and redo.
+    let mut d = Document::new(150, 90, &[INK, RED]).unwrap();
+    stroke(&mut d, (0, 0), (149, 89), 1);
+    stroke(&mut d, (0, 89), (149, 0), 2);
+    let source = d.active_layer();
+    let pieces = d.split_layer_by_color(source).unwrap();
+    let mut loaded = round_trip(&d);
+    assert_same(&d, &loaded);
+    assert!(loaded.undo(Chain::Layers).unwrap());
+    assert_eq!(loaded.layers().len(), 1);
+    assert_eq!(loaded.active_layer(), source);
+    assert!(loaded.undo(Chain::Layer(source)).unwrap());
+    // And the undone split (now on the redo stack) saves too.
+    let mut again = round_trip(&loaded);
+    assert!(again.redo(Chain::Layer(source)).unwrap());
+    assert!(again.redo(Chain::Layers).unwrap());
+    assert_eq!(again.layers().len(), 2);
+    assert_eq!(again.active_layer(), pieces[0]);
+}
+
+#[test]
+fn nested_or_empty_layer_groups_are_refused() {
+    let mut d = Document::new(16, 16, &[INK]).unwrap();
+    let nested = LayerOp::Group(vec![LayerOp::Group(vec![LayerOp::Move { from: 0, to: 0 }])]);
+    d.layers_history = History::from_stacks(vec![nested], vec![]);
+    let why = load_error(&d.to_bytes().unwrap());
+    assert!(why.contains("a layer group inside a group"), "{why}");
+    d.layers_history = History::from_stacks(vec![LayerOp::Group(vec![])], vec![]);
+    let why = load_error(&d.to_bytes().unwrap());
+    assert!(why.contains("empty layer group"), "{why}");
+}
+
+#[test]
+fn a_group_whose_steps_go_out_of_range_is_refused() {
+    // Each entry of a group is checked where it applies, as single ones are.
+    let mut d = Document::new(16, 16, &[INK]).unwrap();
+    let group = LayerOp::Group(vec![
+        LayerOp::Move { from: 0, to: 0 },
+        LayerOp::Remove { index: 0 }, // would empty the list
+    ]);
+    d.layers_history = History::from_stacks(vec![group], vec![]);
+    let why = load_error(&d.to_bytes().unwrap());
+    assert!(why.contains("layers undo history"), "{why}");
+}
+
+#[test]
 fn rejects_impossible_layer_history() {
     // A layers-chain entry pointing past the end of the layer list would make
     // undo panic. Loading must catch it.

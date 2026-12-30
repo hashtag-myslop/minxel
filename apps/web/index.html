@@ -265,6 +265,8 @@
     /* Wider by a lock button (and its gap), so layer names keep their room.
        (Still fits beside the side bar on a 360 px phone.) */
     #layers-panel { width: 304px; }
+    /* The selected layer's actions (⋯ in the title bar), over the list. */
+    #layer-menu { margin-bottom: var(--mx-gap); }
 
     /* ----- the armed tool's options: a bar beside the right one ----- */
     .tool-options {
@@ -772,6 +774,10 @@
     <mx-icon-button slot="actions" id="layers-redo" class="history" icon="redo" quiet label="redo layer change"></mx-icon-button>
     <mx-icon-button slot="actions" id="add-layer" icon="add" quiet label="add layer"></mx-icon-button>
     <mx-icon-button slot="actions" id="delete-layer" icon="trash" quiet label="delete layer"></mx-icon-button>
+    <!-- The selected layer's other actions (split by color; duplicate and
+         more later), shown over the list (interface.ts). -->
+    <mx-icon-button slot="actions" id="layer-more" icon="more" quiet label="layer actions"></mx-icon-button>
+    <mx-menu id="layer-menu" hidden></mx-menu>
     <mx-layers id="layers"></mx-layers>
   </mx-panel>
 

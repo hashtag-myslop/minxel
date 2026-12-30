@@ -679,6 +679,30 @@ export function createInterface(host: InterfaceHost): Interface {
     act(() => doc.renameLayer(id, name));
   });
   el("add-layer").onclick = () => act(() => doc.addLayer());
+  // The selected layer's other actions: ⋯ shows them over the list, and
+  // choosing one (or ⋯ again) puts them away.
+  const layerMenu = el<Menu>("layer-menu");
+  // Closing the panel puts the menu away too (it's for that moment's layer).
+  new MutationObserver(() => {
+    if (!panels.layers.open) layerMenu.hidden = true;
+  }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
+  layerMenu.items = [{ id: "split", label: "split by color", icon: "layers" }];
+  el("layer-more").onclick = () => {
+    layerMenu.hidden = !layerMenu.hidden;
+  };
+  layerMenu.addEventListener("choose", (e) => {
+    const { id } = (e as CustomEvent<{ id: string }>).detail;
+    layerMenu.hidden = true;
+    // One layer per color, in its place (one undo step in the layers
+    // history). A layer of one color has nothing to split: say so.
+    if (id === "split") {
+      act(() => {
+        if (doc.splitLayerByColor(doc.activeLayer).length === 0) {
+          throw new Error("nothing to split: the layer has fewer than two colors");
+        }
+      });
+    }
+  });
   /**
    * The open delete question's layer, and the layer list it was asked
    * about. If either changes before it's answered (another layer selected,

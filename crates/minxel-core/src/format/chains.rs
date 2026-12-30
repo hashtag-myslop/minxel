@@ -17,6 +17,9 @@
 //!                  1 Remove: position
 //!                  2 Move:   from, to
 //!                  3 Rename: position, name
+//!                  4 Group:  count (1 or more), then that many entries,
+//!                            each one of the above but a Group (never
+//!                            nested). Format version 4 on.
 //! tile entry   = count, (tile index, tile slot)…    (tile indices strictly increasing)
 //! tile slot    = 0 (empty)  |  1 followed by 4096 palette-index bytes
 //! layer blob   = id, name, visible, lock, raster, tile chain
@@ -82,6 +85,7 @@ const INSERT: u8 = 0;
 const REMOVE: u8 = 1;
 const MOVE: u8 = 2;
 const RENAME: u8 = 3;
+const GROUP: u8 = 4;
 
 // ----- encoding ---------------------------------------------------------------
 // Generic over `W: Write`, so the same code can write into a Vec (tests) or
@@ -167,6 +171,13 @@ fn write_layer_op<W: Write>(w: &mut Writer<W>, op: &LayerOp) {
             w.u8(RENAME);
             w.len(*index);
             w.str(name);
+        }
+        LayerOp::Group(ops) => {
+            w.u8(GROUP);
+            w.len(ops.len());
+            for op in ops {
+                write_layer_op(w, op);
+            }
         }
     }
 }
@@ -317,9 +328,35 @@ fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error
 }
 
 fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result<LayerOp, Error> {
+    read_layer_op_in(r, bounds, budget, false)
+}
+
+/// One layers-chain entry; `in_group` when it's inside a group, where
+/// another group is refused (groups are never nested, so reading one is
+/// never deeper than this).
+fn read_layer_op_in(
+    r: &mut Reader,
+    bounds: &Bounds,
+    budget: &mut Budget,
+    in_group: bool,
+) -> Result<LayerOp, Error> {
     // Positions are range-checked later by replaying the whole chain (see
     // `validate_layers_chain` in the parent module).
     Ok(match r.u8()? {
+        GROUP if !in_group && bounds.version >= 4 => {
+            // Each entry takes at least a byte, which caps the count; the
+            // list grows only as entries are really read (`read_chain`).
+            let count = r.len(r.remaining())?;
+            if count == 0 {
+                return Err(Error::InvalidFile("history: empty layer group".into()));
+            }
+            let mut ops = Vec::new();
+            for _ in 0..count {
+                let op = read_layer_op_in(r, bounds, budget, true)?;
+                push_charged(&mut ops, op, budget)?;
+            }
+            LayerOp::Group(ops)
+        }
         INSERT => {
             let index = r.len(usize::MAX)?;
             budget.charge(size_of::<Layer>(), "deleted layers")?;
@@ -339,6 +376,11 @@ fn read_layer_op(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Result
             index: r.len(usize::MAX)?,
             name: read_name(r, budget)?,
         },
+        GROUP if in_group => {
+            return Err(Error::InvalidFile(
+                "history: a layer group inside a group".into(),
+            ));
+        }
         tag => {
             return Err(Error::InvalidFile(format!(
                 "history: unknown layer operation {tag}"
