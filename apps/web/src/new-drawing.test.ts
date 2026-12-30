@@ -86,8 +86,8 @@ describe("cleanChoices", () => {
 describe("the background and the pencil", () => {
   it("fills the background with the selected color, if wanted", () => {
     expect(backgroundOf({ ...defaults, background: true, selected: 1 })).toBe(1);
-    expect(backgroundOf({ ...defaults, background: false, selected: 1 })).toBe(0);
-    // Transparent selected: no background.
+    expect(backgroundOf({ ...defaults, background: false, selected: 1 })).toBe(null);
+    // Transparent selected: an empty "Background" layer.
     expect(backgroundOf({ ...defaults, background: true, selected: 0 })).toBe(0);
   });
   it("starts the pencil on the last color, unless that's the background", () => {
@@ -95,5 +95,6 @@ describe("the background and the pencil", () => {
     expect(pencilFor({ ...defaults, background: true, selected: 2 })).toBe(1);
     expect(pencilFor({ ...defaults, background: true, selected: 1 })).toBe(2);
     expect(pencilFor({ ...defaults, colors: [0x123456], background: true, selected: 1 })).toBe(1);
+    expect(pencilFor({ ...defaults, background: true, selected: 0 })).toBe(2);
   });
 });

@@ -20,7 +20,10 @@ The reasoning and details behind each item live elsewhere:
 Anything you think of goes here first, no sorting needed. We'll move items
 into a section when we pick them up.
 
--
+- palette colors mappable to hotbar
+- separate "paint with alpha" and "eraser" behavior
+  - paint with alpha uses the current drawing brush
+  - the eraser remembers whatever brush you've chosen to use as the eraser, independent of the current drawing brush
 
 ---
 
@@ -97,7 +100,7 @@ from the library.
 ## Waiting on a decision
 
 - **Merging a group:** the result isn't a reference layer, even if a layer
-  in it was. Should it be?
+  in it was. Should it be? - only if ALL merged layers are reference layers
 - **Brush lists:** draw textured brush samples bigger, so the texture
   shows?
 

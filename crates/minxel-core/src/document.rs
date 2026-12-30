@@ -304,9 +304,10 @@ impl Document {
 
     /// `new`, with a background: a layer named "Background" at the bottom,
     /// every pixel palette index `background` (1-based, as everywhere: one
-    /// of `colors`), under the empty "Layer 1", which is selected. Part of
-    /// the starting state, like the colors: not in history. Refused for an
-    /// index that isn't one of `colors` (`NoSuchColor`).
+    /// of `colors`; 0, transparent, leaves it empty, a layer ready to paint
+    /// a background on: owner, 2026-12-30), under the empty "Layer 1",
+    /// which is selected. Part of the starting state, like the colors: not
+    /// in history. Refused for an index past `colors` (`NoSuchColor`).
     pub fn with_background(
         width: u32,
         height: u32,
@@ -314,7 +315,7 @@ impl Document {
         background: u8,
     ) -> Result<Self, Error> {
         let mut doc = Self::new(width, height, colors)?;
-        if background == 0 || background as usize > colors.len() {
+        if background as usize > colors.len() {
             return Err(Error::NoSuchColor(background));
         }
         let id = LayerId(doc.next_layer_id);
@@ -2253,13 +2254,15 @@ mod tests {
         // Adding a layer gets a fresh id.
         let next = d.add_layer().unwrap();
         assert!(next != bg && next != top);
-        // Only one of the colors.
-        for bad in [0, 3] {
-            assert_eq!(
-                Document::with_background(10, 10, &[INK, RED], bad).err(),
-                Some(Error::NoSuchColor(bad))
-            );
-        }
+        // Only one of the colors, or transparent: an empty "Background".
+        assert_eq!(
+            Document::with_background(10, 10, &[INK, RED], 3).err(),
+            Some(Error::NoSuchColor(3))
+        );
+        let empty = Document::with_background(100, 80, &[INK, RED], 0).unwrap();
+        assert_eq!(empty.layers()[0].name(), "Background");
+        let r = empty.layers()[0].raster();
+        assert!((0..r.tile_count()).all(|t| r.tile(t).is_none()), "no tiles");
     }
 
     /// Draw one pixel at (x, y) as its own stroke on the active layer.

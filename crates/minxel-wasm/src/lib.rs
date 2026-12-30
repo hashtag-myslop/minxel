@@ -218,7 +218,8 @@ impl WasmDocument {
     }
 
     /// Like the constructor, starting with a "Background" layer filled with
-    /// palette index `background` (1 = the first of `colors`). See
+    /// palette index `background` (1 = the first of `colors`; 0 leaves it
+    /// empty). See
     /// `Document::with_background`.
     #[wasm_bindgen(js_name = withBackground)]
     pub fn with_background(

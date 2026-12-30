@@ -16,7 +16,9 @@
  * - **a background**, optionally: the drawing then starts with a layer
  *   named "Background" at the bottom, every pixel the selected color,
  *   under the usual empty "Layer 1". Palette-based drawings can only be
- *   painted in palette colors, so the background is one of them.
+ *   painted in palette colors, so the background is one of them; white,
+ *   the first, is selected to start with. With transparent selected the
+ *   layer is just empty, already named, ready to paint a background on.
  *
  * Choices are remembered in this browser for the next new drawing.
  *
@@ -104,9 +106,12 @@ export function cleanChoices(stored: unknown, defaults: NewDrawingChoices): NewD
   };
 }
 
-/** The background's palette index for `choices`, or 0 for none. */
-export function backgroundOf(choices: NewDrawingChoices): number {
-  return choices.background ? choices.selected : 0;
+/**
+ * The background's palette index for `choices` (0, transparent: an empty
+ * "Background" layer), or null for no background layer.
+ */
+export function backgroundOf(choices: NewDrawingChoices): number | null {
+  return choices.background ? choices.selected : null;
 }
 
 /**
@@ -126,7 +131,7 @@ export function createDrawing(core: MinxelCore, choices: NewDrawingChoices): Min
     width: choices.width,
     height: choices.height,
     colors: choices.colors,
-    ...(background !== 0 ? { background } : {}),
+    ...(background !== null ? { background } : {}),
   });
 }
 
@@ -223,7 +228,9 @@ export class NewDrawingPanel {
       this.#add(color);
     });
     elements.remove.addEventListener("click", () => this.#remove());
-    elements.background.addEventListener("switch", () => this.#show());
+    // (Transparent selected: the "Background" layer starts empty, ready
+    // to paint one on. Owner, 2026-12-30: no special case for it.)
+    elements.background.label = "start with a background layer in the selected color";
     // Width and height trade places (portrait ↔ landscape).
     elements.swap.addEventListener("click", () => {
       [elements.width.value, elements.height.value] = [elements.height.value, elements.width.value];
@@ -306,10 +313,5 @@ export class NewDrawingPanel {
     const el = this.#el;
     el.palette.colors = this.#colors.map((color, i): Swatch => ({ index: i + 1, color }));
     el.remove.toggleAttribute("disabled", el.palette.active < 1 || this.#colors.length <= 1);
-    // A transparent background is no background: say so.
-    el.background.label =
-      el.palette.active === 0
-        ? "background: select a color for it"
-        : "fill a background with the selected color";
   }
 }

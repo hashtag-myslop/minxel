@@ -73,7 +73,8 @@ const START_PALETTE = [
 /**
  * What a new drawing starts with until the "new drawing" panel is used
  * (new-drawing.ts; after that, what it was last given): the screen's size
- * in its own pixels, the starting palette, no background, black selected.
+ * in its own pixels, the starting palette, no background, white selected
+ * (a solid color, ready for a background; the pencil starts on black).
  */
 function defaultChoices(): NewDrawingChoices {
   const landscape = window.innerWidth > window.innerHeight;
@@ -81,7 +82,7 @@ function defaultChoices(): NewDrawingChoices {
     ...screenSize(window.screen, window.devicePixelRatio, landscape),
     colors: START_PALETTE,
     background: false,
-    selected: START_PALETTE.length,
+    selected: 1,
   };
 }
 

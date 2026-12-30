@@ -296,11 +296,13 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
     own (owner, 2026-12-30): a slim "palette" title bar whose trash removes
     the selected color (never the last), then the palette panel's swatches
     and editor (always open, for the selected color);
-  - **fill a background with the selected color**: the drawing then
-    starts with a "Background" layer at the bottom, every pixel that
+  - **start with a background layer in the selected color**: the drawing
+    then starts with a "Background" layer at the bottom, every pixel that
     color, under the empty "Layer 1" (`Document::with_background`: the
     starting state, not undoable). Palette drawings paint in palette
-    colors, so the background is one;
+    colors, so the background is one; white, the first, is selected to
+    start with. Transparent selected gives an empty "Background" layer,
+    already named (owner, 2026-12-30: no special case);
   - **cancel · create**. Creating remembers the choices in this browser
     for the next new drawing (and a first visit's); the pencil starts on
     the last color, or the first if the last is the background.

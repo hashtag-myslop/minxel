@@ -56,9 +56,9 @@ export interface NewDocumentOptions {
   colors?: readonly number[];
   /**
    * Start on a background: a "Background" layer at the bottom, filled with
-   * this palette index (1 = the first of `colors`), under the empty
-   * "Layer 1". Left out: just the empty layer. Part of the starting state,
-   * not history.
+   * this palette index (1 = the first of `colors`; 0, transparent, leaves
+   * it empty), under the empty "Layer 1". Left out: just the empty layer.
+   * Part of the starting state, not history.
    */
   background?: number;
 }
