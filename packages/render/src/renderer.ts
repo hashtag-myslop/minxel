@@ -769,3 +769,20 @@ export class Renderer {
     this.#createResources();
   };
 }
+
+/**
+ * The longest document side this device's GPU can draw: its largest
+ * texture (each layer is one texture the whole document's size; the
+ * `Renderer` refuses anything bigger). For hosts offering canvas sizes,
+ * so they never offer one that can't be shown. Asks a throwaway WebGL2
+ * context, then gives it back; 2048 (WebGL2's guaranteed minimum) if none
+ * can be had.
+ */
+export function maxTextureSide(): number {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  if (!gl) return 2048;
+  const size = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+  // Browsers cap live contexts (about 16): free this one now.
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return size;
+}

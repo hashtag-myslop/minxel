@@ -23,8 +23,23 @@ import {
   randomSeed,
   type StrokeSample,
 } from "@minxel/core";
-import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
-import { applyTheme, LIGHT_THEME, noTapZoom, TAP_MAX_MOVE, TAP_MAX_MS } from "@minxel/ui";
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  maxTextureSide,
+  type Point,
+  Renderer,
+  type ViewState,
+} from "@minxel/render";
+import {
+  applyTheme,
+  LIGHT_THEME,
+  noTapZoom,
+  type Palette,
+  TAP_MAX_MOVE,
+  TAP_MAX_MS,
+  type Toggle,
+} from "@minxel/ui";
 import { BrushLibrary } from "./brush-library";
 import { createInterface, drawingHistory } from "./interface";
 import {
@@ -42,6 +57,16 @@ import {
   setCurrent,
 } from "./library-store";
 import { renderLibrary } from "./library-view";
+import {
+  createDrawing,
+  loadChoices,
+  MAX_SIDE,
+  type NewDrawingChoices,
+  NewDrawingPanel,
+  pencilFor,
+  saveChoices,
+  screenSize,
+} from "./new-drawing";
 import { PreviewSource } from "./preview-source";
 import { indexedDbTextures } from "./texture-store";
 
@@ -52,10 +77,38 @@ const AUTOSAVE_DELAY_MS = 1000;
 const START_PALETTE = [
   0xffffff, 0xf5c86e, 0xe67d55, 0xbe3228, 0x64734b, 0x4b4678, 0x3c2837, 0x000000,
 ];
-/** The pencil's starting palette index: black, the last START_PALETTE entry. */
-const DEFAULT_COLOR = 8;
-const WIDTH = 512;
-const HEIGHT = 384;
+
+/**
+ * The longest side a new drawing may have here: the engine's limit, or the
+ * GPU's if smaller (many phones stop at 4096). Bigger couldn't be shown: the
+ * renderer refuses it, and the app wouldn't start. Asked once.
+ */
+let gpuMaxSide: number | undefined;
+function maxSide(): number {
+  gpuMaxSide ??= Math.min(MAX_SIDE, maxTextureSide());
+  return gpuMaxSide;
+}
+
+/** The remembered new-drawing choices (new-drawing.ts), fit for this device. */
+function rememberedChoices(): NewDrawingChoices {
+  return loadChoices(localStorage, defaultChoices(), maxSide());
+}
+
+/**
+ * What a new drawing starts with until the "new drawing" panel is used
+ * (new-drawing.ts; after that, what it was last given): the screen's size
+ * in its own pixels, the starting palette, no background, white selected
+ * (a solid color, ready for a background; the pencil starts on black).
+ */
+function defaultChoices(): NewDrawingChoices {
+  const landscape = window.innerWidth > window.innerHeight;
+  return {
+    ...screenSize(window.screen, window.devicePixelRatio, landscape, maxSide()),
+    colors: START_PALETTE,
+    background: false,
+    selected: 1,
+  };
+}
 
 /** Look up an element by id. Throws early and clearly if the HTML changes. */
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -73,7 +126,7 @@ async function main() {
   onStorageNotice((text) => {
     $("notice").textContent = text;
   });
-  const { doc, meta, restored, problem, autosaveOff } = await openLibrary(core);
+  const { doc, meta, restored, pencil, problem, autosaveOff } = await openLibrary(core);
   // The brush library: brushes and tips in localStorage, textures in
   // IndexedDB (texture-store.ts), loaded before the interface needs them.
   const brushLibrary = await BrushLibrary.open(core, localStorage, indexedDbTextures);
@@ -138,7 +191,7 @@ async function main() {
     renderer,
     source,
     act,
-    startColor: restored?.color ?? DEFAULT_COLOR,
+    startColor: restored?.color ?? pencil ?? 1,
     showLibrary: () => void showLibrary(),
     newDrawing: () => void newDrawing(),
     importFile: () => fileInput.click(),
@@ -220,17 +273,42 @@ async function main() {
     return entry.id;
   }
 
-  /** Add a new blank drawing to the library and return its id. */
-  async function addBlank() {
-    const blank = newDocument(core);
+  /** Add a new drawing, as `choices` describe, to the library and return its id. */
+  async function addNew(choices: NewDrawingChoices) {
+    const fresh = createDrawing(core, choices);
     try {
       const name = nextDrawingName(await listDocs());
-      return await addToLibrary(blank, name, blank.save(), DEFAULT_COLOR);
+      return await addToLibrary(fresh, name, fresh.save(), pencilFor(choices));
     } finally {
-      blank.dispose();
+      fresh.dispose();
     }
   }
-  const newDrawing = () => switchTo(addBlank);
+  // "new drawing" (the library's button, the drawing menu's item) asks
+  // first: size, palette, background (new-drawing.ts). Creating remembers
+  // the choices for next time, then switches to the new drawing.
+  const newDrawingPanel = new NewDrawingPanel(
+    {
+      panel: $("new-drawing") as HTMLElement & { open: boolean },
+      width: $("new-width") as HTMLInputElement,
+      height: $("new-height") as HTMLInputElement,
+      screen: $("new-screen") as HTMLButtonElement,
+      swap: $("new-swap"),
+      palette: $("new-palette") as Palette,
+      remove: $("new-remove-color"),
+      background: $("new-background") as Toggle,
+      create: $("new-create") as HTMLButtonElement,
+      cancel: $("new-cancel") as HTMLButtonElement,
+    },
+    {
+      maxSide: maxSide(),
+      defaults: defaultChoices,
+      onCreate: (choices) => {
+        saveChoices(localStorage, choices);
+        void switchTo(() => addNew(choices));
+      },
+    },
+  );
+  const newDrawing = () => newDrawingPanel.open(rememberedChoices());
   $("library-new").onclick = newDrawing;
 
   // The library screen. Its buttons act on the stored drawings; for the open
@@ -299,12 +377,13 @@ async function main() {
           return;
         }
         // Deleting the open drawing: move to the most recent other one that
-        // opens, or a new blank one if there's none. (Not through
-        // `switchTo`, which would save the drawing being deleted.)
+        // opens, or a new blank one if there's none (as the remembered
+        // new-drawing choices make them). (Not through `switchTo`, which
+        // would save the drawing being deleted.)
         discarding = true;
         await deleteDoc(entry.id);
         const next = (await listDocs()).find((d) => !d.problem);
-        await setCurrent(next ? next.id : await addBlank());
+        await setCurrent(next ? next.id : await addNew(rememberedChoices()));
         location.reload();
       } catch (error) {
         discarding = autosaveOff;
@@ -417,6 +496,9 @@ async function main() {
     // Not while the library covers the drawing (or it's being left): an
     // undo there would change a drawing the user can't see.
     if (switching || !library.classList.contains("hidden") || ui.busy) return;
+    // Nor while a new drawing is being set up: its panel takes the keys
+    // (typing sizes, Escape to close).
+    if (newDrawingPanel.isOpen) return;
     // Not while typing (a layer name, a slider value): those keys are text.
     // The field may be inside a component's shadow DOM, where `e.target` is
     // only the component, so look at the event's real origin.
@@ -936,9 +1018,13 @@ async function main() {
   tick();
 }
 
-/** A new blank document, as the harness starts them. */
-function newDocument(core: MinxelCore): MinxelDocument {
-  return core.createDocument({ width: WIDTH, height: HEIGHT, colors: START_PALETTE });
+/**
+ * A drawing to start with when there's none to open (a first visit), made
+ * from the remembered new-drawing choices, and its pencil's palette index.
+ */
+function startingDrawing(core: MinxelCore): { doc: MinxelDocument; pencil: number } {
+  const choices = rememberedChoices();
+  return { doc: createDrawing(core, choices), pencil: pencilFor(choices) };
 }
 
 /**
@@ -951,6 +1037,8 @@ async function openLibrary(core: MinxelCore): Promise<{
   /** The open drawing's library entry (kept up to date by autosave). */
   meta: DocMeta;
   restored?: DocData;
+  /** For a new drawing (nothing restored): the pencil's palette index. */
+  pencil?: number;
   problem?: string;
   /** True if autosave must stay off: the library couldn't be read. */
   autosaveOff: boolean;
@@ -1004,21 +1092,21 @@ async function openLibrary(core: MinxelCore): Promise<{
     // The storage itself failed. The drawings may well still be there, so
     // start blank but don't write anything.
     return {
-      doc: newDocument(core),
+      ...startingDrawing(core),
       meta: entryFor("Drawing (not saved)"),
       problem: `couldn't read the library (${message(error)}); autosave is off for this visit`,
       autosaveOff: true,
     };
   }
   // Nothing to open (first visit, or none would open): a new drawing.
-  const doc = newDocument(core);
+  const { doc, pencil } = startingDrawing(core);
   const meta = entryFor(nextDrawingName(docs));
   try {
     const bytes = doc.save();
     meta.size = bytes.length;
     meta.thumbnail = doc.thumbnail();
     meta.thumbnailAt = meta.savedAt;
-    await saveDoc(meta, { bytes, color: DEFAULT_COLOR });
+    await saveDoc(meta, { bytes, color: pencil });
     await setCurrent(meta.id);
   } catch (error) {
     problems.push(`couldn't store the new drawing (${message(error)})`);
@@ -1026,6 +1114,7 @@ async function openLibrary(core: MinxelCore): Promise<{
   return {
     doc,
     meta,
+    pencil,
     ...(problems.length ? { problem: problems.join("; ") } : {}),
     autosaveOff: false,
   };

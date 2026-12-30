@@ -296,6 +296,10 @@
     }
     .segments button[aria-checked="true"],
     .segments button[aria-pressed="true"] { background: var(--mx-slate); color: var(--mx-sky); }
+    /* A choice that can't be made now (fill's "reference" with no reference
+       layer): faint, and taps go nowhere. */
+    .segments button:disabled { opacity: 0.4; cursor: default; }
+    mx-toggle[inert] { opacity: 0.4; }
     /* Joined buttons that aren't a choice (colorize's apply · cancel) stand
        apart by a hairline. */
     .segments button + button:not([role]) { border-left: 1px solid var(--mx-slate); }
@@ -312,6 +316,62 @@
       font-size: 11px;
       color: var(--mx-slate);
     }
+
+    /* ----- a new drawing's choices (src/new-drawing.ts): one panel in the
+       middle of the window, over everything, the library included ----- */
+    #new-drawing {
+      left: 50%;
+      right: auto;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: min(320px, calc(100vw - 12px));
+      max-height: calc(100vh - 24px);
+      z-index: 20;
+    }
+    .new-size {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      padding: 8px;
+      --mx-tap: 34px;
+    }
+    /* A side: its name small, above its field. */
+    .new-side {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-family: var(--mx-font-small);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mx-slate);
+    }
+    .new-size input {
+      width: 5.5em;
+      font: inherit;
+      font-size: 16px; /* 16 px or more: iOS doesn't zoom the page to type */
+      padding: 4px 6px;
+      border: 1px solid var(--mx-slate);
+      background: var(--mx-paper);
+      color: var(--mx-text-strong);
+    }
+    .new-size .segments { margin-left: auto; }
+    /* The palette's tile: a slim title bar of its own (like a panel's),
+       the swatches and editor below on the panel's glass (a white swatch
+       would vanish on paper), outlined in the title bar's color. */
+    .new-tile { margin: 0 8px; outline: 1px solid var(--mx-title); }
+    .new-tile header {
+      display: flex;
+      align-items: center;
+      background: var(--mx-title);
+      --mx-tap: 28px;
+    }
+    .new-tile h3 { flex: 1; margin: 0; padding: 0 8px; font-size: 13px; font-weight: 700; color: var(--mx-text-strong); }
+    #new-palette { padding: 6px; }
+    #new-background { margin-top: 4px; }
+    .new-actions { margin: 8px; justify-content: flex-end; border: none; gap: 0; }
+    .new-actions button { border: 1px solid var(--mx-slate); height: 30px; font-size: 13px; padding: 0 14px; }
+    .new-actions button + button { border-left: none; }
+    #new-create { background: var(--mx-slate); color: var(--mx-sky); }
 
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
@@ -862,6 +922,35 @@
     <!-- Areas with no hint smaller than this merge into their neighbors
          (hatching, tiny gaps between strokes). -->
     <mx-range id="colorize-specks" label="merge specks under" min="0" max="256" step="1" unit="px"></mx-range>
+  </mx-panel>
+
+  <!-- A new drawing (src/new-drawing.ts): its size (the screen's, in its
+       own pixels, unless changed), a palette to start from (a copy of the
+       starting one, to edit), and optionally a background in the selected
+       color. Opened by "new drawing" in the library and the drawing menu. -->
+  <mx-panel id="new-drawing" heading="new drawing">
+    <!-- The size: each side labelled above its field, ⇄ between them swaps
+         them (portrait ↔ landscape), and "screen" puts the screen's back. -->
+    <div class="new-size">
+      <label class="new-side">width<input id="new-width" type="number" inputmode="numeric" enterkeyhint="done"></label>
+      <mx-icon-button id="new-swap" icon="swap" quiet label="swap width and height"></mx-icon-button>
+      <label class="new-side">height<input id="new-height" type="number" inputmode="numeric" enterkeyhint="done"></label>
+      <div class="segments"><button id="new-screen" title="the screen's size, in its own pixels">screen</button></div>
+    </div>
+    <!-- The palette: a tile of its own, with its own title bar, so its
+         trash plainly removes a color, not the drawing (owner, 2026-12-30). -->
+    <section class="new-tile" aria-labelledby="new-palette-heading">
+      <header>
+        <h3 id="new-palette-heading">palette</h3>
+        <mx-icon-button id="new-remove-color" icon="trash" quiet label="remove the selected color"></mx-icon-button>
+      </header>
+      <mx-palette id="new-palette"></mx-palette>
+    </section>
+    <mx-toggle id="new-background"></mx-toggle>
+    <div class="segments new-actions">
+      <button id="new-cancel">cancel</button>
+      <button id="new-create">create</button>
+    </div>
   </mx-panel>
 
   <input type="file" id="file-input" hidden>

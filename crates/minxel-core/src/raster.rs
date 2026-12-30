@@ -72,6 +72,29 @@ impl Raster {
         }
     }
 
+    /// A raster with every pixel of the canvas set to `value` (for a new
+    /// drawing's background). Pixels of edge tiles past the canvas stay 0,
+    /// as everywhere. `value` 0 gives `new`'s empty raster.
+    pub(crate) fn filled(width: u32, height: u32, value: u8) -> Self {
+        let mut raster = Self::new(width, height);
+        if value == 0 {
+            return raster;
+        }
+        let size = TILE_SIZE as usize;
+        let (w, h) = (width as usize, height as usize);
+        let tiles_x = raster.tiles_x as usize;
+        for (t, slot) in raster.tiles.iter_mut().enumerate() {
+            let (x0, y0) = ((t % tiles_x) * size, (t / tiles_x) * size);
+            let (cols, rows) = (size.min(w - x0), size.min(h - y0));
+            let mut tile = Box::new([0u8; TILE_AREA]);
+            for row in 0..rows {
+                tile[row * size..][..cols].fill(value);
+            }
+            *slot = Some(tile);
+        }
+        raster
+    }
+
     /// Build a raster from row-major palette indices (`width * height` bytes,
     /// top row first), e.g. decoded from a PNG, in a single pass, tile by tile:
     ///

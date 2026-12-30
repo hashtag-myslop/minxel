@@ -20,7 +20,10 @@ The reasoning and details behind each item live elsewhere:
 Anything you think of goes here first, no sorting needed. We'll move items
 into a section when we pick them up.
 
--
+- palette colors mappable to hotbar
+- separate "paint with alpha" and "eraser" behavior
+  - paint with alpha uses the current drawing brush
+  - the eraser remembers whatever brush you've chosen to use as the eraser, independent of the current drawing brush
 
 ---
 
@@ -66,12 +69,17 @@ The order isn't decided: pick from here.
 
 ### New drawing menu
 
-- Choose the dimensions (by default, the device's screen size).
-- Start from a palette: edit the default before starting. Once palettes
-  can be saved, import one from a file or pick one from the library.
+Built, being tested:
+
+- Choose the dimensions (by default, the device's screen size in its real
+  pixels).
+- Start from a palette: edit the default before starting.
 - An optional background color: the drawing starts with a layer named
   "Background" at the bottom, filled with that color, under the usual
   empty "Layer 1".
+
+Later: once palettes can be saved, import one from a file or pick one
+from the library.
 
 ---
 
@@ -92,7 +100,7 @@ The order isn't decided: pick from here.
 ## Waiting on a decision
 
 - **Merging a group:** the result isn't a reference layer, even if a layer
-  in it was. Should it be?
+  in it was. Should it be? - only if ALL merged layers are reference layers
 - **Brush lists:** draw textured brush samples bigger, so the texture
   shows?
 
@@ -149,6 +157,15 @@ touched.
   worker, or tiled labels, if big canvases need it.
 - **PNG export limits:** expose them to hosts, so the UI offers only the
   scales that work.
+- **A drawing too big for the GPU** (over its largest texture, often 4096
+  on phones) stops the app starting, as the open drawing. New drawings are
+  kept within it, but an imported file isn't: check imports too, and fall
+  back to the library at startup if the renderer refuses (review,
+  2026-12-30).
+- **Autosave at screen size:** new drawings now default to the screen's
+  real pixels (about 19× the old 512 × 384 on an iPad), and every autosave
+  re-encodes every layer. Measure; cache each layer's encoding by its
+  version if it stutters.
 - **No automated browser tests.** UI checks are one-off headless scripts; a
   small smoke suite would catch regressions.
 

@@ -82,6 +82,25 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("can start on a background layer, filled or empty", () => {
+    const doc = core.createDocument({ width: 16, height: 8, colors: [INK, RED], background: 2 });
+    expect(doc.layers().map((l) => l.name)).toEqual(["Background", "Layer 1"]);
+    expect(doc.colorAt(15, 7)).toBe(2);
+    doc.dispose();
+    // 0: transparent, an empty layer already named.
+    const empty = core.createDocument({ width: 16, height: 8, colors: [INK], background: 0 });
+    expect(empty.layers().map((l) => l.name)).toEqual(["Background", "Layer 1"]);
+    expect(empty.colorAt(0, 0)).toBe(0);
+    empty.dispose();
+    // Only a palette index.
+    expect(() =>
+      core.createDocument({ width: 4, height: 4, colors: [INK], background: 2 }),
+    ).toThrow();
+    expect(() =>
+      core.createDocument({ width: 4, height: 4, colors: [INK], background: 1.5 }),
+    ).toThrow();
+  });
+
   it("fills a region, seeing one layer or all visible ones", () => {
     const doc = newDoc(); // 16×8
     // A vertical ink line down column 8 on the first layer.

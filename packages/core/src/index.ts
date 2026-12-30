@@ -54,13 +54,20 @@ export interface NewDocumentOptions {
   height: number;
   /** Starting palette as `0xRRGGBB` numbers. Not recorded in history. */
   colors?: readonly number[];
+  /**
+   * Start on a background: a "Background" layer at the bottom, filled with
+   * this palette index (1 = the first of `colors`; 0, transparent, leaves
+   * it empty), under the empty "Layer 1". Left out: just the empty layer.
+   * Part of the starting state, not history.
+   */
+  background?: number;
 }
 
 /** The engine API, available once {@link loadCore} has resolved. */
 export interface MinxelCore {
   /** Version of the Rust engine (minxel-core's Cargo.toml version). */
   readonly version: string;
-  /** Create a new document with one empty layer. */
+  /** Create a new document with one empty layer (and maybe a background). */
   createDocument(options: NewDocumentOptions): MinxelDocument;
   /**
    * Open a document from `.minxel` bytes (e.g. from `doc.save()`), history
@@ -104,8 +111,13 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
   loading ??= init(source === undefined ? undefined : { module_or_path: source }).then(
     ({ memory }) => ({
       version: coreVersion(),
-      createDocument: ({ width, height, colors = [] }) =>
-        new MinxelDocument(new WasmDocument(width, height, Float64Array.from(colors)), memory),
+      createDocument: ({ width, height, colors = [], background }) =>
+        new MinxelDocument(
+          background === undefined
+            ? new WasmDocument(width, height, Float64Array.from(colors))
+            : WasmDocument.withBackground(width, height, Float64Array.from(colors), background),
+          memory,
+        ),
       openDocument: (bytes, options) =>
         new MinxelDocument(WasmDocument.fromBytes(bytes, options?.maxMemory), memory),
       brushProblem: (brush) => brushProblem(JSON.stringify(brush)) ?? null,

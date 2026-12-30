@@ -14,7 +14,13 @@
  * ```
  */
 export { type CanvasStyle, DARK_CANVAS, LIGHT_CANVAS } from "./canvas-style";
-export { Renderer, type RendererOptions, type RenderLayer, type RenderSource } from "./renderer";
+export {
+  maxTextureSide,
+  Renderer,
+  type RendererOptions,
+  type RenderLayer,
+  type RenderSource,
+} from "./renderer";
 export {
   type FitOptions,
   fitScale,

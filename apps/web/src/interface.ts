@@ -939,6 +939,27 @@ export function createInterface(host: InterfaceHost): Interface {
     render();
   }
   const toolBars = [...document.querySelectorAll<HTMLElement>(".tool-options")];
+  const fillBar = document.querySelector<HTMLElement>(
+    '.tool-options[data-tool="fill"]',
+  ) as HTMLElement;
+  const fillReference = fillBar.querySelector<HTMLElement>(
+    'button[data-setting="fillSource"][data-value="reference"]',
+  ) as HTMLElement;
+  const fillReferenceSwitch = document.querySelector<Toggle>(
+    'mx-toggle[data-setting="fillSource"][data-on="reference"]',
+  ) as Toggle;
+  // Whether a reference layer shows (marked, visible with its group, not
+  // one of colorize's): read again only when the layers change, as render
+  // runs on every slider move.
+  let referenceCheckedAt = -1;
+  let referenceReady = false;
+  function referenceShown() {
+    if (doc.layersVersion !== referenceCheckedAt) {
+      referenceCheckedAt = doc.layersVersion;
+      referenceReady = doc.layers().some((l) => l.reference && l.shown && l.role === "none");
+    }
+    return referenceReady;
+  }
   /** A tool's panel, opened by ⋯ on its bar: `#<data-panel>-panel`. */
   const toolPanel = (bar: HTMLElement) =>
     el<Panel>(`${bar.querySelector<HTMLElement>(".tool-more")?.dataset.panel}-panel`);
@@ -1359,6 +1380,18 @@ export function createInterface(host: InterfaceHost): Interface {
       for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio][data-setting]")) {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
+    }
+    // "reference" (what the fill sees) only while there's a reference layer
+    // to see (owner, 2026-12-30): the engine refuses it otherwise. Greyed
+    // and unselectable on the bar and in the panel; chosen before, it stays
+    // chosen (the choice is remembered), and a fill explains.
+    if (filling || toolPanel(fillBar).open) {
+      const ready = referenceShown();
+      fillReference.toggleAttribute("disabled", !ready);
+      fillReference.title = ready
+        ? "find the area in the reference layers (lineart: swipe a layer left to mark one)"
+        : "no reference layer showing: swipe a layer left to mark one";
+      fillReferenceSwitch.inert = !ready;
     }
     // Nothing to start while a session is on (the fill panel's menu).
     fillMenu.hidden = doc.colorizeOn;

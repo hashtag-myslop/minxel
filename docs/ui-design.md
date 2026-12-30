@@ -247,7 +247,9 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   a shared border. A ⋯ at the bar's end opens the tool's panel, for
   settings too big for the bar. The fill tool is the
   first: **layer · visible · reference** (what it sees; the layer by
-  default; "reference" is the layers marked as lineart) and
+  default; "reference" is the layers marked as lineart, greyed and
+  unselectable while none shows: owner, 2026-12-30; if it was already
+  chosen it stays chosen, faint, and a fill explains) and
   **connected · every pixel** (how far it reaches; connected by default),
   remembered in this browser. Its panel ("fill") repeats them in fuller
   words, holds **close gaps in lines** (off by default) with an **up to**
@@ -282,6 +284,31 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   slider's angle minus the view's turn.
 - **Layers and brushes swapped**, so brushes sit next to the color.
 - **Library:** tapping a drawing's thumbnail opens it.
+- **New drawing (owner, 2026-12-30):** "new drawing" (the library's
+  button, the drawing menu's item) opens a panel in the middle of the
+  window, over everything (`apps/web/src/new-drawing.ts`):
+  - **the size**, width and height, each labelled above its field: the
+    screen's size in its own pixels by default (owner: "true device
+    pixels"; 2224 × 1668 on an iPad Pro 10.5 held sideways), as the device
+    is held now. ⇄ between them swaps them; **screen** puts the screen's
+    back after typing another; typed sizes are kept to 1–8192, or to the
+    GPU's largest texture if smaller (many phones stop at 4096: the
+    renderer can't show bigger), and a field left empty gets its last size
+    back;
+  - **the palette**, a copy of the starting one to edit, in a tile of its
+    own (owner, 2026-12-30): a slim "palette" title bar whose trash removes
+    the selected color (never the last), then the palette panel's swatches
+    and editor (always open, for the selected color);
+  - **start with a background layer in the selected color**: the drawing
+    then starts with a "Background" layer at the bottom, every pixel that
+    color, under the empty "Layer 1" (`Document::with_background`: the
+    starting state, not undoable). Palette drawings paint in palette
+    colors, so the background is one; white, the first, is selected to
+    start with. Transparent selected gives an empty "Background" layer,
+    already named (owner, 2026-12-30: no special case);
+  - **cancel · create** (Escape cancels too). Creating remembers the choices in this browser
+    for the next new drawing (and a first visit's); the pencil starts on
+    the last color, or the first if the last is the background.
 - **Typing a value:** the size and rotation labels are text fields; tap
   one to type an exact number. Typed sizes may exceed the slider's top, up
   to the engine's 1024.

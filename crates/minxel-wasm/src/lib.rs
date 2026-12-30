@@ -127,6 +127,13 @@ fn js(err: Error) -> JsError {
 /// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
 /// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
 /// it doesn't fit" trait, which each of those types implements.
+/// A new document's starting colors, `0xRRGGBB` numbers from JS.
+fn starting_colors(colors: &[f64]) -> Result<Vec<Rgb>, JsError> {
+    // `collect` can gather an iterator of Results into one Result: the
+    // first error stops it, otherwise you get the whole Vec.
+    colors.iter().map(|&c| rgb(c)).collect()
+}
+
 fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
     // `fract()` is the part after the decimal point. NaN and ±Infinity also
     // have a NaN fraction, so this one comparison rejects all non-integers.
@@ -206,14 +213,30 @@ impl WasmDocument {
     /// `Float64Array` of `0xRRGGBB` values for the starting palette.
     #[wasm_bindgen(constructor)]
     pub fn new(width: f64, height: f64, colors: &[f64]) -> Result<WasmDocument, JsError> {
-        // `collect` can gather an iterator of Results into one Result: the
-        // first error stops it, otherwise you get the whole Vec.
-        let colors = colors
-            .iter()
-            .map(|&c| rgb(c))
-            .collect::<Result<Vec<_>, _>>()?;
+        let colors = starting_colors(colors)?;
         let inner =
             Document::new(int(width, "width")?, int(height, "height")?, &colors).map_err(js)?;
+        Ok(Self { inner })
+    }
+
+    /// Like the constructor, starting with a "Background" layer filled with
+    /// palette index `background` (1 = the first of `colors`; 0 leaves it
+    /// empty). See `Document::with_background`.
+    #[wasm_bindgen(js_name = withBackground)]
+    pub fn with_background(
+        width: f64,
+        height: f64,
+        colors: &[f64],
+        background: f64,
+    ) -> Result<WasmDocument, JsError> {
+        let colors = starting_colors(colors)?;
+        let inner = Document::with_background(
+            int(width, "width")?,
+            int(height, "height")?,
+            &colors,
+            int(background, "background")?, // a u8: 0–255 or refused
+        )
+        .map_err(js)?;
         Ok(Self { inner })
     }
 
