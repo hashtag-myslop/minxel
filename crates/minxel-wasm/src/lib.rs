@@ -27,8 +27,8 @@
 
 use minxel_core::brush::{Brush, Sample};
 use minxel_core::{
-    Chain, ColorizeOptions, Document, Error, FillExtent, FillOptions, FillSource, LayerId, Lock,
-    MAX_FILL_GAP, MAX_SPECK, Rgb,
+    Affine, Chain, ColorizeOptions, Document, Error, FillExtent, FillOptions, FillSource, LayerId,
+    Lock, MAX_FILL_GAP, MAX_SPECK, Rgb, SelectMode,
 };
 use wasm_bindgen::prelude::*;
 
@@ -127,6 +127,16 @@ fn js(err: Error) -> JsError {
 /// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
 /// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
 /// it doesn't fit" trait, which each of those types implements.
+/// A selection mode from its name (see `selectRect`).
+fn select_mode(mode: &str) -> Result<SelectMode, JsError> {
+    match mode {
+        "replace" => Ok(SelectMode::Replace),
+        "add" => Ok(SelectMode::Add),
+        "subtract" => Ok(SelectMode::Subtract),
+        _ => Err(JsError::new(&format!("unknown selection mode {mode:?}"))),
+    }
+}
+
 /// A new document's starting colors, `0xRRGGBB` numbers from JS.
 fn starting_colors(colors: &[f64]) -> Result<Vec<Rgb>, JsError> {
     // `collect` can gather an iterator of Results into one Result: the
@@ -735,6 +745,130 @@ impl WasmDocument {
     #[wasm_bindgen(js_name = cancelEdit)]
     pub fn cancel_edit(&mut self) -> Result<(), JsError> {
         self.inner.cancel_edit().map_err(js)
+    }
+
+    // ----- selection -------------------------------------------------------
+
+    /// Select a rectangle between corners (x0, y0) and (x1, y1), pixel edges
+    /// in canvas pixels (rounded to whole pixels), combined with the
+    /// selection by `mode`: "replace", "add" or "subtract".
+    #[wasm_bindgen(js_name = selectRect)]
+    pub fn select_rect(
+        &mut self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        mode: &str,
+    ) -> Result<(), JsError> {
+        let mode = select_mode(mode)?;
+        let corner = |x: f64, y: f64| -> Result<(i64, i64), JsError> {
+            if !(x.is_finite() && y.is_finite()) {
+                return Err(JsError::new("selection corners must be numbers"));
+            }
+            // `as i64` saturates: far off the canvas is clipped anyway.
+            Ok((x.round() as i64, y.round() as i64))
+        };
+        self.inner
+            .select_rect(corner(x0, y0)?, corner(x1, y1)?, mode)
+            .map_err(js)
+    }
+
+    /// Select the pixels inside a polygon, `[x0, y0, x1, y1, …]` in canvas
+    /// pixels (a lasso's path; see `Selection::polygon`), combined by
+    /// `mode` as for `selectRect`.
+    #[wasm_bindgen(js_name = selectPolygon)]
+    pub fn select_polygon(&mut self, points: &[f64], mode: &str) -> Result<(), JsError> {
+        let mode = select_mode(mode)?;
+        let points: Vec<(f64, f64)> = points
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[x, y]| (x, y))
+            .collect();
+        self.inner.select_polygon(&points, mode).map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = selectAll)]
+    pub fn select_all(&mut self) -> Result<(), JsError> {
+        self.inner.select_all().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = selectNone)]
+    pub fn select_none(&mut self) -> Result<(), JsError> {
+        self.inner.select_none().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = invertSelection)]
+    pub fn invert_selection(&mut self) -> Result<(), JsError> {
+        self.inner.invert_selection().map_err(js)
+    }
+
+    /// The selection's bounds, `[x, y, width, height]`, or empty for none.
+    #[wasm_bindgen(js_name = selectionBounds)]
+    pub fn selection_bounds(&self) -> Vec<u32> {
+        self.inner
+            .selection()
+            .and_then(|s| s.bounds())
+            .map_or(Vec::new(), |(x, y, w, h)| vec![x, y, w, h])
+    }
+
+    /// The selection, one byte per canvas pixel (255 selected, 0 not),
+    /// rows top to bottom; empty for none. For the renderer's mask.
+    #[wasm_bindgen(js_name = selectionMask)]
+    pub fn selection_mask(&self) -> Vec<u8> {
+        self.inner.selection().map_or(Vec::new(), |s| s.to_bytes())
+    }
+
+    /// Bumped whenever the selection changes.
+    #[wasm_bindgen(js_name = selectionVersion)]
+    pub fn selection_version(&self) -> u32 {
+        self.inner.selection_version()
+    }
+
+    // ----- transforms ------------------------------------------------------
+
+    /// Start a transform of the active layer (see
+    /// `Document::begin_transform`). Returns the rectangle lifted,
+    /// `[x, y, width, height]`.
+    #[wasm_bindgen(js_name = beginTransform)]
+    pub fn begin_transform(&mut self) -> Result<Vec<u32>, JsError> {
+        let r = self.inner.begin_transform().map_err(js)?;
+        Ok(vec![r.x, r.y, r.width, r.height])
+    }
+
+    /// Place the lifted pixels by the map (a, b, c, d, e, f): (x, y) →
+    /// (a·x + c·y + e, b·x + d·y + f), canvas pixels to canvas pixels, as a
+    /// `DOMMatrix`'s.
+    #[wasm_bindgen(js_name = setTransform)]
+    pub fn set_transform(
+        &mut self,
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+    ) -> Result<(), JsError> {
+        self.inner
+            .set_transform(Affine { a, b, c, d, e, f })
+            .map_err(js)
+    }
+
+    /// Keep the transform, one undo step. Returns whether any pixel changed.
+    #[wasm_bindgen(js_name = commitTransform)]
+    pub fn commit_transform(&mut self) -> Result<bool, JsError> {
+        self.inner.commit_transform().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = cancelTransform)]
+    pub fn cancel_transform(&mut self) -> Result<(), JsError> {
+        self.inner.cancel_transform().map_err(js)
+    }
+
+    #[wasm_bindgen(js_name = isTransforming)]
+    pub fn is_transforming(&self) -> bool {
+        self.inner.is_transforming()
     }
 
     // ----- brush strokes ---------------------------------------------------

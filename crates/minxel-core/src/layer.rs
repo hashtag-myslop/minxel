@@ -619,6 +619,65 @@ impl Layer {
         Ok(())
     }
 
+    /// Change pixels of one tile, for a transform (`crate::transform`):
+    /// `change(x, y, value)` is asked about each of the tile's pixels on
+    /// the canvas (canvas coordinates, and its value now) and returns the
+    /// new value, or `None` to leave it. The tile is saved before its first
+    /// change, for the pending edit (commit or cancel), and in `also` if
+    /// given (the transform's own record of what a placement covered).
+    /// Locks aren't checked here: transforms refuse locked layers outright.
+    /// Does nothing without an edit in progress.
+    pub(crate) fn edit_tile(
+        &mut self,
+        tile: usize,
+        mut also: Option<&mut BTreeMap<usize, TileSlot>>,
+        mut change: impl FnMut(u32, u32, u8) -> Option<u8>,
+    ) {
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        let (width, height) = (self.raster.width(), self.raster.height());
+        let size = TILE_SIZE;
+        let tiles_x = self.raster.tiles_x();
+        let (ox, oy) = (
+            (tile as u32 % tiles_x) * size,
+            (tile as u32 / tiles_x) * size,
+        );
+        let mut saved = false;
+        // Only the part of the tile on the canvas (edge tiles run past it).
+        for y in oy..(oy + size).min(height) {
+            for x in ox..(ox + size).min(width) {
+                let offset = ((y - oy) * size + (x - ox)) as usize;
+                let now = self.raster.tile(tile).map_or(0, |t| t[offset]);
+                let Some(value) = change(x, y, now) else {
+                    continue;
+                };
+                if value == now {
+                    continue;
+                }
+                if !saved {
+                    let slot = self.raster.tile_slot(tile);
+                    pending.tiles.entry(tile).or_insert_with(|| slot.clone());
+                    if let Some(also) = also.as_deref_mut() {
+                        also.entry(tile).or_insert_with(|| slot.clone());
+                    }
+                    saved = true;
+                }
+                self.raster.set(tile, offset, value);
+            }
+        }
+    }
+
+    /// Put each tile in `saved` back as it holds it, emptying it: undoing a
+    /// transform's last placement (see `edit_tile`). Within the pending
+    /// edit, which saved these tiles' originals when they were first
+    /// changed.
+    pub(crate) fn put_back(&mut self, saved: &mut BTreeMap<usize, TileSlot>) {
+        for (index, mut slot) in std::mem::take(saved) {
+            self.raster.swap_tile(index, &mut slot);
+        }
+    }
+
     /// Tiles changed since the last call. See `Raster::take_dirty`.
     pub(crate) fn take_dirty_tiles(&mut self) -> Vec<usize> {
         self.raster.take_dirty()

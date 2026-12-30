@@ -116,6 +116,17 @@ pub enum Error {
     /// stroke is in progress. End it with `end_stroke`, which paints the
     /// rest of the stroke first; a stroke's pixels come only from its samples.
     StrokeInProgress,
+    /// `end_edit`, a pixel edit or a fill was asked for during a transform,
+    /// whose edit only `commit_transform` or `cancel_transform` ends.
+    TransformInProgress,
+    /// `set_transform`, `commit_transform` or `cancel_transform` with no
+    /// transform in progress.
+    NoTransform,
+    /// A transform map that isn't finite numbers, or squashes the pixels
+    /// flat (no inverse).
+    InvalidTransform,
+    /// A transform with nothing selected, of a layer with nothing on it.
+    NothingToTransform,
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
@@ -227,6 +238,18 @@ impl fmt::Display for Error {
                     "a brush stroke is in progress (finish it with end_stroke)"
                 )
             }
+            Error::TransformInProgress => {
+                write!(f, "a transform is in progress: finish or cancel it first")
+            }
+            Error::NoTransform => {
+                write!(f, "no transform in progress (call begin_transform first)")
+            }
+            Error::InvalidTransform => {
+                write!(f, "invalid transform: squashed flat, or not a number")
+            }
+            Error::NothingToTransform => {
+                write!(f, "nothing to transform: the selected layer is empty")
+            }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
             Error::InvalidExportScale { scale } => write!(
                 f,
@@ -252,6 +275,8 @@ pub enum LayerAction {
     Redo,
     /// Merging the selected layer down onto the one below.
     MergeDown,
+    /// Moving, scaling, rotating or flipping (`Document::begin_transform`).
+    Transform,
 }
 
 impl LayerAction {
@@ -263,6 +288,7 @@ impl LayerAction {
             LayerAction::Undo => "undo",
             LayerAction::Redo => "redo",
             LayerAction::MergeDown => "merge down",
+            LayerAction::Transform => "transform",
         }
     }
 }

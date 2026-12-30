@@ -41,6 +41,8 @@ use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock, Role};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile};
+use crate::selection::{SelectMode, Selection};
+use crate::transform::{Affine, Floating, Rect, content_bounds};
 
 /// Largest allowed canvas width or height, in pixels.
 ///
@@ -229,6 +231,15 @@ pub struct Document {
     pub(crate) palette_version: u32,
     /// Bumped whenever the layer list or a layer's properties change.
     pub(crate) layers_version: u32,
+    /// What's selected, `None` for nothing (never an empty `Selection`).
+    /// The document's, not a layer's; how the user is working, so not
+    /// history and not saved (see `crate::selection`).
+    pub(crate) selection: Option<Selection>,
+    /// Bumped whenever the selection changes. See "Change tracking".
+    pub(crate) selection_version: u32,
+    /// The transform in progress, if any (see `begin_transform`). Boxed,
+    /// as `stroke` is.
+    pub(crate) transform: Option<Box<Floating>>,
 }
 
 /// Everything a saved document consists of: what the `format` module reads
@@ -263,6 +274,9 @@ impl Document {
             layers_version: 0,
             revision: 0,
             stroke: None,
+            selection: None,
+            selection_version: 0,
+            transform: None,
         }
     }
 
@@ -299,6 +313,9 @@ impl Document {
             layers_version: 0,
             revision: 0,
             stroke: None,
+            selection: None,
+            selection_version: 0,
+            transform: None,
         })
     }
 
@@ -361,7 +378,9 @@ impl Document {
         self.active_layer
     }
 
-    /// Whether a stroke is in progress.
+    /// Whether an edit is in progress: a stroke, a fill or other pixel
+    /// edit between `begin_edit` and `end_edit`, or a transform (which is
+    /// one edit of its layer until committed or cancelled).
     pub fn is_editing(&self) -> bool {
         self.active().is_editing()
     }
@@ -595,7 +614,7 @@ impl Document {
     /// samples, so that a recorded stroke replays to exactly the same edit.
     /// Erasing is refused on an alpha-locked layer, as an erasing stroke is.
     pub fn set_pixel(&mut self, x: i32, y: i32, color: u8) -> Result<(), Error> {
-        self.check_no_stroke()?;
+        self.check_plain_edit()?;
         self.check_pixel_color(color)?;
         self.check_erase(color)?;
         self.active_mut().set_pixel(x, y, color)
@@ -604,7 +623,7 @@ impl Document {
     /// Draw a one-pixel line, both endpoints included. Not during a brush
     /// stroke (see `set_pixel`); erasing is refused on an alpha-locked layer.
     pub fn draw_line(&mut self, from: (i32, i32), to: (i32, i32), color: u8) -> Result<(), Error> {
-        self.check_no_stroke()?;
+        self.check_plain_edit()?;
         self.check_pixel_color(color)?;
         self.check_erase(color)?;
         self.active_mut().draw_line(from, to, color)
@@ -622,7 +641,7 @@ impl Document {
     /// one the region's empty pixels stay empty (only paint is recolored).
     /// A point off the canvas fills nothing.
     pub fn fill(&mut self, x: i32, y: i32, color: u8, options: FillOptions) -> Result<(), Error> {
-        self.check_no_stroke()?;
+        self.check_plain_edit()?;
         self.check_pixel_color(color)?;
         // Bad options are refused whatever the state or the tap (even one
         // off the canvas, which otherwise does nothing).
@@ -683,7 +702,14 @@ impl Document {
         self.palette.resolve(color) == TRANSPARENT
     }
 
-    fn check_no_stroke(&self) -> Result<(), Error> {
+    /// Pixel edits by hand (`set_pixel`, `draw_line`, `fill`) and
+    /// `end_edit` can't happen inside a brush stroke (its pixels come only
+    /// from its samples) or a transform (whose edit is the transform's:
+    /// `commit_transform` ends it).
+    fn check_plain_edit(&self) -> Result<(), Error> {
+        if self.transform.is_some() {
+            return Err(Error::TransformInProgress);
+        }
         match self.stroke {
             Some(_) => Err(Error::StrokeInProgress),
             None => Ok(()),
@@ -701,7 +727,7 @@ impl Document {
     /// During a brush stroke, use `end_stroke` instead: ending the edit here
     /// would drop the stroke's unpainted last segment, so it's an error.
     pub fn end_edit(&mut self) -> Result<bool, Error> {
-        self.check_no_stroke()?;
+        self.check_plain_edit()?;
         let changed = self.active_mut().end_edit()?;
         if changed {
             self.touched();
@@ -713,9 +739,11 @@ impl Document {
     /// so it leaves no trace at all.
     ///
     /// During a brush stroke, this abandons the stroke too (the same as
-    /// `cancel_stroke`).
+    /// `cancel_stroke`); during a transform, the transform (the same as
+    /// `cancel_transform`).
     pub fn cancel_edit(&mut self) -> Result<(), Error> {
         self.stroke = None;
+        self.transform = None;
         self.active_mut().cancel_edit()?;
         Ok(())
     }
@@ -916,6 +944,177 @@ impl Document {
             Some(slot) if slot.listed => Ok(*slot),
             _ => Err(Error::NoSuchColor(index)),
         }
+    }
+
+    // ----- selection (not history, not saved) -------------------------------
+    //
+    // Which pixels are selected: a transform moves the active layer's pixels
+    // inside it. Changing it waits for an edit to finish, as most things do
+    // (a transform's selection moves along when it's committed).
+
+    /// What's selected, or `None` for nothing.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    /// Bumped whenever the selection changes (wrapping): a renderer redraws
+    /// its outline when this differs from what it last drew.
+    pub fn selection_version(&self) -> u32 {
+        self.selection_version
+    }
+
+    /// Select a rectangle, `from` and `to` its opposite corners (pixel
+    /// edges, so (0, 0) to (2, 2) is four pixels), combined with what's
+    /// selected by `mode`. Clipped to the canvas.
+    pub fn select_rect(
+        &mut self,
+        from: (i64, i64),
+        to: (i64, i64),
+        mode: SelectMode,
+    ) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let shape = Selection::rect(self.width, self.height, from, to);
+        self.combine_selection(shape, mode);
+        Ok(())
+    }
+
+    /// Select the pixels whose centers are inside a polygon (a lasso's
+    /// path, in canvas pixels, closed back to its start; see
+    /// `Selection::polygon`), combined with what's selected by `mode`.
+    pub fn select_polygon(&mut self, points: &[(f64, f64)], mode: SelectMode) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let shape = Selection::polygon(self.width, self.height, points);
+        self.combine_selection(shape, mode);
+        Ok(())
+    }
+
+    /// Select the whole canvas.
+    pub fn select_all(&mut self) -> Result<(), Error> {
+        self.ensure_idle()?;
+        self.set_selection(Some(Selection::all(self.width, self.height)));
+        Ok(())
+    }
+
+    /// Select nothing.
+    pub fn select_none(&mut self) -> Result<(), Error> {
+        self.ensure_idle()?;
+        self.set_selection(None);
+        Ok(())
+    }
+
+    /// Select what isn't, unselect what is. (Nothing selected: everything.)
+    pub fn invert_selection(&mut self) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let mut inverted = self
+            .selection
+            .take()
+            .unwrap_or_else(|| Selection::empty(self.width, self.height));
+        inverted.invert();
+        self.set_selection(Some(inverted));
+        Ok(())
+    }
+
+    fn combine_selection(&mut self, shape: Selection, mode: SelectMode) {
+        let mut selection = self
+            .selection
+            .take()
+            .unwrap_or_else(|| Selection::empty(self.width, self.height));
+        selection.combine(&shape, mode);
+        self.set_selection(Some(selection));
+    }
+
+    /// The one place the selection changes: an empty one is stored as
+    /// `None`, and the version is bumped.
+    fn set_selection(&mut self, selection: Option<Selection>) {
+        self.selection = selection.filter(|s| !s.is_empty());
+        self.selection_version = self.selection_version.wrapping_add(1);
+    }
+
+    // ----- transforms (active layer's chain) --------------------------------
+    //
+    // `begin_transform` lifts the selected pixels of the active layer (all of
+    // them with nothing selected), `set_transform` places them by a map as
+    // often as the user moves them, and `commit_transform` keeps the result
+    // as one step on the layer's chain (or `cancel_transform` puts it all
+    // back). See `crate::transform`.
+
+    /// Whether a transform is in progress.
+    pub fn is_transforming(&self) -> bool {
+        self.transform.is_some()
+    }
+
+    /// Start a transform of the active layer: lift the selected pixels
+    /// (with nothing selected, the whole layer) to move them. Returns the
+    /// rectangle they were lifted from (the selection's bounds, or the
+    /// layer's painted pixels'), which the host draws its handles around.
+    ///
+    /// Refused on a group, a hidden layer, or a locked one, fully or alpha
+    /// (owner, 2026-12-30: lifting erases what it lifts); and with nothing
+    /// selected on an empty layer (`NothingToTransform`). With a selection
+    /// over empty pixels it goes ahead: the selection itself moves.
+    pub fn begin_transform(&mut self) -> Result<Rect, Error> {
+        self.ensure_idle()?;
+        self.ensure_editable(LayerAction::Transform)?;
+        let rect = match &self.selection {
+            Some(selection) => {
+                let (x, y, width, height) = selection.bounds().expect("never empty");
+                Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+            }
+            None => content_bounds(self.active()).ok_or(Error::NothingToTransform)?,
+        };
+        let paint = self.palette.paint_mask();
+        let selection = self.selection.clone();
+        let layer = self.active_mut();
+        // No lock applies (refused above), so the edit writes freely.
+        layer.begin_edit(Lock::None, paint)?;
+        self.transform = Some(Box::new(Floating::lift(layer, rect, selection)));
+        Ok(rect)
+    }
+
+    /// Place the lifted pixels mapped by `matrix` (canvas pixels to canvas
+    /// pixels: the identity leaves them where they were). Replaces the last
+    /// placement, so it can be called on every move. Refused for a map
+    /// that isn't finite or squashes the pixels flat (`InvalidTransform`).
+    pub fn set_transform(&mut self, matrix: Affine) -> Result<(), Error> {
+        if matrix.inverse().is_none() {
+            return Err(Error::InvalidTransform);
+        }
+        let i = self.active_index();
+        let floating = self.transform.as_mut().ok_or(Error::NoTransform)?;
+        floating.place(&mut self.layers[i], matrix);
+        Ok(())
+    }
+
+    /// The transform's current map (`None` without one).
+    pub fn transform_matrix(&self) -> Option<Affine> {
+        self.transform.as_ref().map(|t| t.matrix)
+    }
+
+    /// Keep the transform: one step on the layer's chain (none if nothing
+    /// changed, as for any edit). The selection moves with the pixels.
+    /// Returns whether any pixel changed.
+    pub fn commit_transform(&mut self) -> Result<bool, Error> {
+        let floating = self.transform.take().ok_or(Error::NoTransform)?;
+        let changed = self.active_mut().end_edit()?;
+        if changed {
+            self.touched();
+        }
+        if floating.selection_moves() {
+            self.set_selection(floating.moved_selection());
+        }
+        Ok(changed)
+    }
+
+    /// Abandon the transform: every pixel goes back, nothing is recorded,
+    /// the selection stays as it was.
+    pub fn cancel_transform(&mut self) -> Result<(), Error> {
+        self.transform.take().ok_or(Error::NoTransform)?;
+        self.active_mut().cancel_edit()
     }
 
     // ----- layer structure (layers chain) ----------------------------------
@@ -2192,7 +2391,9 @@ impl Document {
         }
         match (self.lock_at(i), action) {
             (Lock::Full, _) => Err(Error::LayerLocked(action, Lock::Full)),
-            (Lock::Alpha, LayerAction::Erase) => Err(Error::LayerLocked(action, Lock::Alpha)),
+            (Lock::Alpha, LayerAction::Erase | LayerAction::Transform) => {
+                Err(Error::LayerLocked(action, Lock::Alpha))
+            }
             _ => Ok(()),
         }
     }
@@ -4113,5 +4314,236 @@ mod tests {
         let layer = d.layer(top).unwrap();
         assert_eq!(layer.raster().get(2, 2), 1);
         assert_eq!(layer.raster().get(10, 10), 0);
+    }
+
+    // ----- selection and transforms ---------------------------------------
+
+    /// A document with an L of ink on Layer 1: (10, 10), (11, 10), (10, 11),
+    /// and one red pixel at (40, 40) outside it.
+    fn with_l() -> (Document, LayerId) {
+        let mut d = doc();
+        let id = d.active_layer();
+        d.begin_edit().unwrap();
+        for (x, y, c) in [(10, 10, 1), (11, 10, 1), (10, 11, 1), (40, 40, 2)] {
+            d.set_pixel(x, y, c).unwrap();
+        }
+        d.end_edit().unwrap();
+        (d, id)
+    }
+
+    /// The painted pixels of a layer, as (x, y, color).
+    fn painted(d: &Document, id: LayerId) -> Vec<(u32, u32, u8)> {
+        let mut out = Vec::new();
+        for y in 0..d.height() {
+            for x in 0..d.width() {
+                let c = pixel(d, id, x, y);
+                if c != 0 {
+                    out.push((x, y, c));
+                }
+            }
+        }
+        out
+    }
+
+    fn shift(x: f64, y: f64) -> Affine {
+        Affine {
+            e: x,
+            f: y,
+            ..Affine::IDENTITY
+        }
+    }
+
+    #[test]
+    fn selections_combine_invert_and_are_never_empty() {
+        let mut d = doc();
+        assert!(d.selection().is_none());
+        let v = d.selection_version();
+        d.select_rect((0, 0), (4, 4), SelectMode::Replace).unwrap();
+        d.select_rect((2, 2), (6, 6), SelectMode::Add).unwrap();
+        assert_eq!(d.selection().unwrap().bounds(), Some((0, 0, 6, 6)));
+        assert_ne!(d.selection_version(), v);
+        d.select_rect((0, 0), (6, 6), SelectMode::Subtract).unwrap();
+        assert!(d.selection().is_none(), "emptied: nothing selected");
+        d.invert_selection().unwrap();
+        assert_eq!(d.selection().unwrap().bounds(), Some((0, 0, 100, 80)));
+        d.select_none().unwrap();
+        d.select_polygon(&[(0.0, 0.0), (8.0, 0.0), (0.0, 8.0)], SelectMode::Replace)
+            .unwrap();
+        assert!(d.selection().unwrap().contains(1, 1));
+        d.select_all().unwrap();
+        assert_eq!(d.selection().unwrap().bounds(), Some((0, 0, 100, 80)));
+        // Not mid-edit.
+        d.begin_edit().unwrap();
+        assert_eq!(d.select_none(), Err(Error::EditInProgress));
+    }
+
+    #[test]
+    fn a_transform_moves_whats_selected_as_one_undo_step() {
+        let (mut d, id) = with_l();
+        let steps = d.available_steps(drawing(&d));
+        d.select_rect((10, 10), (12, 12), SelectMode::Replace)
+            .unwrap();
+        let rect = d.begin_transform().unwrap();
+        assert_eq!(
+            rect,
+            Rect {
+                x: 10,
+                y: 10,
+                width: 2,
+                height: 2
+            }
+        );
+        assert!(d.is_transforming() && d.is_editing());
+        // Placed where it was: nothing changed yet.
+        assert_eq!(pixel(&d, id, 10, 10), 1);
+        // Moved, then moved again: the first placement doesn't linger.
+        d.set_transform(shift(5.0, 0.0)).unwrap();
+        d.set_transform(shift(20.0, 3.0)).unwrap();
+        assert_eq!(
+            painted(&d, id),
+            [(30, 13, 1), (31, 13, 1), (30, 14, 1), (40, 40, 2)]
+        );
+        assert!(d.commit_transform().unwrap());
+        assert!(!d.is_transforming() && !d.is_editing());
+        // The selection went along.
+        assert_eq!(d.selection().unwrap().bounds(), Some((30, 13, 2, 2)));
+        // One step: undo puts the L back.
+        assert_eq!(d.available_steps(drawing(&d)).0, steps.0 + 1);
+        d.undo(drawing(&d)).unwrap();
+        assert_eq!(
+            painted(&d, id),
+            [(10, 10, 1), (11, 10, 1), (10, 11, 1), (40, 40, 2)]
+        );
+    }
+
+    #[test]
+    fn flips_and_quarter_turns_are_exact_and_scaling_is_nearest() {
+        let (mut d, id) = with_l();
+        d.select_rect((10, 10), (12, 12), SelectMode::Replace)
+            .unwrap();
+        d.begin_transform().unwrap();
+        // Flip left to right about the box's middle (x = 11): x → 22 - x.
+        let flip = Affine {
+            a: -1.0,
+            e: 22.0,
+            ..Affine::IDENTITY
+        };
+        d.set_transform(flip).unwrap();
+        let flipped = [(10, 10, 1), (11, 10, 1), (11, 11, 1), (40, 40, 2)];
+        assert_eq!(painted(&d, id), flipped);
+        // A quarter turn clockwise about (11, 11): (x, y) → (22 - y, x).
+        let turn = Affine {
+            a: 0.0,
+            b: 1.0,
+            c: -1.0,
+            d: 0.0,
+            e: 22.0,
+            f: 0.0,
+        };
+        d.set_transform(turn).unwrap();
+        assert_eq!(
+            painted(&d, id),
+            [(10, 10, 1), (11, 10, 1), (11, 11, 1), (40, 40, 2)]
+        );
+        // Twice the size from the box's corner: each pixel a 2×2 block, no
+        // colors but the ones there were.
+        let double = Affine {
+            a: 2.0,
+            d: 2.0,
+            e: -10.0,
+            f: -10.0,
+            ..Affine::IDENTITY
+        };
+        d.set_transform(double).unwrap();
+        let got = painted(&d, id);
+        assert_eq!(got.len(), 4 * 3 + 1);
+        assert!(got.iter().all(|&(_, _, c)| c == 1 || c == 2));
+        assert_eq!(pixel(&d, id, 13, 11), 1, "(11, 10) doubled");
+        assert_eq!(pixel(&d, id, 12, 12), 0, "(11, 11) was empty");
+        // Cancel: all back, nothing recorded, the selection where it was.
+        let steps = d.available_steps(drawing(&d));
+        d.cancel_transform().unwrap();
+        assert_eq!(
+            painted(&d, id),
+            [(10, 10, 1), (11, 10, 1), (10, 11, 1), (40, 40, 2)]
+        );
+        assert_eq!(d.available_steps(drawing(&d)), steps);
+        assert_eq!(d.selection().unwrap().bounds(), Some((10, 10, 2, 2)));
+    }
+
+    #[test]
+    fn transparent_lifted_pixels_leave_whats_under_them() {
+        let (mut d, id) = with_l();
+        // A box holding the L and its empty corner, moved over the red dot.
+        d.select_rect((10, 10), (12, 12), SelectMode::Replace)
+            .unwrap();
+        d.begin_transform().unwrap();
+        d.set_transform(shift(29.0, 29.0)).unwrap(); // (11, 11) → (40, 40)
+        assert_eq!(pixel(&d, id, 40, 40), 2, "the empty corner didn't erase it");
+        assert_eq!(pixel(&d, id, 39, 39), 1);
+    }
+
+    #[test]
+    fn without_a_selection_the_whole_layer_moves() {
+        let (mut d, id) = with_l();
+        let rect = d.begin_transform().unwrap();
+        assert_eq!(
+            rect,
+            Rect {
+                x: 10,
+                y: 10,
+                width: 31,
+                height: 31
+            }
+        );
+        // Partly off the canvas: what's off is gone once committed.
+        // (The red pixel at x 40 + 65 is past the 100-pixel width.)
+        d.set_transform(shift(65.0, 0.0)).unwrap();
+        d.commit_transform().unwrap();
+        assert_eq!(painted(&d, id), [(75, 10, 1), (76, 10, 1), (75, 11, 1)]);
+        assert!(d.selection().is_none(), "still nothing selected");
+        // An empty layer has nothing to move.
+        d.add_layer().unwrap();
+        assert_eq!(d.begin_transform(), Err(Error::NothingToTransform));
+    }
+
+    #[test]
+    fn transforms_refuse_locks_and_bad_maps_and_hold_off_other_edits() {
+        let (mut d, id) = with_l();
+        d.select_all().unwrap();
+        for lock in [Lock::Full, Lock::Alpha] {
+            d.set_layer_lock(id, lock).unwrap();
+            assert_eq!(
+                d.begin_transform(),
+                Err(Error::LayerLocked(LayerAction::Transform, lock))
+            );
+        }
+        // Unlocking keeps the selection (owner).
+        d.set_layer_lock(id, Lock::None).unwrap();
+        assert!(d.selection().is_some());
+        assert_eq!(d.set_transform(shift(1.0, 0.0)), Err(Error::NoTransform));
+        d.begin_transform().unwrap();
+        let flat = Affine {
+            a: 0.0,
+            ..Affine::IDENTITY
+        };
+        assert_eq!(d.set_transform(flat), Err(Error::InvalidTransform));
+        assert_eq!(d.set_pixel(0, 0, 1), Err(Error::TransformInProgress));
+        assert_eq!(d.end_edit(), Err(Error::TransformInProgress));
+        assert_eq!(d.select_none(), Err(Error::EditInProgress));
+        assert_eq!(d.add_layer(), Err(Error::EditInProgress));
+        assert!(d.undo(drawing(&d)).is_err());
+        // Cancelling the edit cancels the transform.
+        d.set_transform(shift(3.0, 3.0)).unwrap();
+        d.cancel_edit().unwrap();
+        assert!(!d.is_transforming());
+        assert_eq!(pixel(&d, id, 10, 10), 1);
+        // Moving back where it was changes nothing: no step.
+        let steps = d.available_steps(drawing(&d));
+        d.begin_transform().unwrap();
+        d.set_transform(shift(3.0, 0.0)).unwrap();
+        d.set_transform(Affine::IDENTITY).unwrap();
+        assert!(!d.commit_transform().unwrap());
+        assert_eq!(d.available_steps(drawing(&d)), steps);
     }
 }
