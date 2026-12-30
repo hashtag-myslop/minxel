@@ -31,12 +31,10 @@
  */
 import type { MinxelCore, MinxelDocument } from "@minxel/core";
 import type { Palette, Swatch, Toggle } from "@minxel/ui";
-import { cleanColors, MAX_COLORS } from "./palette-library";
+import { cleanColors, MAX_COLORS } from "./palette-rules";
 
 /** The engine's largest canvas side (minxel-core's `MAX_DIMENSION`). */
 export const MAX_SIDE = 8192;
-// The most colors a palette lists (index 0 is transparent: 255 left).
-export { MAX_COLORS };
 
 /** What a new drawing starts with. */
 export interface NewDrawingChoices {

@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   maxBrushSize,
   maxFillGap,
+  maxPaletteFileBytes,
   maxSpeck,
   maxTextureScale,
   maxTextureSide,
@@ -21,6 +22,7 @@ import {
   loadCore,
   MAX_BRUSH_SIZE,
   MAX_FILL_GAP,
+  MAX_PALETTE_FILE_BYTES,
   MAX_SPECK,
   MAX_TEXTURE_SCALE,
   MAX_TEXTURE_SIDE,
@@ -472,6 +474,7 @@ describe("MinxelDocument", () => {
     expect(TILE_SIZE).toBe(tileSize()); // the TS constant matches the engine
     expect(MAX_BRUSH_SIZE).toBe(maxBrushSize());
     expect(MAX_FILL_GAP).toBe(maxFillGap());
+    expect(MAX_PALETTE_FILE_BYTES).toBe(maxPaletteFileBytes());
     expect(MAX_SPECK).toBe(maxSpeck());
     expect(MAX_TIP_BOX_PX).toBe(maxTipBoxPx());
     expect(MAX_TEXTURE_SIDE).toBe(maxTextureSide());

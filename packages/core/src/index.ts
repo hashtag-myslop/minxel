@@ -113,6 +113,15 @@ export interface MinxelCore {
   writePalette(colors: readonly number[], format: PaletteFormat, name: string): Uint8Array;
 }
 
+/**
+ * The biggest palette file `readPalette` reads, in bytes (4 MiB). Check a
+ * file's size against it before reading the file: bigger isn't a palette
+ * (a photo picked by mistake), and its bytes would be copied into the
+ * engine's memory, which never shrinks, just to be refused. (A plain
+ * constant, checked against the engine by a test.)
+ */
+export const MAX_PALETTE_FILE_BYTES = 4 * 1024 * 1024;
+
 /** A palette read from a file (`MinxelCore.readPalette`). */
 export interface PaletteFile {
   /** The name the file gives itself (a `.gpl`'s), or null: use the file's name. */

@@ -8,20 +8,21 @@ import {
   MAX_NAME,
   nameFromFile,
   PaletteLibrary,
+  type PaletteStorage,
   stripLayout,
 } from "./palette-library";
 
-/** A Storage stand-in (tests run without a browser), optionally full. */
+/** A storage stand-in (tests run without a browser), optionally full. */
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
   let full = false;
-  const storage = {
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => {
+  const storage: PaletteStorage = {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => {
       if (full) throw new Error("quota exceeded");
       items.set(key, value);
     },
-  } as unknown as Storage;
+  };
   return { storage, items, fill: () => (full = true) };
 }
 
@@ -75,33 +76,71 @@ describe("stripLayout", () => {
 });
 
 describe("PaletteLibrary", () => {
+  /** The names, in order. */
+  const names = (library: PaletteLibrary) => library.palettes.map((p) => p.name);
+
   it("starts with the starter palette, once", () => {
     const { storage } = memoryStorage();
     const library = PaletteLibrary.open(storage, starter);
-    expect(library.palettes).toEqual([{ id: "p1", ...starter }]);
+    expect(library.palettes).toEqual([{ id: expect.any(String), ...starter }]);
     // Emptied, it stays empty: the starter isn't brought back.
-    library.remove("p1");
+    library.remove(library.palettes[0]?.id ?? "");
     expect(PaletteLibrary.open(storage, starter).palettes).toEqual([]);
   });
 
   it("adds (newest first), renames and removes, storing each change", () => {
-    const { storage } = memoryStorage();
+    const { storage, items } = memoryStorage();
     const library = PaletteLibrary.open(storage, starter);
+    const first = library.palettes[0]?.id ?? "";
     const added = library.add(" warm ", [0xff0000, 0xffaa00]);
-    expect(added).toEqual({ id: "p2", name: "warm", colors: [0xff0000, 0xffaa00] });
-    library.rename("p2", "warmer");
-    library.rename("p1", " "); // blank: kept as it was
+    expect(added).toMatchObject({ name: "warm", colors: [0xff0000, 0xffaa00] });
+    expect(added.id).not.toBe(first);
+    library.rename(added.id, "warmer");
+    library.rename(first, " "); // blank: kept as it was
+    expect(JSON.parse(items.get("minxel-palettes") ?? "")).toMatchObject({ version: 1 });
     const reopened = PaletteLibrary.open(storage, starter);
-    expect(reopened.palettes.map((p) => p.name)).toEqual(["warmer", "starter"]);
-    reopened.remove("p2");
-    // Ids are never reused while the list holds a higher one.
-    expect(reopened.add("next", [1]).id).toBe("p2");
+    expect(names(reopened)).toEqual(["warmer", "starter"]);
+    expect(reopened.problems).toEqual([]);
+    // Ids are never reused.
+    reopened.remove(added.id);
+    expect(reopened.add("next", [1]).id).not.toBe(added.id);
     expect(() => reopened.add("none", [])).toThrow("1 to 255 colors");
   });
 
-  it("reads damaged storage as an empty library", () => {
-    const { storage } = memoryStorage({ "minxel-palettes": "{not json" });
-    expect(PaletteLibrary.open(storage, starter).palettes).toEqual([]);
+  it("backs up what it can't read, before writing over it", () => {
+    for (const text of [
+      "{not json",
+      JSON.stringify({ palettes: [{ id: "p1", name: "unversioned", colors: [1] }] }),
+      JSON.stringify({ version: 1, palettes: [{ id: "a", name: "ok", colors: [1] }, { id: "b" }] }),
+    ]) {
+      const { storage, items } = memoryStorage({ "minxel-palettes": text });
+      const library = PaletteLibrary.open(storage, starter);
+      expect(items.get("minxel-palettes-backup")).toBe(text);
+      expect(library.problems[0]).toContain("minxel-palettes-backup");
+      library.add("new", [2]); // (writes over the stored text: it's backed up)
+    }
+  });
+
+  it("reads the first test builds' bare list", () => {
+    const text = JSON.stringify([{ id: "p1", name: "early", colors: [1] }]);
+    const library = PaletteLibrary.open(
+      memoryStorage({ "minxel-palettes": text }).storage,
+      starter,
+    );
+    expect(names(library)).toEqual(["early"]);
+    expect(library.problems).toEqual([]);
+  });
+
+  it("never writes over a newer minxel's library", () => {
+    const text = JSON.stringify({
+      version: 2,
+      palettes: [{ id: "a", name: "future", colors: [1] }],
+    });
+    const { storage, items } = memoryStorage({ "minxel-palettes": text });
+    const library = PaletteLibrary.open(storage, starter);
+    expect(names(library)).toEqual(["future"]); // shown as far as it can be read
+    expect(() => library.add("mine", [2])).toThrow("newer minxel");
+    expect(items.get("minxel-palettes")).toBe(text);
   });
 
   it("keeps memory and storage agreeing when storage is full", () => {

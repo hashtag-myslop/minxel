@@ -4,12 +4,16 @@
 //!
 //! Reading (`read_palette`) accepts:
 //! - **`.hex`**: one color per line as hex digits, `RRGGBB` (Lospec's
-//!   format), with or without `#`. Eight digits are read as `AARRGGBB`
-//!   (paint.net's `.txt`), the alpha dropped. Lines starting with `;` or
-//!   `//` are comments.
+//!   format), with or without `#`. Eight digits without `#` are read as
+//!   `AARRGGBB` (paint.net's `.txt`), the alpha dropped; with `#` they're
+//!   refused, as they'd more likely be CSS's `#RRGGBBAA`, which reading as
+//!   paint.net's would quietly turn into another color. Lines starting
+//!   with `;` or `//` are comments.
 //! - **`.gpl`**: GIMP's palette (Aseprite, Krita and Inkscape read and write
-//!   it too): a `GIMP Palette` first line, an optional `Name:`, then
-//!   `R G B name` lines in decimal.
+//!   it too): a `GIMP Palette` first line, optional headers (`Name:`,
+//!   `Columns:`, Aseprite's `Channels: RGBA`), then `R G B name` lines in
+//!   decimal (`R G B A name` with `Channels: RGBA`: fully transparent
+//!   entries are skipped, as a PNG's transparent pixels are).
 //! - **`.pal`**: JASC's (Paint Shop Pro): `JASC-PAL`, a version line, a
 //!   count, then `R G B` lines.
 //! - **`.png`** (or any PNG): the image's distinct colors in reading order,
@@ -32,11 +36,11 @@
 use std::io::Cursor;
 
 use crate::error::Error;
-use crate::palette::Rgb;
+use crate::palette::{MAX_SLOTS, Rgb};
 
 /// The most colors a palette can hold: a document's, every slot but the
-/// reserved transparent one.
-pub const MAX_COLORS: usize = 255;
+/// reserved transparent one (255).
+pub const MAX_COLORS: usize = MAX_SLOTS - 1;
 
 /// The biggest file read, in bytes: a 255-color text palette is a few KB,
 /// and a big PNG of a palette a few hundred. Bigger is not a palette (a
@@ -161,8 +165,9 @@ fn check_count(count: usize) -> Result<(), Error> {
     if count == 0 {
         Err(invalid("no colors in it"))
     } else if count > MAX_COLORS {
+        // (Not the count: readers stop as soon as there are too many.)
         Err(invalid(format!(
-            "{count} colors; a palette holds at most {MAX_COLORS}"
+            "more than {MAX_COLORS} colors; a palette holds at most {MAX_COLORS}"
         )))
     } else {
         Ok(())
@@ -185,10 +190,11 @@ fn read_hex(text: &str) -> Result<Vec<Rgb>, Error> {
         if line.starts_with(';') || line.starts_with("//") {
             continue;
         }
+        let hashed = line.starts_with('#');
         let digits = line.strip_prefix('#').unwrap_or(line);
         // Check the digits ourselves: `from_str_radix` alone would also
-        // take a leading "+".
-        let hex = (digits.len() == 6 || digits.len() == 8)
+        // take a leading "+". Eight only without `#` (see the module docs).
+        let hex = (digits.len() == 6 || (digits.len() == 8 && !hashed))
             && digits.bytes().all(|b| b.is_ascii_hexdigit());
         let value = u32::from_str_radix(digits, 16).ok().filter(|_| hex);
         let Some(value) = value else {
@@ -207,26 +213,32 @@ fn read_hex(text: &str) -> Result<Vec<Rgb>, Error> {
     Ok(colors)
 }
 
-/// `.gpl`: see the module docs. Header lines (`Name:`, `Columns:`) and
-/// comments (`#`) may come anywhere after the first line.
+/// `.gpl`: see the module docs. Header lines and comments (`#`) may come
+/// anywhere after the first line. A header is a word and a colon
+/// (`Name:`, `Columns:`, `Channels:`, ones still to come): a color line
+/// starts with a number, so the two can't be confused.
 fn read_gpl(text: &str) -> Result<PaletteFile, Error> {
     let mut name = None;
+    // Aseprite's `Channels: RGBA`: each color has an alpha after its blue.
+    let mut rgba = false;
     let mut colors = Vec::new();
     for (number, line) in content_lines(text).skip(1) {
         if line.starts_with('#') {
             continue;
         }
-        if let Some(value) = line.strip_prefix("Name:") {
-            let value = value.trim();
-            if !value.is_empty() {
-                name = Some(value.to_string());
+        if let Some((key, value)) = header(line) {
+            match key {
+                "Name" if !value.is_empty() => name = Some(value.to_string()),
+                "Channels" => rgba = value.eq_ignore_ascii_case("RGBA"),
+                _ => {} // (Columns: how GIMP lays the swatches out)
             }
             continue;
         }
-        if line.starts_with("Columns:") {
-            continue;
+        let (color, alpha) = decimal_rgb(line, number, rgba)?;
+        if alpha == Some(0) {
+            continue; // fully transparent: not a color
         }
-        colors.push(decimal_rgb(line, number)?);
+        colors.push(color);
         if colors.len() > MAX_COLORS {
             break;
         }
@@ -247,7 +259,7 @@ fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     check_count(count)?;
     let colors = lines
         .take(count)
-        .map(|(number, line)| decimal_rgb(line, number))
+        .map(|(number, line)| decimal_rgb(line, number, false).map(|(color, _)| color))
         .collect::<Result<Vec<_>, _>>()?;
     if colors.len() != count {
         return Err(invalid(format!(
@@ -258,14 +270,33 @@ fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     Ok(colors)
 }
 
-/// A line starting with three decimal numbers 0–255 (red, green, blue);
-/// anything after them (a name, an alpha) is ignored.
-fn decimal_rgb(line: &str, number: usize) -> Result<Rgb, Error> {
+/// A `.gpl` header line, `Key: value` (the key a word, no spaces), as
+/// the key and the trimmed value; `None` for anything else.
+fn header(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    let word = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic());
+    word.then(|| (key, value.trim()))
+}
+
+/// A line starting with three decimal numbers 0–255 (red, green, blue),
+/// and with `alpha`, a fourth (handed back too). Anything after them (a
+/// name; a JASC file's alpha) is ignored.
+fn decimal_rgb(line: &str, number: usize, alpha: bool) -> Result<(Rgb, Option<u8>), Error> {
     let mut parts = line.split_whitespace().map(|p| p.parse::<u8>());
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(Ok(r)), Some(Ok(g)), Some(Ok(b))) => Ok(Rgb::new(r, g, b)),
+    let rgb = match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(r)), Some(Ok(g)), Some(Ok(b))) => Some(Rgb::new(r, g, b)),
+        _ => None,
+    };
+    let a = if alpha {
+        parts.next().and_then(Result::ok).map(Some)
+    } else {
+        Some(None) // (not asked for: fine)
+    };
+    match (rgb, a) {
+        (Some(rgb), Some(a)) => Ok((rgb, a)),
         _ => Err(invalid(format!(
-            "line {number} isn't a color (three numbers, 0 to 255): {}",
+            "line {number} isn't a color ({} numbers, 0 to 255): {}",
+            if alpha { "four" } else { "three" },
             clip(line)
         ))),
     }
@@ -362,6 +393,12 @@ mod tests {
         let file = read_palette(text.as_bytes()).unwrap();
         assert_eq!(file.name.as_deref(), Some("Sunset 4"));
         assert_eq!(hexes(&file), [0xff0040, 0x0080ff]);
+        // Aseprite's, with alpha: a fully transparent entry is skipped,
+        // others come in as their color.
+        let rgba = "GIMP Palette\nChannels: RGBA\n#\n  0   0   0   0\tUntitled\n255 0 0 128\n0 0 255 255 Blue\n";
+        let file = read_palette(rgba.as_bytes()).unwrap();
+        assert_eq!(hexes(&file), [0xff0000, 0x0000ff]);
+        assert!(read_palette(b"GIMP Palette\nChannels: RGBA\n1 2 3\n").is_err());
     }
 
     #[test]
@@ -382,10 +419,12 @@ mod tests {
         assert!(err(b"").contains("no colors"));
         assert!(err(b"hello there").contains("line 1 isn't a color"));
         assert!(err(b"+fffff").contains("isn't a color")); // not hex digits
+        // CSS's #RRGGBBAA isn't quietly read as paint.net's AARRGGBB.
+        assert!(err(b"#ff000080").contains("isn't a color"));
         assert!(err(b"GIMP Palette\n300 0 0\n").contains("line 2"));
         // Too many: refused, not cut short.
         let many: String = (0..256).map(|i| format!("{i:06x}\n")).collect();
-        assert!(err(many.as_bytes()).contains("at most 255"));
+        assert!(err(many.as_bytes()).contains("more than 255 colors"));
         let huge = vec![b'0'; MAX_PALETTE_FILE_BYTES + 1];
         assert!(err(&huge).contains("too big"));
     }

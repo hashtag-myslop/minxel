@@ -5,12 +5,12 @@ import {
   backgroundOf,
   clampSide,
   cleanChoices,
-  MAX_COLORS,
   MAX_SIDE,
   type NewDrawingChoices,
   pencilFor,
   screenSize,
 } from "./new-drawing";
+import { MAX_COLORS } from "./palette-rules";
 
 const defaults: NewDrawingChoices = {
   width: 2224,

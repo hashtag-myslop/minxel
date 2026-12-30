@@ -306,11 +306,18 @@ async function main() {
       fresh.dispose();
     }
   }
-  // "new drawing" (the library's button, the drawing menu's item) asks
-  // first: size, palette, background (new-drawing.ts). Creating remembers
-  // the choices for next time, then switches to the new drawing.
   // The palette library (palette-library.ts): saved palettes, and palette
   // files in and out. A browser's first library holds the starting palette.
+  const paletteLibrary = PaletteLibrary.open(localStorage, {
+    name: "starter",
+    colors: START_PALETTE,
+  });
+  if (paletteLibrary.problems.length > 0) {
+    const notice = $("notice");
+    notice.textContent = [notice.textContent, ...paletteLibrary.problems]
+      .filter(Boolean)
+      .join("; ");
+  }
   const palettes = new PaletteLibraryPanel(
     {
       panel: $("palettes-panel") as Panel,
@@ -324,7 +331,7 @@ async function main() {
       fileInput: $("palette-file-input") as HTMLInputElement,
     },
     {
-      library: PaletteLibrary.open(localStorage, { name: "starter", colors: START_PALETTE }),
+      library: paletteLibrary,
       core,
       // "Save" keeps the palette in front: the new drawing's being edited,
       // or this drawing's (its listed colors), named after the drawing.
@@ -334,12 +341,16 @@ async function main() {
           : { name: meta.name, colors: doc.palette().map((c) => c.color) },
       useForNewDrawing: (colors) => newDrawingPanel.useColors(colors),
       download: (bytes, name, type) => download(bytes, name, type),
+      // (Where the drawings' import says what went wrong: it stays.)
       report: (message) => {
-        $("error").textContent = message;
+        $("notice").textContent = message;
       },
     },
   );
 
+  // "new drawing" (the library's button, the drawing menu's item) asks
+  // first: size, palette, background (new-drawing.ts). Creating remembers
+  // the choices for next time, then switches to the new drawing.
   const newDrawingPanel = new NewDrawingPanel(
     {
       panel: $("new-drawing") as HTMLElement & { open: boolean },
