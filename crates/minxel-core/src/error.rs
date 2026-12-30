@@ -63,8 +63,9 @@ pub enum Error {
     NoColorizeSession,
     /// Starting colorize with a session already on.
     ColorizeInProgress,
-    /// Deleting or splitting one of colorize's working layers: they go
-    /// together, by applying or cancelling.
+    /// Deleting, splitting, duplicating or merging (either side of a merge
+    /// down) one of colorize's working layers: they go together, by
+    /// applying or cancelling.
     WorkingLayer,
     /// Merging down the bottom layer: there's nothing below to merge into.
     NoLayerBelow,

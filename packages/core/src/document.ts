@@ -328,7 +328,8 @@ export class MinxelDocument {
 
   /**
    * Merge a layer down: paint it over the layer below into one layer, in
-   * the lower one's place with its name, selected, with an empty history.
+   * the lower one's place with its name and reference mark (the upper
+   * one's mark goes with it), selected, with an empty history.
    * One step on the "layers" chain: undo brings both back, histories and
    * all. Refused (with a message saying why) for the bottom layer, if
    * either layer is hidden, if the lower one is locked, and for colorize's

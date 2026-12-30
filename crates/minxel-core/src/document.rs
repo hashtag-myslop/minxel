@@ -1143,6 +1143,9 @@ impl Document {
                 }
             };
             raster.set_tile(t, Some(tile));
+            // (An upper tile showing nothing, over no lower tile, made an
+            // empty tile: freed, as empty tiles are never kept.)
+            raster.compact_tile(t);
         }
         let mut merged = Layer::restore(
             merged_id,
@@ -2236,6 +2239,27 @@ mod tests {
         let merged = d.merge_layer_down(top).unwrap();
         assert_eq!(pixel(&d, merged, 5, 5), gold);
         assert_eq!(pixel(&d, merged, 1, 1), 1, "the ink below");
+    }
+
+    #[test]
+    fn merging_down_takes_tiles_only_one_layer_has() {
+        // Tiles are 64 px: (80, 10) is in a tile only the upper layer
+        // paints, (10, 70) in one only the lower layer does, and (80, 70)
+        // in one where the upper layer shows nothing (its color replaced
+        // by transparency) over no lower tile, which stays unallocated.
+        let (mut d, bottom, top) = two_layers();
+        let gone = d.add_color(Rgb::new(0, 90, 160)).unwrap();
+        dot(&mut d, 80, 10, 2);
+        dot(&mut d, 80, 70, gone);
+        d.select_layer(bottom).unwrap();
+        dot(&mut d, 10, 70, 1);
+        d.remove_color_replacing(gone, TRANSPARENT).unwrap();
+        let merged = d.merge_layer_down(top).unwrap();
+        assert_eq!(pixel(&d, merged, 80, 10), 2, "upper only");
+        assert_eq!(pixel(&d, merged, 10, 70), 1, "lower only");
+        let raster = d.layer(merged).unwrap().raster();
+        let tile = raster.tiles_x() as usize + 1; // (80, 70): the tile at (1, 1)
+        assert!(raster.tile(tile).is_none(), "nothing shows: no tile");
     }
 
     #[test]

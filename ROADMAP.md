@@ -136,6 +136,11 @@ touched.
 - **Textures:** they're sent to the engine as JSON on every stroke. That's
   fine at starter sizes, but worth changing if big textures make pen-down
   lag.
+- **Memory ceiling.** Nothing stops a drawing growing past what the
+  browser allows (about 4 GiB): at 8192², each full layer is 64 MiB, so
+  around 60 of them (painted, duplicated, or kept for undo) could crash the
+  page. A document-wide memory budget, or tiles shared between copies, if
+  big canvases need it (review, 2026-12-29).
 - **Colorize** runs on the main thread and takes about 6 bytes a pixel. A
   worker, or tiled labels, if big canvases need it.
 - **PNG export limits:** expose them to hosts, so the UI offers only the

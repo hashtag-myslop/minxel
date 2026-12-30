@@ -357,7 +357,7 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
 - **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
   the selected layer's other actions over the list, a menu put away again
   by choosing or by ⋯: **duplicate** (a copy just above, selected) and
-  **merge down** (onto the layer below; 2026-12-30), **use as reference
+  **merge down** (onto the layer below; 2026-12-29), **use as reference
   (lineart)** / **stop using as reference**, and **split by color** (one
   layer per color, in its place); each one undo step. Room to grow
   without crowding the title bar (the swipe-left row actions are planned
