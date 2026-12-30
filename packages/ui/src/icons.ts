@@ -41,7 +41,6 @@ import {
   lockClosedSharp,
   lockOpenSharp,
   removeSharp,
-  reorderThreeSharp,
   saveSharp,
   trashSharp,
 } from "ionicons/icons";
@@ -102,7 +101,6 @@ export const ICONS = {
   more: svg(ellipsisHorizontalSharp),
   open: svg(folderOpenSharp),
   redo: svg(arrowRedoSharp),
-  reorder: svg(reorderThreeSharp),
   save: svg(saveSharp),
   settings: svg(cogSharp),
   trash: svg(trashSharp),

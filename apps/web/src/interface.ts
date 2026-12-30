@@ -680,6 +680,7 @@ export function createInterface(host: InterfaceHost): Interface {
     id: number;
     visible: boolean;
     lock: LayerLock;
+    reference: boolean;
     to: number;
     name: string;
   }>;
@@ -696,6 +697,17 @@ export function createInterface(host: InterfaceHost): Interface {
     const { id, lock } = (e as LayerEvent).detail;
     act(() => doc.setLayerLock(id, lock));
   });
+  // From a row's tray (swipe left): a reference layer is lineart that
+  // fills seeing "reference" find their area in, wherever they paint (saved,
+  // not history, like a lock); a duplicate is a copy just above, selected
+  // (one step in the layers panel's undo).
+  layers.addEventListener("layer-reference", (e) => {
+    const { id, reference } = (e as LayerEvent).detail;
+    act(() => doc.setLayerReference(id, reference));
+  });
+  layers.addEventListener("layer-duplicate", (e) =>
+    act(() => doc.duplicateLayer((e as LayerEvent).detail.id)),
+  );
   layers.addEventListener("layer-move", (e) => {
     // `to` counts rows from the top; the engine counts positions from the
     // bottom of the stack.
@@ -708,43 +720,29 @@ export function createInterface(host: InterfaceHost): Interface {
     act(() => doc.renameLayer(id, name));
   });
   el("add-layer").onclick = () => act(() => doc.addLayer());
-  // The selected layer's other actions: ⋯ shows them over the list, and
-  // choosing one (or ⋯ again) puts them away.
+  // The selected layer's other actions (the ones not in its row's tray):
+  // ⋯ shows them over the list, and choosing one (or ⋯ again) puts them
+  // away.
   const layerMenu = el<Menu>("layer-menu");
   // Closing the panel puts the menu away too (it's for that moment's layer).
   new MutationObserver(() => {
     if (!panels.layers.open) layerMenu.hidden = true;
   }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
-  /** The menu's items, for the selected layer (whether it's a reference). */
-  const layerMenuItems = (): MenuItem[] => {
-    // (Never for colorize's working layers: ⋯ rests on them, see render.)
-    const layer = doc.layers().find((l) => l.id === doc.activeLayer);
-    return [
-      { id: "duplicate", label: "duplicate", icon: "duplicate" },
-      { id: "merge-down", label: "merge down", icon: "mergeDown" },
-      layer?.reference
-        ? { id: "unreference", label: "stop using as reference", icon: "reference" }
-        : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
-      { id: "split", label: "split by color", icon: "split" },
-    ];
-  };
+  // (Never for colorize's working layers: ⋯ rests on them, see render.)
+  layerMenu.items = [
+    { id: "merge-down", label: "merge down", icon: "mergeDown" },
+    { id: "split", label: "split by color", icon: "split" },
+  ] satisfies MenuItem[];
   el("layer-more").onclick = () => {
-    layerMenu.items = layerMenuItems();
     layerMenu.hidden = !layerMenu.hidden;
   };
   layerMenu.addEventListener("choose", (e) => {
     const { id } = (e as CustomEvent<{ id: string }>).detail;
     layerMenu.hidden = true;
-    // A copy just above, selected; or this layer painted over the one
-    // below, as one. Each one step in the layers panel's undo. (The engine
-    // says why a merge is refused: the bottom layer, hidden or locked.)
-    if (id === "duplicate") act(() => doc.duplicateLayer(doc.activeLayer));
+    // This layer painted over the one below, as one: one step in the
+    // layers panel's undo. (The engine says why a merge is refused: the
+    // bottom layer, hidden or locked.)
     if (id === "merge-down") act(() => doc.mergeLayerDown(doc.activeLayer));
-    // A reference layer is lineart that fills seeing "reference" find their
-    // area in, wherever they paint (saved, not history, like a lock).
-    if (id === "reference" || id === "unreference") {
-      act(() => doc.setLayerReference(doc.activeLayer, id === "reference"));
-    }
     // One layer per color, in its place (one undo step in the layers
     // history). A layer of one color has nothing to split: say so.
     if (id === "split") {
@@ -1281,7 +1279,7 @@ export function createInterface(host: InterfaceHost): Interface {
       "disabled",
       layers.layers.length <= 1 || activeRole !== "none",
     );
-    // Nor do they have other actions (`layerMenuItems`): ⋯ rests.
+    // Nor do they merge or split (the layer menu): ⋯ rests.
     el("layer-more").toggleAttribute("disabled", activeRole !== "none");
     if (activeRole !== "none") layerMenu.hidden = true;
 
@@ -1289,9 +1287,6 @@ export function createInterface(host: InterfaceHost): Interface {
     sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
     rotationSlider.label = `${rotation}°`;
 
-    // The layer menu, while open, follows the selection (a row tapped, or
-    // an undo, while it shows): its reference item reads for that layer.
-    if (!layerMenu.hidden) layerMenu.items = layerMenuItems();
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;

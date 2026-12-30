@@ -723,7 +723,7 @@
         <div class="segments" role="radiogroup" aria-label="what the fill sees">
           <button role="radio" data-setting="fillSource" data-value="layer" title="find the area in the selected layer">layer</button>
           <button role="radio" data-setting="fillSource" data-value="visible" title="find the area in all visible layers">visible</button>
-          <button role="radio" data-setting="fillSource" data-value="reference" title="find the area in the reference layers (lineart: layers ⋯)">reference</button>
+          <button role="radio" data-setting="fillSource" data-value="reference" title="find the area in the reference layers (lineart: swipe a layer left to mark one)">reference</button>
         </div>
         <div class="segments" role="radiogroup" aria-label="how far the fill reaches">
           <button role="radio" data-setting="fillExtent" data-value="connected" title="fill the connected area">connected</button>
@@ -800,8 +800,8 @@
     <mx-icon-button slot="actions" id="layers-redo" class="history" icon="redo" quiet label="redo layer change"></mx-icon-button>
     <mx-icon-button slot="actions" id="add-layer" icon="add" quiet label="add layer"></mx-icon-button>
     <mx-icon-button slot="actions" id="delete-layer" icon="trash" quiet label="delete layer"></mx-icon-button>
-    <!-- The selected layer's other actions (duplicate, merge down,
-         reference, split by color), shown over the list (interface.ts). -->
+    <!-- The selected layer's actions that aren't in its row's tray (merge
+         down, split by color), shown over the list (interface.ts). -->
     <mx-icon-button slot="actions" id="layer-more" icon="more" quiet label="layer actions"></mx-icon-button>
     <mx-menu id="layer-menu" hidden></mx-menu>
     <mx-layers id="layers"></mx-layers>
@@ -854,7 +854,7 @@
   <mx-panel id="colorize-panel" heading="colorize">
     <p class="panel-note">Scribble a color into each area on the hints layer; draw blockers where
       the lineart leaves a gap. Areas with no hint get palette colors. The lineart is the
-      reference layers (layers ⋯).</p>
+      reference layers (swipe a layer left to mark one).</p>
     <div class="panel-group">
       <mx-toggle id="colorize-gaps-toggle" label="close gaps in lines"></mx-toggle>
       <mx-range id="colorize-gap-size" label="up to" min="2" step="2" unit="px"></mx-range>

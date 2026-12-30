@@ -549,7 +549,7 @@ freely (only the golden hashes need updating).
     so lineart on one layer holds in a fill on another (owner: the layer by
     default, both are useful), or **the reference layers** (owner,
     2026-12-29): layers marked as lineart (`Layer::reference`, from the
-    layers panel's ⋯; shown by a bookmark on the row), composited, and
+    row's tray; shown by a bookmark on the row), composited, and
     nothing else, so flats painted on their own layer don't stop each
     other, only the lines do. Refused with no reference layer visible
     (`Error::NoReferenceLayers`): it would otherwise fill the whole
