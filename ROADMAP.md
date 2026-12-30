@@ -57,10 +57,12 @@ The order isn't decided: pick from here.
 
 - **Select and transform**: select part of a layer, then move, scale,
   rotate or flip it (or a whole layer). Still to design:
-  - how a selection is shown and stored;
-  - whether a transform is one undo step;
+  - how a selection is shown and stored; - typical crawling ants, with thin dark overlay on unselected items
+  - whether a transform is one undo step; 
+    - transforms should have a temporary history while moving around to undo/redo working steps
+    - once a transform is finalized, it is a single undo step in the layer history
   - pixel-art-safe resampling;
-  - how it treats locked layers.
+  - how it treats locked layers. - locked layers cannot be transformed, should be able to unlock a layer without losing selection
 
 ### Navigation
 
@@ -77,6 +79,7 @@ Built, being tested:
 - An optional background color: the drawing starts with a layer named
   "Background" at the bottom, filled with that color, under the usual
   empty "Layer 1".
+  - currently this replaces layer 2, but really it should be a "layer 0" so that it doesn't interfere with forward layer numbering. Done (feat/transform): new layers are numbered one past the highest "Layer N", so the next after "Layer 1" is "Layer 2".
 
 Later: once palettes can be saved, import one from a file or pick one
 from the library.

@@ -920,9 +920,10 @@ impl Document {
 
     // ----- layer structure (layers chain) ----------------------------------
 
-    /// Add an empty layer just above the active one and make it active.
-    /// With a layer in a group selected, it goes in that group too; with a
-    /// group selected, it goes in at the group's top.
+    /// Add an empty layer just above the active one and make it active,
+    /// named "Layer N" (`next_layer_name`). With a layer in a group
+    /// selected, it goes in that group too; with a group selected, it goes
+    /// in at the group's top.
     pub fn add_layer(&mut self) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         if self.layers.len() >= MAX_LAYERS {
@@ -930,7 +931,7 @@ impl Document {
         }
         let (first, next) = self.reserve_ids(1)?;
         let id = LayerId(first);
-        let mut layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
+        let mut layer = Layer::new(id, self.next_layer_name(), self.width, self.height);
         let active = self.active_index();
         let selected = &self.layers[active];
         let index = if selected.is_group() {
@@ -959,6 +960,20 @@ impl Document {
         let first = self.next_layer_id;
         let next = first.checked_add(n).ok_or(Error::LayerIdsExhausted)?;
         Ok((first, next))
+    }
+
+    /// "Layer N", one past the highest N of the layers named that way now
+    /// (owner, 2026-12-30: numbers count layers, not ids, so a starting
+    /// "Background" is a "layer 0" and the next added after "Layer 1" is
+    /// "Layer 2"; groups take ids too, which used to skip numbers).
+    fn next_layer_name(&self) -> String {
+        let highest = self
+            .layers
+            .iter()
+            .filter_map(|l| l.name().strip_prefix("Layer ")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("Layer {}", highest.saturating_add(1))
     }
 
     /// Delete a layer, or a group with every layer in it. It can be
@@ -2251,9 +2266,11 @@ mod tests {
         assert_eq!(d.available_steps(Chain::Layers), (0, 0));
         assert_eq!(d.available_steps(Chain::Layer(bg)), (0, 0));
         assert_eq!(d.color_at(50, 40), 2);
-        // Adding a layer gets a fresh id.
+        // Adding a layer gets a fresh id, and the next number: Background
+        // is a "layer 0".
         let next = d.add_layer().unwrap();
         assert!(next != bg && next != top);
+        assert_eq!(d.layer(next).unwrap().name(), "Layer 2");
         // Only one of the colors, or transparent: an empty "Background".
         assert_eq!(
             Document::with_background(10, 10, &[INK, RED], 3).err(),
