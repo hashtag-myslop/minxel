@@ -648,10 +648,10 @@ freely (only the golden hashes need updating).
     Areas cost by the area: a dithered lineart with specks 0 (an area of
     every other pixel) peaks near 31 bytes a pixel. Room to make it leaner
     (labels by tile) if big canvases need it.
-  - **open questions for the owner** (review, 2026-12-29): hidden hints
-    and blockers still count (hidden reference layers don't); and while
-    the fill tool is armed its bar takes colorize's place, hiding apply
-    and preview.
+  - **settled** (owner, 2026-12-30): hidden hints and blockers still
+    count (hidden reference layers don't), as built. While the fill tool
+    is armed, its bar takes colorize's place, hiding apply and preview:
+    fine for now, to revisit if it gets in the way.
 - **Split a layer by color (owner, 2026-12-29; built 2026-12-29).** The
   layers panel's ⋯ → "split by color" puts one layer per color in the
   selected layer's place (`Document::split_layer_by_color`): each holds
@@ -752,6 +752,11 @@ freely (only the golden hashes need updating).
   - **file format version 6** carries it all (`docs/file-format.md`).
 - **Layers, next:** merging everything visible, and multi-select, may
   come later (`ROADMAP.md`).
+- **New drawing menu (owner, 2026-12-30):** choose the dimensions (the
+  device's screen size by default) and the starting palette (the default,
+  edited; later, from a file or the palette library), and optionally a
+  background color, which starts the drawing with a filled "Background"
+  layer under the empty "Layer 1".
 - **Palettes (owner, 2026-12-29):** a palette library; importing and
   exporting palettes; and a palette swap: bring a palette into an existing
   drawing and remap its colors to the new palette.

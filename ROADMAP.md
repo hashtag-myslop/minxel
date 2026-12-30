@@ -30,16 +30,8 @@ The order isn't decided: pick from here.
 
 ### Layers
 
-- **Swipe-left row actions** (Procreate-like). Swiping a row left reveals
-  lock, reference, duplicate and rename. With rename there, tap-to-rename
-  goes away. The name then becomes a place to drag from, so the drag
-  handles can go too. Built (hold to drag), being tested.
-- **Duplicate layer.** Built (row tray), being tested.
-- Merge Layers. Merge down and merging a group built (layers ⋯), being
-  tested; merging everything visible could come later.
-- Layer Groups. Built, being tested: one level deep, fold, drag in and
-  out, group actions in ⋯ and the tray. Later: multi-select to group
-  several layers at once.
+- Merge everything visible into one layer.
+- Multi-select, to group (or merge) several layers at once.
 
 ### Fill
 
@@ -72,6 +64,15 @@ The order isn't decided: pick from here.
 - **Document navigator**: a small overview of the whole drawing, with zoom
   buttons that step through whole-number zooms (100%, 200%, ½…).
 
+### New drawing menu
+
+- Choose the dimensions (by default, the device's screen size).
+- Start from a palette: edit the default before starting. Once palettes
+  can be saved, import one from a file or pick one from the library.
+- An optional background color: the drawing starts with a layer named
+  "Background" at the bottom, filled with that color, under the usual
+  empty "Layer 1".
+
 ---
 
 ## UX passes
@@ -80,7 +81,9 @@ The order isn't decided: pick from here.
   - hotbar details: the default hotbar has no fill tool, so new users can't
     reach colorize (in the fill panel) until they add it;
   - a shared segmented control for tool options, once a second tool has
-    options.
+    options;
+  - the fill panel: its two "sees" switches become the bar's three-way
+    segmented choice (owner, 2026-12-30: the most intuitive).
 - **Dedicated passes** for small screens (phones, including small ones) and
   for large screens.
 
@@ -88,17 +91,16 @@ The order isn't decided: pick from here.
 
 ## Waiting on a decision
 
-- **Colorize:** hidden hints and blockers still count; hidden reference
-  layers don't. Is that right?
-- **Colorize:** while the fill tool is armed during a session, the fill bar
-  takes colorize's place (hiding preview and apply).
-- **Fill panel:** two switches for the three-way "sees" setting, or one
-  segmented choice?
+- **Merging a group:** the result isn't a reference layer, even if a layer
+  in it was. Should it be?
 - **Brush lists:** draw textured brush samples bigger, so the texture
   shows?
 
 ## Watching
 
+- **Colorize:** while the fill tool is armed during a session, its bar
+  takes colorize's place, hiding preview and apply. Fine for now (owner,
+  2026-12-30); bring it up if it gets in the way.
 - **Colorize "splotch":** now and then a hinted area isn't completely
   filled in the preview (gaps off), and it isn't reproducible yet. If it
   shows up, turn preview off and on:
@@ -173,3 +175,7 @@ touched.
 | #22–23 | Fill tool; closing gaps in lines                                  |
 | #24    | Split a layer by color                                            |
 | #25–27 | Reference layers; colorize (#27 brought the stacked pair to main) |
+| #28    | This roadmap                                                      |
+| #29    | Duplicate a layer; merge down                                     |
+| #30    | Layer rows: swipe for a tray of actions, hold to drag             |
+| #31    | Layer groups (file format 6)                                      |
