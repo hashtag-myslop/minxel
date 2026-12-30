@@ -458,6 +458,10 @@ See `docs/note-taker-design.md` for the main consumer of this contract.
 
 ## 6. Roadmap
 
+The short list, for the owner to edit (ideas inbox, what's next, open
+decisions), is `ROADMAP.md` at the repo root. This section keeps the long
+version: the decisions and details behind each item.
+
 Each item is one or more feature branches, following the workflow in `CLAUDE.md`. Phase 3's
 remaining part (download/open `.minxel` files with optional flatten, indexed PNG export) was
 put after the brush engine on 2026-12-25, and done right after it, followed by a document
