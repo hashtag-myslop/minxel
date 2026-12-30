@@ -63,9 +63,18 @@ pub enum Error {
     NoColorizeSession,
     /// Starting colorize with a session already on.
     ColorizeInProgress,
-    /// Deleting or splitting one of colorize's working layers: they go
-    /// together, by applying or cancelling.
+    /// Deleting, splitting, duplicating or merging (either side of a merge
+    /// down) one of colorize's working layers: they go together, by
+    /// applying or cancelling.
     WorkingLayer,
+    /// Merging down the bottom layer: there's nothing below to merge into.
+    NoLayerBelow,
+    /// Merging down onto a hidden layer: it would change what can't be
+    /// seen (the hidden-layer rule, as for `LayerHidden`).
+    LayerBelowHidden,
+    /// Merging down onto a locked layer (fully or alpha): the merge paints
+    /// on it. Says which lock, for the message.
+    LayerBelowLocked(Lock),
     /// A pen sample holding NaN or infinity. (Finite values out of range
     /// are clamped instead.)
     InvalidSample,
@@ -149,6 +158,12 @@ impl fmt::Display for Error {
                 f,
                 "a colorize layer: it goes when colorize is applied or cancelled"
             ),
+            Error::NoLayerBelow => write!(f, "can't merge down, there's no layer below"),
+            Error::LayerBelowHidden => write!(f, "can't merge down, the layer below is hidden"),
+            Error::LayerBelowLocked(Lock::Alpha) => {
+                write!(f, "can't merge down, the layer below is alpha-locked")
+            }
+            Error::LayerBelowLocked(_) => write!(f, "can't merge down, the layer below is locked"),
             Error::InvalidGapSize(gap) => write!(
                 f,
                 "invalid gap size {gap} (at most {})",
@@ -204,6 +219,8 @@ pub enum LayerAction {
     Erase,
     Undo,
     Redo,
+    /// Merging the selected layer down onto the one below.
+    MergeDown,
 }
 
 impl LayerAction {
@@ -214,6 +231,7 @@ impl LayerAction {
             LayerAction::Erase => "erase",
             LayerAction::Undo => "undo",
             LayerAction::Redo => "redo",
+            LayerAction::MergeDown => "merge down",
         }
     }
 }

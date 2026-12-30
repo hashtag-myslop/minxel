@@ -47,11 +47,11 @@ pixels, where its precision is invisible):
 
 A document has several independent history **chains**:
 
-| Chain         | Records                                                          | Count         |
-| ------------- | ---------------------------------------------------------------- | ------------- |
-| layer chain   | pixel edits to that layer                                        | one per layer |
-| palette chain | adding, recoloring and removing palette colors                   | one           |
-| layers chain  | structural operations: add, delete, move, rename, split by color | one           |
+| Chain         | Records                                                                                  | Count         |
+| ------------- | ---------------------------------------------------------------------------------------- | ------------- |
+| layer chain   | pixel edits to that layer                                                                | one per layer |
+| palette chain | adding, recoloring and removing palette colors                                           | one           |
+| layers chain  | structural operations: add, delete, move, rename, duplicate, merge down, split by color… | one           |
 
 - **Each chain is undone by its own controls (owner, 2026-12-28).** Undo and
   redo name the chain they act on (`Document::undo(chain)`). The app gives
@@ -60,7 +60,7 @@ A document has several independent history **chains**:
   active layer's drawing only, and the palette and layers panels each have
   undo and redo buttons in their title bars for their own chains. So what a
   gesture undoes never depends on what was done last, and structural
-  operations to come (merging, grouping) are undone from the layers panel,
+  operations (merging, and grouping to come) are undone from the layers panel,
   never mixed with strokes. (Until then, the most recent action decided an
   "active chain" that undo and redo acted on: renaming a layer, say, made
   the next two-finger tap undo the rename. Files still carry an
@@ -77,6 +77,15 @@ A document has several independent history **chains**:
   - _Deleting a layer keeps the whole layer_, pixels and history chain included,
     inside the layers-chain entry. Undoing the delete brings it back exactly as
     it was, history and all.
+  - _One known exception (review, 2026-12-29), left for the owner:_ entries
+    made **from** pixels (split by color, merge down, applying colorize)
+    keep the layers they made as they were made. Undo one, paint on the
+    layers it brought back (or change the palette), then redo it: the redo
+    puts back the made layers as they were, so that new paint goes out of
+    sight. Nothing is lost (undo brings it back again), but it's the one
+    place one chain's step can hide another's. A fix, if wanted: drop the
+    layers chain's redo when another chain records a step while such an
+    entry is next to redo.
 - **Edits that leave no trace aren't history (owner, 2026-12-24).** A
   cancelled edit, or one that changed no pixels (a no-op tap), records
   nothing, so there's no empty step for undo to walk back through.
@@ -675,7 +684,30 @@ freely (only the golden hashes need updating).
     rather than pixel by pixel);
   - tool options: a shared segmented control (packages/ui) with arrow-key
     moves between choices, once a second tool has options.
-- **Layers (owner, 2026-12-29):** duplicate a layer.
+- **Duplicate and merge down (owner, 2026-12-29; built 2026-12-29).**
+  Both are one step on the layers chain, and neither is offered for
+  colorize's working layers:
+  - **duplicate** (`Document::duplicate_layer`): a copy of the pixels
+    just above, selected, named "‹name› copy", with the layer's
+    visibility, lock and reference mark. Its history starts empty: it's a
+    new layer from then on (a copied history would double its memory, and
+    undo on the copy would go back past its own making);
+  - **merge down** (`Document::merge_layer_down`): the selected layer
+    painted over the one below, as it shows (a color replaced by
+    transparency lets the pixel below through), into one layer in the
+    lower one's place, with its name and reference mark, selected. Each
+    pixel keeps its own palette index, so the palette's undo still works.
+    The merged layer's history starts empty (its pixels came from two
+    histories); undo on the layers chain brings both back, histories and
+    all. The upper one goes out first, so the group never holds more
+    layers than before, and a full document (1000 layers) merges too;
+  - merge down is refused for the bottom layer, when either layer is
+    hidden (the hidden-layer rule) and when the lower one is locked,
+    fully or alpha (the merge paints on it). The upper one's own lock
+    doesn't matter: it goes, as a locked layer may be deleted.
+- **Layers, next (owner, 2026-12-29):** layer groups;
+  merging more than two layers (a group, or everything visible) may come
+  with them; and a UX pass on the rows (`ROADMAP.md`).
 - **Palettes (owner, 2026-12-29):** a palette library; importing and
   exporting palettes; and a palette swap: bring a palette into an existing
   drawing and remap its colors to the new palette.
