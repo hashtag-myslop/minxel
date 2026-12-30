@@ -19,11 +19,13 @@
  *   Colorize's working layers have only the lock and rename (the engine
  *   refuses copying them, and as temporary layers they aren't offered as
  *   references), and groups have no reference mark.
- * - **Groups** (owner, 2026-12-29): a group's row has a folder for a
- *   thumbnail and a chevron that folds it shut (hiding its layers' rows)
+ * - **Groups** (owner, 2026-12-29): a group's row has a chevron that
+ *   folds it shut (hiding its layers' rows)
  *   or open; its layers' rows sit indented below it. A group is selected,
  *   hidden, locked and moved like a layer; its visibility and lock apply
- *   to every layer in it. One level deep.
+ *   to every layer in it. One level deep. Its thumbnail (owner,
+ *   2026-12-30) is its layers flattened, a little smaller than a layer's
+ *   and framed as a folder, tab on top, so it reads as a group at a glance.
  * - **Reordering:** press and hold a row (about a third of a second), then
  *   drag it up or down. A quick vertical swipe scrolls the list instead,
  *   and a sideways one opens the tray. With a mouse, just drag. The list
@@ -103,8 +105,9 @@ export interface LayerRow {
   readonly role?: "none" | "hints" | "blockers" | "flats";
   /**
    * A small picture of the layer (the host draws it and may redraw it in
-   * place; the same canvas is shown, not a copy). Null: none yet. (A group
-   * shows a folder instead.)
+   * place; the same canvas is shown, not a copy). Null: none yet. A
+   * group's is its layers together, drawn to fit inside the folder frame
+   * (50 × 33 CSS px, smaller than a layer's 60 × 45 box).
    */
   readonly thumbnail?: HTMLCanvasElement | null;
   /** A layer group: its layers are the rows just below it naming it `parent`. */
@@ -283,16 +286,29 @@ export class Layers extends LitElement {
         --mx-tap: 28px;
         flex: none;
       }
-      /* A group's thumbnail: a folder in the same box. */
+      /* A group's thumbnail: its layers' picture, framed as a folder (an
+         outline hugging the picture, and a tab on its top left like the
+         folder icon's) in the same 60 × 45 box as a layer's. The host
+         draws it to fit 50 × 33 so the frame (2px a side) and the tab
+         (6px) fit too. The margin above the frame makes room for the tab. */
       .thumb .folder {
-        width: 30px;
-        height: 30px;
-        color: var(--mx-slate);
+        position: relative;
+        display: grid;
+        margin-top: 6px;
+        border: 2px solid var(--mx-slate);
+        border-radius: 0 2px 2px 2px;
       }
-      .thumb .folder svg {
-        display: block;
-        width: 100%;
-        height: 100%;
+      .thumb .folder::before {
+        content: "";
+        position: absolute;
+        bottom: 100%;
+        left: -2px; /* over the frame's left edge, flush with it */
+        width: max(14px, 45%);
+        height: 6px;
+        background: var(--mx-slate);
+        /* Square on the left, a slanted right edge: a folder's tab. */
+        clip-path: polygon(0 0, 70% 0, 100% 100%, 0 100%);
+        border-radius: 2px 0 0 0;
       }
       /* The row being dragged: lifted above the others. */
       .row.dragging {
@@ -821,7 +837,7 @@ export class Layers extends LitElement {
                   >
                     ${
                       layer.group
-                        ? html`<span class="folder">${unsafeSVG(ICONS.group)}</span>`
+                        ? html`<span class="folder">${layer.thumbnail ?? nothing}</span>`
                         : (layer.thumbnail ?? nothing)
                     }
                   </button>

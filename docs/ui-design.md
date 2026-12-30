@@ -374,8 +374,10 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   **merge group into one layer** and **ungroup** (its layers stay where
   they are). Each is one undo step. It closes with the panel.
 - **Groups (owner, 2026-12-29):** one level deep. A group's row has a
-  chevron that folds it shut or open (saved with the drawing), a folder
-  for a thumbnail, its name and the eye; its layers' rows sit indented
+  chevron that folds it shut or open (saved with the drawing), a
+  thumbnail of its layers together (owner, 2026-12-30: a little smaller
+  than a layer's, framed as a folder with its tab on top, so it reads as
+  a group at a glance; a layer switched off inside is left out), its name and the eye; its layers' rows sit indented
   below it along a faint rule, hidden while it's folded. Tapping it
   selects it for its own actions: its tray holds lock, duplicate (the
   group and its layers) and rename; the eye and lock apply to every layer

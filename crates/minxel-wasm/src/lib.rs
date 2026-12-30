@@ -269,7 +269,8 @@ impl WasmDocument {
     }
 
     /// A small RGBA preview of one layer, shown or hidden, the same size as
-    /// `thumbnailRgba`. See `Document::layer_thumbnail_rgba`.
+    /// `thumbnailRgba` (a group's: its switched-on layers together). See
+    /// `Document::layer_thumbnail_rgba`.
     #[wasm_bindgen(js_name = layerThumbnailRgba)]
     pub fn layer_thumbnail_rgba(&self, id: f64, max_side: f64) -> Result<Vec<u8>, JsError> {
         self.inner

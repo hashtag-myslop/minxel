@@ -748,7 +748,9 @@ export class MinxelDocument {
    * A small preview of one layer, whether shown or hidden, made the same way
    * and the same size as `thumbnail` (for a layer list). Costs about as much
    * as that layer's painted pixels: remake it only when `layerVersion`
-   * (or the palette) has changed.
+   * (or the palette) has changed. A group's is its layers together (those
+   * switched on, whether or not the group is): remake it when one of
+   * theirs changes, or one is switched on or off, or moves in or out.
    */
   layerThumbnail(
     layerId: number,

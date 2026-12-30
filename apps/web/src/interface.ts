@@ -803,9 +803,16 @@ export function createInterface(host: InterfaceHost): Interface {
   // from, the layer's pixel version and the palette version, so a stroke
   // redraws only its own layer's thumbnail. Only while the panel is open:
   // nobody sees them otherwise, and big layers cost a few ms each.
+  //
+  // A group's thumbnail is its layers flattened (the engine does that for a
+  // group id), drawn into a smaller box so the list can frame it as a
+  // folder (owner, 2026-12-30). It's redrawn when any of its layers' pixels
+  // change, one is switched on or off, or one moves in or out.
   const thumbnails = new Map<number, { canvas: HTMLCanvasElement; drawn: string }>();
-  /** The box a thumbnail fits in, in CSS px (layers.ts `.thumb`). */
+  /** The box a layer's thumbnail fits in, in CSS px (layers.ts `.thumb`). */
   const THUMB_BOX = { width: 60, height: 45 };
+  /** The box a group's fits in, inside its folder frame (layers.ts `.folder`). */
+  const GROUP_THUMB_BOX = { width: 50, height: 33 };
 
   function thumbnailFor(id: number): HTMLCanvasElement {
     let entry = thumbnails.get(id);
@@ -819,27 +826,39 @@ export function createInterface(host: InterfaceHost): Interface {
   }
 
   /** Redraw the thumbnails whose layer (or the palette) changed since they were drawn. */
-  function refreshThumbnails(ids: readonly number[]) {
+  function refreshThumbnails(rows: readonly LayerRow[]) {
     // Drawn at the screen's real pixels and shown at exactly that size (or
     // a whole multiple, for small canvases): any other CSS scaling of a
     // pixel-art thumbnail would drop or smear thin lines. See thumbnail-fit.ts.
     const dpr = window.devicePixelRatio || 1;
-    const fit = fitThumbnail(
-      doc.width,
-      doc.height,
-      Math.floor(THUMB_BOX.width * dpr),
-      Math.floor(THUMB_BOX.height * dpr),
-    );
+    const fitIn = (box: { width: number; height: number }) =>
+      fitThumbnail(
+        doc.width,
+        doc.height,
+        Math.floor(box.width * dpr),
+        Math.floor(box.height * dpr),
+      );
+    const layerFit = fitIn(THUMB_BOX);
+    const groupFit = fitIn(GROUP_THUMB_BOX);
     // Every layer's pixel version in one engine call.
     const versions = doc.layerVersions();
-    for (const id of ids) {
-      const entry = thumbnails.get(id);
+    for (const row of rows) {
+      const entry = thumbnails.get(row.id);
       if (!entry) continue;
+      const fit = row.group ? groupFit : layerFit;
+      // What the picture is made of: the layer's pixels, or for a group,
+      // each of its layers' pixels and whether it's switched on.
+      const source = row.group
+        ? rows
+            .filter((l) => l.parent === row.id)
+            .map((l) => `${l.id}.${versions.get(l.id)}.${l.visible ? 1 : 0}`)
+            .join(",")
+        : `${versions.get(row.id)}`;
       // Anything that changes the picture or its size on screen.
-      const key = `${versions.get(id)}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
+      const key = `${source}:${doc.paletteVersion}:${fit.maxSide}:${dpr}`;
       if (entry.drawn === key) continue;
       entry.drawn = key;
-      const t = doc.layerThumbnail(id, fit.maxSide);
+      const t = doc.layerThumbnail(row.id, fit.maxSide);
       entry.canvas.width = t.width;
       entry.canvas.height = t.height;
       entry.canvas.style.width = `${(t.width * fit.enlarge) / dpr}px`;
@@ -849,7 +868,7 @@ export function createInterface(host: InterfaceHost): Interface {
     }
     // Forget layers that are gone (a deleted layer brought back by undo
     // just gets a new thumbnail).
-    const live = new Set(ids);
+    const live = new Set(rows.map((l) => l.id));
     for (const id of thumbnails.keys()) if (!live.has(id)) thumbnails.delete(id);
   }
 
@@ -1290,10 +1309,9 @@ export function createInterface(host: InterfaceHost): Interface {
     // Re-read only when they changed: render() also runs on every slider move.
     if (doc.layersVersion !== shownLayersVersion) {
       shownLayersVersion = doc.layersVersion;
-      // (Groups have no pixels: they show a folder, not a thumbnail.)
       layers.layers = [...doc.layers()]
         .reverse()
-        .map((l) => ({ ...l, thumbnail: l.group ? null : thumbnailFor(l.id) }));
+        .map((l) => ({ ...l, thumbnail: thumbnailFor(l.id) }));
     }
     // The ⋯ menu's actions follow the selected layer (and the list).
     const menuKey = `${doc.layersVersion}:${doc.activeLayer}`;
@@ -1302,7 +1320,7 @@ export function createInterface(host: InterfaceHost): Interface {
       layerMenu.items = layerMenuItems();
     }
     if (panels.layers.open) {
-      refreshThumbnails(layers.layers.flatMap((l) => (l.group ? [] : [l.id])));
+      refreshThumbnails(layers.layers);
     }
     layers.active = doc.activeLayer;
     if (

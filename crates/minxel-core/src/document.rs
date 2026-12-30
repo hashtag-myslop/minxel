@@ -1911,9 +1911,26 @@ impl Document {
     /// rules as `thumbnail_rgba` (same size, `thumbnail_size`): for a layer
     /// list. Its cost is that layer's painted pixels; `Layer::raster()`'s
     /// `version()` says when it's worth making again.
+    ///
+    /// A group (no pixels of its own) previews its layers flattened
+    /// together (owner, 2026-12-30: a combined picture on the group's
+    /// row). Like a layer's own preview it ignores the group's own eye,
+    /// but a layer inside that's switched off is left out, since it adds
+    /// nothing to the group's picture. Its cost is its layers' painted
+    /// pixels; their versions, and which are switched on, say when to
+    /// make it again.
     pub fn layer_thumbnail_rgba(&self, id: LayerId, max_side: u32) -> Result<Vec<u8>, Error> {
-        let layer = self.layer(id).ok_or(Error::NoSuchLayer(id))?;
-        Ok(self.thumbnail_of(std::iter::once(layer), max_side))
+        let i = self.index_of(id)?;
+        if self.layers[i].is_group() {
+            // `block` runs bottom child ..= the group itself; the group has
+            // no pixels, so including it would change nothing, but leave
+            // it out anyway for clarity.
+            let inside = self.layers[self.block(i)]
+                .iter()
+                .filter(|l| !l.is_group() && l.visible());
+            return Ok(self.thumbnail_of(inside, max_side));
+        }
+        Ok(self.thumbnail_of(std::iter::once(&self.layers[i]), max_side))
     }
 
     /// The thumbnail of `layers` (bottom first), flattened by `for_each_pixel_of`.
@@ -3697,6 +3714,28 @@ mod tests {
         assert_eq!(d.set_layer_visible(g, false), Err(Error::EditInProgress));
         assert_eq!(d.set_layer_lock(g, Lock::None), Err(Error::EditInProgress));
         d.end_edit().unwrap();
+    }
+
+    #[test]
+    fn a_groups_thumbnail_flattens_its_switched_on_layers() {
+        let (mut d, bottom, top, g) = grouped();
+        // Bring the bottom layer in too: both layers are in the group.
+        d.move_layer(bottom, 0, Some(g)).unwrap();
+        // Max side 100 on the 100×80 canvas: full size, one pixel each.
+        let px = |t: &[u8], x: usize, y: usize| t[(y * 100 + x) * 4..][..4].to_vec();
+        let (ink, red) = ([34, 32, 52, 255], [190, 50, 40, 255]);
+        let t = d.layer_thumbnail_rgba(g, 100).unwrap();
+        assert_eq!(px(&t, 1, 1), ink, "the bottom layer's paint");
+        assert_eq!(px(&t, 2, 2), red, "the top layer's paint over it");
+        assert_eq!(px(&t, 3, 3), red);
+        // The group's own eye doesn't matter (like any layer's preview)…
+        d.set_layer_visible(g, false).unwrap();
+        assert_eq!(d.layer_thumbnail_rgba(g, 100).unwrap(), t);
+        // …but a layer inside that's switched off adds nothing.
+        d.set_layer_visible(top, false).unwrap();
+        let t = d.layer_thumbnail_rgba(g, 100).unwrap();
+        assert_eq!(px(&t, 2, 2), ink, "the bottom layer shows through");
+        assert_eq!(px(&t, 3, 3), [0; 4]);
     }
 
     #[test]
