@@ -16,12 +16,15 @@
 import {
   type Brush,
   type Chain,
+  type ColorizeOptions,
   type FillExtent,
   type FillOptions,
   type FillSource,
   type LayerLock,
+  type LayerRole,
   MAX_BRUSH_SIZE,
   MAX_FILL_GAP,
+  MAX_SPECK,
   type MinxelCore,
   type MinxelDocument,
 } from "@minxel/core";
@@ -167,6 +170,11 @@ interface Settings {
    * off by default), and the widest it closes, in pixels. */
   fillCloseGaps: boolean;
   fillGapSize: number;
+  /** Colorize's own: closing gaps (off by default) and how wide, and the
+   *  speck size (unhinted areas smaller than this merge), in pixels. */
+  colorizeCloseGaps: boolean;
+  colorizeGapSize: number;
+  colorizeSpecks: number;
   /** Whether the status line shows the view and autosave info on wider
    * screens (owner, 2026-12-28; on by default). Problems show regardless. */
   statusLine: boolean;
@@ -187,6 +195,9 @@ function loadSettings(): Settings {
     fillExtent: "connected",
     fillCloseGaps: false,
     fillGapSize: 4,
+    colorizeCloseGaps: false,
+    colorizeGapSize: 4,
+    colorizeSpecks: DEFAULT_SPECKS,
     statusLine: true,
     hotbar: [...DEFAULT_HOTBAR],
     studioFolded: [],
@@ -196,6 +207,23 @@ function loadSettings(): Settings {
   } catch {
     return defaults;
   }
+}
+
+/** Colorize's speck size to start with: hatching's gaps, a stray pixel or
+ *  two, not small shapes. And the slider's top (the engine takes more). */
+const DEFAULT_SPECKS = 16;
+const MAX_SPECKS_SETTING = 256;
+/** How long after the last change a colorize preview is remade, at the
+ *  least: long enough that a burst of strokes remakes it once. (Longer on
+ *  big canvases: see `keepPreviewUpToDate`.) */
+const PREVIEW_DELAY_MS = 250;
+
+/** A gap size from storage (or a slider), even and in range: in twos, as
+ *  the engine's brush has a radius of whole pixels, half the gap rounded
+ *  up, so an odd size acts as the even one above it. */
+function evenGapSize(value: unknown): number {
+  const size = Math.ceil(Number(value) / 2) * 2;
+  return Number.isFinite(size) ? Math.min(Math.max(size, 2), MAX_FILL_GAP) : 4;
 }
 
 const el = <T extends HTMLElement>(id: string) => {
@@ -254,6 +282,7 @@ export function createInterface(host: InterfaceHost): Interface {
     settings: el<Panel>("settings-panel"),
     hotbarAdd: el<Panel>("hotbar-panel"),
     fill: el<Panel>("fill-panel"),
+    colorize: el<Panel>("colorize-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");
@@ -688,9 +717,10 @@ export function createInterface(host: InterfaceHost): Interface {
   }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
   /** The menu's items, for the selected layer (whether it's a reference). */
   const layerMenuItems = (): MenuItem[] => {
-    const reference = doc.layers().find((l) => l.id === doc.activeLayer)?.reference ?? false;
+    // (Never for colorize's working layers: ⋯ rests on them, see render.)
+    const layer = doc.layers().find((l) => l.id === doc.activeLayer);
     return [
-      reference
+      layer?.reference
         ? { id: "unreference", label: "stop using as reference", icon: "reference" }
         : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
       { id: "split", label: "split by color", icon: "split" },
@@ -891,19 +921,148 @@ export function createInterface(host: InterfaceHost): Interface {
     saveSettings();
     render();
   });
-  /** The gap size setting, even and in range (it comes from storage). In
-   *  twos: the engine's brush has a radius of whole pixels, half the gap
-   *  rounded up, so an odd size acts as the even one above it. */
-  const gapSizeSetting = () => {
-    const size = Math.ceil(Number(settings.fillGapSize) / 2) * 2;
-    return Number.isFinite(size) ? Math.min(Math.max(size, 2), MAX_FILL_GAP) : 4;
-  };
+  /** The fill's gap size setting, even and in range (`evenGapSize`). */
+  const gapSizeSetting = () => evenGapSize(settings.fillGapSize);
   /** The widest gap a fill closes now: 0 when closing gaps is off. */
   const closeGaps = () => (settings.fillCloseGaps ? gapSizeSetting() : 0);
 
   /** A tool option's current value. */
   const toolOption = (setting: string | undefined) =>
     setting ? (settings as unknown as Record<string, unknown>)[setting] : undefined;
+
+  // ----- colorize -----------------------------------------------------------------
+  // Flats behind lineart, all at once (owner, 2026-12-29; the engine's
+  // `colorize`). A session is three working layers in the drawing (hints,
+  // blockers, the preview), started from the fill tool's ⋯ panel (owner:
+  // it's a kind of fill); while one is on, its bar shows on the top row
+  // (the fill tool's instead while that's armed). The bar picks which
+  // working layer you draw on, shows the preview, and applies or cancels.
+  // "Preview on" is just the preview layer shown: turning it on works the
+  // flats out, and they're remade a moment after hints, blockers, lineart,
+  // palette or settings change (never mid-stroke). Its settings (⋯) are its
+  // own, kept in this browser.
+
+  const colorizeBar = el("colorize-bar");
+  const colorizeGaps = el<Toggle>("colorize-gaps-toggle");
+  const colorizeGapSize = el<Range>("colorize-gap-size");
+  const colorizeSpecks = el<Range>("colorize-specks");
+  colorizeGapSize.max = MAX_FILL_GAP;
+  colorizeSpecks.max = Math.min(MAX_SPECKS_SETTING, MAX_SPECK);
+  colorizeGaps.addEventListener("switch", (e) => {
+    settings.colorizeCloseGaps = (e as CustomEvent<{ on: boolean }>).detail.on;
+    saveSettings();
+    render();
+  });
+  colorizeGapSize.addEventListener("range-change", (e) => {
+    settings.colorizeGapSize = (e as CustomEvent<{ value: number }>).detail.value;
+    saveSettings();
+    render();
+  });
+  colorizeSpecks.addEventListener("range-change", (e) => {
+    settings.colorizeSpecks = (e as CustomEvent<{ value: number }>).detail.value;
+    saveSettings();
+    render();
+  });
+  /** The speck size setting, whole and in range (it comes from storage). */
+  const speckSetting = () => {
+    const size = Math.round(Number(settings.colorizeSpecks));
+    return Number.isFinite(size) ? Math.min(Math.max(size, 0), MAX_SPECKS_SETTING) : DEFAULT_SPECKS;
+  };
+  const colorizeOptions = (): ColorizeOptions => ({
+    closeGaps: settings.colorizeCloseGaps ? evenGapSize(settings.colorizeGapSize) : 0,
+    specks: speckSetting(),
+  });
+  /** The session's working layer with `role` (none, with no session).
+   *  The topmost, as the engine's (a session has one of each anyway). */
+  const working = (role: LayerRole) => doc.layers().findLast((l) => l.role === role);
+
+  // Starting one: the fill panel's menu. Once started, the fill tool is put
+  // down and its panel closed, so the colorize bar (preview, apply) shows in
+  // the fill bar's place; you draw hints with the pen, or arm fill again to
+  // bucket them in. A refusal (no reference layers yet) leaves both as they
+  // were, with the reason shown.
+  const fillMenu = el<Menu>("fill-menu");
+  fillMenu.items = [{ id: "colorize", label: "colorize: flats behind lineart", icon: "colorize" }];
+  fillMenu.addEventListener("choose", (e) => {
+    if ((e as CustomEvent<{ id: string }>).detail.id !== "colorize") return;
+    act(() => {
+      doc.startColorize(); // throws on a refusal: the rest is skipped
+      filling = false;
+      panels.fill.open = false; // (render would close it too, with fill put down)
+    });
+  });
+
+  colorizeBar.addEventListener("click", (e) => {
+    const pick = (e.target as Element).closest<HTMLElement>("[data-colorize-layer]");
+    const layer = pick && working(pick.dataset.colorizeLayer as LayerRole);
+    if (layer) act(() => doc.selectLayer(layer.id));
+  });
+  el("colorize-preview").onclick = () => {
+    const preview = working("flats");
+    if (!preview) return;
+    act(() => {
+      if (!preview.visible) {
+        makePreview(); // worked out before it shows
+        previewMadeFrom = previewInputs();
+      }
+      doc.setLayerVisible(preview.id, !preview.visible);
+    });
+  };
+  // Applying makes the flats a layer and ends the session; cancelling ends
+  // it without. Both are one step in the layers panel's undo.
+  el("colorize-apply").onclick = () => act(() => doc.applyColorize(colorizeOptions()));
+  el("colorize-cancel").onclick = () => act(() => doc.cancelColorize());
+
+  /** Everything a preview is made from, as a string to compare: the
+   *  lineart (visible reference layers), hints and blockers as they are now
+   *  (their pixel versions), the palette, and the settings. */
+  function previewInputs(): string {
+    const versions = doc
+      .layers()
+      .filter(
+        (l) =>
+          (l.reference && l.visible && l.role === "none") ||
+          l.role === "hints" ||
+          l.role === "blockers",
+      )
+      .map((l) => `${l.id}:${doc.layerVersion(l.id)}`);
+    return JSON.stringify([versions, doc.paletteVersion, colorizeOptions()]);
+  }
+  /** What the preview showing was made from ("": nothing yet). */
+  let previewMadeFrom = "";
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How long the last preview took to make, in ms. */
+  let previewCost = 0;
+  /** Make the preview, timing it. */
+  function makePreview() {
+    const started = performance.now();
+    try {
+      doc.colorizePreview(colorizeOptions());
+    } finally {
+      // (The engine's part only: redrawing the new flats, on the next
+      // frame, costs more on top, so on big canvases this is low.)
+      previewCost = performance.now() - started;
+    }
+  }
+  /** While the preview shows, remake it a moment after what it's made from
+   *  changes (from `render`, which every change goes through). The moment
+   *  is at least `PREVIEW_DELAY_MS`, and three times as long as the last
+   *  preview took: making one holds up drawing while it runs (it's on this
+   *  thread), so on a big canvas or a slow device it waits for a longer
+   *  pause, and drawing stays most of the time. */
+  function keepPreviewUpToDate() {
+    if (!working("flats")?.visible || previewInputs() === previewMadeFrom) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(
+      () => {
+        // Mid-stroke, wait: the stroke's end renders, and comes back here.
+        if (doc.isEditing || !working("flats")?.visible) return;
+        previewMadeFrom = previewInputs(); // (even if it fails: no retrying in a loop)
+        act(makePreview);
+      },
+      Math.max(PREVIEW_DELAY_MS, 3 * previewCost),
+    );
+  }
 
   // ----- the top row's layout (index.html, #top) ------------------------------------
   // Measured here, where CSS can't: whether the armed tool's options fit
@@ -1108,8 +1267,16 @@ export function createInterface(host: InterfaceHost): Interface {
     ) {
       panels.layers.dismiss();
     }
-    // The engine refuses to delete the last layer.
-    el("delete-layer").toggleAttribute("disabled", layers.layers.length <= 1);
+    // The engine refuses to delete the last layer, or one of colorize's
+    // working layers (they go when it's applied or cancelled).
+    const activeRole = layers.layers.find((l) => l.id === doc.activeLayer)?.role ?? "none";
+    el("delete-layer").toggleAttribute(
+      "disabled",
+      layers.layers.length <= 1 || activeRole !== "none",
+    );
+    // Nor do they have other actions (`layerMenuItems`): ⋯ rests.
+    el("layer-more").toggleAttribute("disabled", activeRole !== "none");
+    if (activeRole !== "none") layerMenu.hidden = true;
 
     // The size the pen paints at: the slider's, within the brush's limit.
     sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
@@ -1121,15 +1288,35 @@ export function createInterface(host: InterfaceHost): Interface {
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
-    // The armed tool's options bar (only the fill tool has one, so far);
-    // a tool's panel closes when it's put away.
-    const armed = filling ? "fill" : null;
+    // The armed tool's options bar (the fill tool's), or colorize's while
+    // a session is on; a tool's panel closes when it's put away.
+    const armed = filling ? "fill" : doc.colorizeOn ? "colorize" : null;
     for (const bar of toolBars) {
       bar.hidden = bar.dataset.tool !== armed;
       if (bar.hidden) toolPanel(bar).open = false;
-      for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio]")) {
+      for (const b of bar.querySelectorAll<HTMLElement>("button[role=radio][data-setting]")) {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
+    }
+    // Nothing to start while a session is on (the fill panel's menu).
+    fillMenu.hidden = doc.colorizeOn;
+    // Colorize's bar: the working layer drawn on, and the preview. (Only
+    // with a session on: render runs on every slider move, and reading the
+    // layers isn't free.)
+    if (doc.colorizeOn) {
+      const drawnOn = doc.layers().find((l) => l.id === doc.activeLayer)?.role;
+      for (const b of colorizeBar.querySelectorAll<HTMLElement>("[data-colorize-layer]")) {
+        b.setAttribute("aria-checked", String(b.dataset.colorizeLayer === drawnOn));
+      }
+      el("colorize-preview").setAttribute(
+        "aria-pressed",
+        String(working("flats")?.visible ?? false),
+      );
+      colorizeGaps.on = settings.colorizeCloseGaps;
+      colorizeGapSize.value = evenGapSize(settings.colorizeGapSize);
+      colorizeGapSize.disabled = !settings.colorizeCloseGaps;
+      colorizeSpecks.value = speckSetting();
+      keepPreviewUpToDate();
     }
     placeTop();
     for (const toggle of toolSwitches) {

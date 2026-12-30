@@ -25,8 +25,10 @@
 //! layer blob   = id, name, visible, lock, flags, raster, tile chain
 //!                (lock: a byte, 0 none, 1 alpha, 2 full. Format version 3
 //!                 on: earlier blobs have none, and are unlocked)
-//!                (flags: a byte, bit 0 a reference layer; other bits are
-//!                 refused. Format version 5 on: earlier blobs have none)
+//!                (flags: a byte, bit 0 a reference layer, bits 1-2 a
+//!                 colorize role: 0 none, 1 hints, 2 blockers, 3 flats;
+//!                 other bits are refused. Format version 5 on: earlier
+//!                 blobs have none)
 //! raster       = count, (tile index, 4096 bytes)…   (non-empty tiles only, increasing)
 //! ```
 //!
@@ -49,7 +51,7 @@ use super::codec::{Reader, Writer};
 use crate::document::{Document, LayerOp, MAX_NAME_BYTES};
 use crate::error::Error;
 use crate::history::History;
-use crate::layer::{Layer, LayerId, Lock, TileEdit};
+use crate::layer::{Layer, LayerId, Lock, Role, TileEdit};
 use crate::palette::{Rgb, Slot, SlotChange};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile, TileSlot};
 
@@ -90,11 +92,15 @@ const RENAME: u8 = 3;
 const GROUP: u8 = 4;
 
 /// A layer blob's flags byte (format version 5 on): bit 0, a reference
-/// layer. The other bits are kept for later marks and refused for now.
+/// layer; bits 1 and 2, its colorize role (`Role::code`). The other bits
+/// are kept for later marks and refused for now.
 const REFERENCE: u8 = 1;
+const ROLE_SHIFT: u8 = 1;
+const KNOWN_FLAGS: u8 = 0b111;
 
 fn layer_flags(layer: &Layer) -> u8 {
-    if layer.reference() { REFERENCE } else { 0 }
+    let reference = if layer.reference() { REFERENCE } else { 0 };
+    reference | layer.role().code() << ROLE_SHIFT
 }
 
 // ----- encoding ---------------------------------------------------------------
@@ -474,9 +480,10 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
         Lock::None
     };
     let flags = if bounds.version >= 5 { r.u8()? } else { 0 };
-    if flags & !REFERENCE != 0 {
+    if flags & !KNOWN_FLAGS != 0 {
         return Err(Error::InvalidFile("history: unknown layer flags".into()));
     }
+    let role = Role::from_code(flags >> ROLE_SHIFT).expect("two bits: every value is a role");
     // A deleted layer needs a full tile table, even if it's empty: charge it.
     budget.charge(bounds.tile_table_bytes(), "deleted layers")?;
     let mut raster = Raster::new(bounds.width, bounds.height);
@@ -491,5 +498,6 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     let history = read_chain(r, budget, |r, b| read_tile_edit(r, bounds, b))?;
     let mut layer = Layer::restore(LayerId(id), name, visible, lock, raster, history);
     layer.set_reference(flags & REFERENCE != 0);
+    layer.set_role(role);
     Ok(layer)
 }

@@ -56,6 +56,11 @@ export interface LayerRow {
   /** A reference layer (shown by a bookmark before the name). */
   readonly reference?: boolean;
   /**
+   * A colorize working layer's role (left out, or "none": an ordinary
+   * layer). Working layers are highlighted: different, and temporary.
+   */
+  readonly role?: "none" | "hints" | "blockers" | "flats";
+  /**
    * A small picture of the layer (the host draws it and may redraw it in
    * place; the same canvas is shown, not a copy). Null: none yet.
    */
@@ -112,6 +117,18 @@ export class Layers extends LitElement {
       }
       .row.active {
         background: var(--mx-sky);
+      }
+      /* Colorize's working layers (owner, 2026-12-29: a color highlight, as
+         they're different and temporary): the focus teal down the edge,
+         and a tint of it, dashed off from the rows around. */
+      .row.working {
+        box-shadow: inset 4px 0 0 var(--mx-focus);
+        background: color-mix(in srgb, var(--mx-focus) 14%, var(--mx-paper));
+        outline: 1px dashed var(--mx-focus);
+        outline-offset: -1px;
+      }
+      .row.working.active {
+        background: color-mix(in srgb, var(--mx-focus) 22%, var(--mx-sky));
       }
       .row.dragging {
         position: relative;
@@ -310,7 +327,7 @@ export class Layers extends LitElement {
           (layer) => layer.id,
           (layer) => html`
             <div
-              class="row ${layer.id === id ? "active" : ""} ${layer.id === this.#drag?.id ? "dragging" : ""}"
+              class="row ${layer.id === id ? "active" : ""} ${layer.id === this.#drag?.id ? "dragging" : ""} ${(layer.role ?? "none") !== "none" ? "working" : ""}"
               data-id=${layer.id}
               @click=${() => {
                 if (layer.id !== id) emit(this, "layer-select", { id: layer.id });
