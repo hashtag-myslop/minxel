@@ -155,9 +155,9 @@ interface Settings {
   grid: boolean;
   undoButtons: boolean;
   /**
-   * Where the fill tool finds its region: the selected layer, or
-   * everything visible (owner, 2026-12-28: the layer by default; both are
-   * useful).
+   * Where the fill tool finds its region: the selected layer, everything
+   * visible, or the reference layers (lineart on other layers) (owner,
+   * 2026-12-28: the layer by default; all are useful).
    */
   fillSource: FillSource;
   /** How far the fill tool reaches: the connected area, or every pixel of
@@ -686,13 +686,28 @@ export function createInterface(host: InterfaceHost): Interface {
   new MutationObserver(() => {
     if (!panels.layers.open) layerMenu.hidden = true;
   }).observe(panels.layers, { attributes: true, attributeFilter: ["open"] });
-  layerMenu.items = [{ id: "split", label: "split by color", icon: "layers" }];
+  /** The menu's items, for the selected layer (whether it's a reference). */
+  const layerMenuItems = (): MenuItem[] => {
+    const reference = doc.layers().find((l) => l.id === doc.activeLayer)?.reference ?? false;
+    return [
+      reference
+        ? { id: "unreference", label: "stop using as reference", icon: "reference" }
+        : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
+      { id: "split", label: "split by color", icon: "split" },
+    ];
+  };
   el("layer-more").onclick = () => {
+    layerMenu.items = layerMenuItems();
     layerMenu.hidden = !layerMenu.hidden;
   };
   layerMenu.addEventListener("choose", (e) => {
     const { id } = (e as CustomEvent<{ id: string }>).detail;
     layerMenu.hidden = true;
+    // A reference layer is lineart that fills seeing "reference" find their
+    // area in, wherever they paint (saved, not history, like a lock).
+    if (id === "reference" || id === "unreference") {
+      act(() => doc.setLayerReference(doc.activeLayer, id === "reference"));
+    }
     // One layer per color, in its place (one undo step in the layers
     // history). A layer of one color has nothing to split: say so.
     if (id === "split") {
@@ -830,6 +845,8 @@ export function createInterface(host: InterfaceHost): Interface {
   // each choice names the setting it sets, so one handler serves every
   // tool's bar and panel.
 
+  /** What a fill can see (settings come from storage: checked against these). */
+  const FILL_SOURCES: readonly FillSource[] = ["layer", "visible", "reference"];
   /** The settings a tool option may set (the page names them). */
   const TOOL_OPTION_SETTINGS = new Set<string>(["fillSource", "fillExtent"]);
   /** Set one tool option, from its bar or its panel, and keep it. */
@@ -1098,6 +1115,9 @@ export function createInterface(host: InterfaceHost): Interface {
     sizeSlider.label = `${Math.min(size, library.sizeLimit(brushId))}px`;
     rotationSlider.label = `${rotation}°`;
 
+    // The layer menu, while open, follows the selection (a row tapped, or
+    // an undo, while it shows): its reference item reads for that layer.
+    if (!layerMenu.hidden) layerMenu.items = layerMenuItems();
     gridToggle.on = settings.grid;
     renderer.grid = settings.grid;
     undoToggle.on = settings.undoButtons;
@@ -1184,7 +1204,7 @@ export function createInterface(host: InterfaceHost): Interface {
       if (!filling) return null;
       // (Settings come from storage: anything unknown is the default.)
       const options: FillOptions = {
-        source: settings.fillSource === "visible" ? "visible" : "layer",
+        source: FILL_SOURCES.includes(settings.fillSource) ? settings.fillSource : "layer",
         extent: settings.fillExtent === "everywhere" ? "everywhere" : "connected",
         closeGaps: closeGaps(),
       };

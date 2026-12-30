@@ -42,6 +42,12 @@ pub enum FillSource {
     /// eye sees around the tapped pixel (the topmost visible paint), so
     /// lineart on another layer holds the fill in.
     Visible,
+    /// The visible **reference layers** (`Layer::reference`), composited:
+    /// just the lineart, whatever else is painted (owner, 2026-12-29). So
+    /// flats can go on their own layer, and fills there don't stop at each
+    /// other, only at the lines. `Document::fill` refuses it with no
+    /// reference layer visible.
+    Reference,
 }
 
 /// How far a fill reaches (owner, 2026-12-28).
@@ -254,21 +260,27 @@ pub(crate) fn flood(
     color: u8,
     options: FillOptions,
 ) -> Result<(), Error> {
-    // The color the region is made of, at any pixel: the painted layer's
-    // there, or the topmost visible paint. (A function of `layers` rather
-    // than a closure holding on to it, so `layers[active]` can be painted
-    // between looks.)
+    // The layers the fill looks at, topmost first: chosen once, not at
+    // every pixel (a fill changes only `layers[active]`'s pixels, never
+    // which layers show or are reference layers).
+    let looked: Vec<usize> = (0..layers.len())
+        .rev()
+        .filter(|&i| match options.source {
+            FillSource::Layer => i == active,
+            FillSource::Visible => layers[i].visible(),
+            FillSource::Reference => layers[i].visible() && layers[i].reference(),
+        })
+        .collect();
+    // The color the region is made of, at any pixel: the topmost paint
+    // there among those layers. (A function of `layers` rather than a
+    // closure holding on to it, so `layers[active]` can be painted between
+    // looks.)
     let seen = |layers: &[Layer], x: u32, y: u32| -> u8 {
-        match options.source {
-            FillSource::Layer => resolve[layers[active].raster().get(x, y) as usize],
-            FillSource::Visible => layers
-                .iter()
-                .rev() // topmost first
-                .filter(|l| l.visible())
-                .map(|l| resolve[l.raster().get(x, y) as usize])
-                .find(|&c| c != 0)
-                .unwrap_or(0),
-        }
+        looked
+            .iter()
+            .map(|&i| resolve[layers[i].raster().get(x, y) as usize])
+            .find(|&c| c != 0)
+            .unwrap_or(0)
     };
     let region = seen(layers, x, y);
     let canvas = Rect {
@@ -825,6 +837,35 @@ mod tests {
             fill_with(&mut d, 29, 15, RED, closing(gap));
             assert_eq!(pixel(&d, layer, 29, 15), RED, "gap {gap}");
         }
+    }
+
+    #[test]
+    fn a_fill_seeing_reference_layers_sees_only_them() {
+        // Lines on a reference layer, a red blob on another layer, and the
+        // fill on a third: seeing references, the fill stops at the lines
+        // but not at the red blob (it isn't lineart).
+        let mut d = doc();
+        let lines = d.active_layer();
+        edit(&mut d, |d| d.draw_line((10, 0), (10, 19), INK).unwrap());
+        d.set_layer_reference(lines, true).unwrap();
+        d.add_layer().unwrap();
+        edit(&mut d, |d| d.draw_line((3, 0), (3, 19), RED).unwrap());
+        let flats = d.add_layer().unwrap();
+        let reference = FillOptions {
+            source: FillSource::Reference,
+            ..FillOptions::default()
+        };
+        fill_with(&mut d, 0, 0, RED, reference);
+        assert_eq!(pixel(&d, flats, 5, 5), RED, "past the red blob");
+        assert_eq!(pixel(&d, flats, 12, 5), 0, "not past the lines");
+        // A hidden reference layer isn't seen; with none, the fill is refused.
+        d.set_layer_visible(lines, false).unwrap();
+        d.begin_edit().unwrap();
+        assert!(matches!(
+            d.fill(0, 0, RED, reference),
+            Err(Error::NoReferenceLayers)
+        ));
+        d.cancel_edit().unwrap();
     }
 
     #[test]

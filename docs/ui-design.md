@@ -246,7 +246,8 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   below whatever the row holds. Each choice of two is one joined control in
   a shared border. A ⋯ at the bar's end opens the tool's panel, for
   settings too big for the bar. The fill tool is the
-  first: **layer · visible** (what it sees; the layer by default) and
+  first: **layer · visible · reference** (what it sees; the layer by
+  default; "reference" is the layers marked as lineart) and
   **connected · every pixel** (how far it reaches; connected by default),
   remembered in this browser. Its panel ("fill") repeats them in fuller
   words, holds **close gaps in lines** (off by default) with an **up to**
@@ -345,9 +346,15 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   the glass, then cancel / delete on their own row (`Panel.ask`, by way of `<mx-ask>`). Deleting can also be undone.
 - **Layer actions (2026-12-29):** ⋯ (title bar, after the trash) shows
   the selected layer's other actions over the list, a menu put away again
-  by choosing or by ⋯: **split by color** for now (one layer per color, in
-  its place; one undo step), duplicate and more later. Room to grow without
-  crowding the title bar.
+  by choosing or by ⋯: **use as reference (lineart)** / **stop using as
+  reference**, and **split by color** (one layer per color, in its place;
+  one undo step); duplicate and more later. Room to grow without
+  crowding the title bar. The menu follows the selection while it's open,
+  and closes with the panel.
+- **Reference layers (2026-12-29):** a small bookmark before the name marks
+  a reference layer (lineart that fills, and colorize, can see from other
+  layers). Only shown, not tapped: rows stay as they were, and making one
+  is in ⋯.
 - Rows are 45 px tall with 60×45 thumbnails (owner: room for a bigger
   picture).
 - The old move up / move down / rename buttons are gone.

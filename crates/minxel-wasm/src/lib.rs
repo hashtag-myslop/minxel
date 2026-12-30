@@ -411,6 +411,23 @@ impl WasmDocument {
         self.inner.set_layer_lock(layer_id(id)?, lock).map_err(js)
     }
 
+    /// 1 = a reference layer (`Layer::reference`), 0 = not.
+    #[wasm_bindgen(js_name = layerReferences)]
+    pub fn layer_references(&self) -> Vec<u8> {
+        self.inner
+            .layers()
+            .iter()
+            .map(|l| l.reference() as u8)
+            .collect()
+    }
+
+    #[wasm_bindgen(js_name = setLayerReference)]
+    pub fn set_layer_reference(&mut self, id: f64, reference: bool) -> Result<(), JsError> {
+        self.inner
+            .set_layer_reference(layer_id(id)?, reference)
+            .map_err(js)
+    }
+
     #[wasm_bindgen(js_name = activeLayer)]
     pub fn active_layer(&self) -> u32 {
         self.inner.active_layer().0
@@ -512,6 +529,7 @@ impl WasmDocument {
         let source = match source {
             "layer" => FillSource::Layer,
             "visible" => FillSource::Visible,
+            "reference" => FillSource::Reference,
             other => return Err(JsError::new(&format!("unknown fill source: {other:?}"))),
         };
         let extent = match extent {

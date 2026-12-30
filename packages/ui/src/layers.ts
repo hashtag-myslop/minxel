@@ -1,7 +1,9 @@
 /**
  * `<mx-layers>`: the layer list, top of the stack first, rows butted
- * together. Each row: a thumbnail of the layer, its name, a lock, a
- * visibility toggle, and a handle (≡) to drag it up or down the stack.
+ * together. Each row: a thumbnail of the layer, its name (after a
+ * bookmark if it's a reference layer: lineart fills can see), a lock, a
+ * visibility toggle, and a handle (≡) to drag it up or down the stack. (The
+ * host offers making a layer a reference; the row only shows it.)
  *
  * - **Selecting:** tap a row.
  * - **Locking:** tap the lock to go from unlocked (a faint open lock) to
@@ -51,6 +53,8 @@ export interface LayerRow {
   readonly visible: boolean;
   /** Left out: unlocked. */
   readonly lock?: LayerLockState;
+  /** A reference layer (shown by a bookmark before the name). */
+  readonly reference?: boolean;
   /**
    * A small picture of the layer (the host draws it and may redraw it in
    * place; the same canvas is shown, not a copy). Null: none yet.
@@ -159,6 +163,20 @@ export class Layers extends LitElement {
         background: var(--mx-paper);
         outline: 2px solid var(--mx-focus);
         outline-offset: -2px;
+      }
+      /* A reference layer's mark: small, before the name, part of the row
+         (a tap there selects, like the name). */
+      .reference {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        margin-left: 6px;
+        color: var(--mx-slate);
+      }
+      .reference svg {
+        display: block;
+        width: 100%;
+        height: 100%;
       }
       /* Unlocked is the usual state: shown faintly, so the rows stay quiet
          and a locked layer stands out. */
@@ -305,6 +323,13 @@ export class Layers extends LitElement {
               >
                 ${layer.thumbnail ?? nothing}
               </button>
+              ${
+                layer.reference
+                  ? html`<span class="reference" title="reference layer" role="img" aria-label="reference layer"
+                      >${unsafeSVG(ICONS.reference)}</span
+                    >`
+                  : nothing
+              }
               <input
                 class="name"
                 .value=${layer.name}

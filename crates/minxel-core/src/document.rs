@@ -35,7 +35,7 @@
 use crate::brush::stroke::{Canvas, Stroke, Target};
 use crate::brush::{Brush, Sample};
 use crate::error::{Error, LayerAction};
-use crate::flood::{FillOptions, MAX_FILL_GAP, flood};
+use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
@@ -465,6 +465,19 @@ impl Document {
         Ok(())
     }
 
+    /// Make a layer a reference layer or not (owner, 2026-12-29): lineart
+    /// that a fill seeing "reference" layers finds its area in, wherever it
+    /// paints. Like a lock, it's how the user works with the layer: saved,
+    /// not history. Any time, even mid-edit (a fill reads it as it starts).
+    pub fn set_layer_reference(&mut self, id: LayerId, reference: bool) -> Result<(), Error> {
+        let i = self.index_of(id)?;
+        if self.layers[i].reference() != reference {
+            self.layers[i].set_reference(reference);
+            self.layers_changed();
+        }
+        Ok(())
+    }
+
     // ----- pixel edits (active layer's chain) ------------------------------
 
     /// Start an edit (usually one stroke) on the active layer. Refused if
@@ -520,6 +533,15 @@ impl Document {
         // off the canvas, which otherwise does nothing).
         if options.close_gaps > MAX_FILL_GAP {
             return Err(Error::InvalidGapSize(options.close_gaps));
+        }
+        // Seeing reference layers needs one to see: with none, every pixel
+        // would look empty, and the fill would cover the whole canvas. (A
+        // check of the document, not the options, but refused just as
+        // early, so a tap off the canvas says why too.)
+        if options.source == FillSource::Reference
+            && !self.layers.iter().any(|l| l.reference() && l.visible())
+        {
+            return Err(Error::NoReferenceLayers);
         }
         self.check_erase(color)?;
         if !self.active().is_editing() {
@@ -877,7 +899,7 @@ impl Document {
     /// undo still works on them), and pixels replaced by transparency,
     /// which show nothing, are left out. The pieces take the layer's place,
     /// in palette order from the bottom, named after it and their color
-    /// ("Lines #1a1c2c"), with its visibility and lock, and new, empty
+    /// ("Lines #1a1c2c"), with its visibility, lock and reference mark, and new, empty
     /// histories. If the layer was selected, the bottom piece is.
     ///
     /// Returns the pieces' ids, bottom first; empty, changing nothing, if
@@ -957,7 +979,12 @@ impl Document {
                     .set_tile(t, tiles[color].take());
             }
         }
-        let (name, visible, lock) = (source.name().to_owned(), source.visible(), source.lock());
+        let (name, visible, lock, reference) = (
+            source.name().to_owned(),
+            source.visible(),
+            source.lock(),
+            source.reference(),
+        );
         // Pieces in above the layer first, then the layer out: so the list
         // is never empty along the way (a one-layer document splits too).
         let mut ops = Vec::with_capacity(colors.len() + 1);
@@ -970,7 +997,7 @@ impl Document {
                 .expect("a color with pixels has a piece");
             // (No tiles to mark changed: a new layer list has the host
             // redraw everything, as for an undone delete.)
-            let layer = Layer::restore(
+            let mut layer = Layer::restore(
                 id,
                 piece_name(&name, hex),
                 visible,
@@ -978,6 +1005,7 @@ impl Document {
                 raster,
                 History::default(),
             );
+            layer.set_reference(reference);
             ops.push(LayerOp::Insert {
                 index: index + 1 + n,
                 layer: Box::new(layer),

@@ -59,7 +59,9 @@ describe("MinxelDocument", () => {
   it("starts with one layer and the given palette", () => {
     const doc = newDoc();
     expect(doc.width).toBe(16);
-    expect(doc.layers()).toEqual([{ id: 1, name: "Layer 1", visible: true, lock: "none" }]);
+    expect(doc.layers()).toEqual([
+      { id: 1, name: "Layer 1", visible: true, lock: "none", reference: false },
+    ]);
     expect(doc.palette()).toEqual([
       { index: 1, color: INK },
       { index: 2, color: RED },
@@ -181,6 +183,27 @@ describe("MinxelDocument", () => {
     doc.setPixel(1, 1, 1);
     doc.endEdit();
     expect(doc.splitLayerByColor(source)).toEqual([]);
+    doc.dispose();
+  });
+
+  it("marks reference layers, which a fill can see from another layer", () => {
+    const doc = core.createDocument({ width: 16, height: 16, colors: [INK, RED] });
+    const lines = doc.activeLayer;
+    doc.beginEdit();
+    for (let y = 0; y < 16; y++) doc.setPixel(8, y, 1);
+    doc.endEdit();
+    const flats = doc.addLayer();
+    doc.beginEdit();
+    expect(() => doc.fill(2, 2, 2, { source: "reference" })).toThrow("no visible reference layers");
+    doc.cancelEdit();
+    doc.setLayerReference(lines, true);
+    expect(doc.layers().map((l) => l.reference)).toEqual([true, false]);
+    doc.beginEdit();
+    doc.fill(2, 2, 2, { source: "reference" });
+    doc.endEdit();
+    doc.setLayerVisible(lines, false);
+    expect([doc.colorAt(2, 2), doc.colorAt(12, 2)]).toEqual([2, 0]);
+    expect(doc.activeLayer).toBe(flats);
     doc.dispose();
   });
 

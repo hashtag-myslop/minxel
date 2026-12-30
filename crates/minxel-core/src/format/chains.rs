@@ -22,9 +22,11 @@
 //!                            nested). Format version 4 on.
 //! tile entry   = count, (tile index, tile slot)…    (tile indices strictly increasing)
 //! tile slot    = 0 (empty)  |  1 followed by 4096 palette-index bytes
-//! layer blob   = id, name, visible, lock, raster, tile chain
+//! layer blob   = id, name, visible, lock, flags, raster, tile chain
 //!                (lock: a byte, 0 none, 1 alpha, 2 full. Format version 3
 //!                 on: earlier blobs have none, and are unlocked)
+//!                (flags: a byte, bit 0 a reference layer; other bits are
+//!                 refused. Format version 5 on: earlier blobs have none)
 //! raster       = count, (tile index, 4096 bytes)…   (non-empty tiles only, increasing)
 //! ```
 //!
@@ -86,6 +88,14 @@ const REMOVE: u8 = 1;
 const MOVE: u8 = 2;
 const RENAME: u8 = 3;
 const GROUP: u8 = 4;
+
+/// A layer blob's flags byte (format version 5 on): bit 0, a reference
+/// layer. The other bits are kept for later marks and refused for now.
+const REFERENCE: u8 = 1;
+
+fn layer_flags(layer: &Layer) -> u8 {
+    if layer.reference() { REFERENCE } else { 0 }
+}
 
 // ----- encoding ---------------------------------------------------------------
 // Generic over `W: Write`, so the same code can write into a Vec (tests) or
@@ -202,6 +212,7 @@ fn write_layer_blob<W: Write>(w: &mut Writer<W>, layer: &Layer) {
     w.str(layer.name());
     w.bool(layer.visible());
     w.u8(layer.lock().code());
+    w.u8(layer_flags(layer));
     let raster = layer.raster();
     let painted: Vec<usize> = (0..raster.tile_count())
         .filter(|&i| raster.tile(i).is_some())
@@ -462,6 +473,10 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     } else {
         Lock::None
     };
+    let flags = if bounds.version >= 5 { r.u8()? } else { 0 };
+    if flags & !REFERENCE != 0 {
+        return Err(Error::InvalidFile("history: unknown layer flags".into()));
+    }
     // A deleted layer needs a full tile table, even if it's empty: charge it.
     budget.charge(bounds.tile_table_bytes(), "deleted layers")?;
     let mut raster = Raster::new(bounds.width, bounds.height);
@@ -474,12 +489,7 @@ fn read_layer_blob(r: &mut Reader, bounds: &Bounds, budget: &mut Budget) -> Resu
     }
     raster.take_dirty();
     let history = read_chain(r, budget, |r, b| read_tile_edit(r, bounds, b))?;
-    Ok(Layer::restore(
-        LayerId(id),
-        name,
-        visible,
-        lock,
-        raster,
-        history,
-    ))
+    let mut layer = Layer::restore(LayerId(id), name, visible, lock, raster, history);
+    layer.set_reference(flags & REFERENCE != 0);
+    Ok(layer)
 }

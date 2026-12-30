@@ -53,6 +53,8 @@ pub enum Error {
     InvalidBrush(String),
     /// A fill asked to close gaps wider than `flood::MAX_FILL_GAP`.
     InvalidGapSize(u32),
+    /// A fill seeing reference layers, with none visible to see.
+    NoReferenceLayers,
     /// A pen sample holding NaN or infinity. (Finite values out of range
     /// are clamped instead.)
     InvalidSample,
@@ -118,6 +120,10 @@ impl fmt::Display for Error {
                 "too many colors to split: the pieces would take too much memory"
             ),
             Error::InvalidBrush(why) => write!(f, "invalid brush: {why}"),
+            Error::NoReferenceLayers => write!(
+                f,
+                "no visible reference layers: mark the lineart as a reference layer first"
+            ),
             Error::InvalidGapSize(gap) => write!(
                 f,
                 "invalid gap size {gap} (at most {})",

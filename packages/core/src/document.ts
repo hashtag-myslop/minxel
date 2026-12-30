@@ -44,6 +44,8 @@ export interface LayerInfo {
   readonly name: string;
   readonly visible: boolean;
   readonly lock: LayerLock;
+  /** A reference layer: lineart that fills can see from other layers. */
+  readonly reference: boolean;
 }
 
 /**
@@ -216,11 +218,13 @@ export class MinxelDocument {
     const names = this.#wasm.layerNames();
     const visibility = this.#wasm.layerVisibility();
     const locks = this.#wasm.layerLocks();
+    const references = this.#wasm.layerReferences();
     return Array.from(ids, (id, i) => ({
       id,
       name: names[i] ?? "",
       visible: visibility[i] === 1,
       lock: LOCKS[locks[i] ?? 0] ?? "none",
+      reference: references[i] === 1,
     }));
   }
 
@@ -249,6 +253,15 @@ export class MinxelDocument {
    */
   setLayerLock(id: number, lock: LayerLock): void {
     this.#wasm.setLayerLock(id, LOCKS.indexOf(lock));
+  }
+
+  /**
+   * Make a layer a reference layer or not: lineart that a fill seeing
+   * "reference" finds its area in, whichever layer it paints. Not recorded in
+   * history (like a lock), but saved with the document.
+   */
+  setLayerReference(id: number, reference: boolean): void {
+    this.#wasm.setLayerReference(id, reference);
   }
 
   /** Add an empty layer above the active one, make it active, return its id. */
@@ -631,7 +644,10 @@ export function randomSeed(): number {
 
 /** A fill's choices (`MinxelDocument.fill`), as the engine's `FillOptions`. */
 export interface FillOptions {
-  /** Where the region is found: the active layer (default) or everything visible. */
+  /**
+   * Where the region is found: the active layer (default), everything
+   * visible, or the visible reference layers (refused if there are none).
+   */
   readonly source?: FillSource;
   /** How far it reaches: the connected region (default) or every pixel of the color. */
   readonly extent?: FillExtent;
@@ -639,6 +655,6 @@ export interface FillOptions {
   readonly closeGaps?: number;
 }
 /** What a fill looks at to find its region. */
-export type FillSource = "layer" | "visible";
+export type FillSource = "layer" | "visible" | "reference";
 /** How far a fill reaches. */
 export type FillExtent = "connected" | "everywhere";
