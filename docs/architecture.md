@@ -771,7 +771,10 @@ freely (only the golden hashes need updating).
   what's selected (or a whole layer).
   - **The selection** (`selection.rs`) is a bit per canvas pixel, the
     document's, not a layer's (owner: it survives unlocking a layer), and
-    like the view it's neither history nor saved. Rectangles and lasso
+    like the view it's not saved and not history of its own; but a
+    transform's step carries the selection from before and after it, so
+    undoing the transform brings the selection back (owner; in memory
+    only, so not after a reload). Rectangles and lasso
     polygons (even-odd, pixel centers), combined by replace, add or
     subtract. The renderer draws it from a mask texture: crawling ants one
     screen pixel wide at any zoom (`dFdx`/`dFdy` edge test) and a dark wash
@@ -782,7 +785,9 @@ freely (only the golden hashes need updating).
     each placement puts back the tiles the last one covered, then stamps
     again. So the preview is exactly the result, commit is one step on
     the layer's chain (owner), and cancel restores everything. While it's
-    on, the document is mid-edit: everything else waits.
+    on, the document is mid-edit: the engine refuses everything else
+    (`TransformInProgress`), and the app keeps the transform before any
+    other action instead (owner: anything you do finishes it).
   - **Resampling:** nearest neighbor, each placed pixel the lifted pixel
     under its center mapped back. No new colors; flips, quarter turns and
     whole-pixel moves exact. Cost grows with the box: a whole painted

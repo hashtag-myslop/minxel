@@ -38,7 +38,7 @@ use crate::colorize::{AutoColors, ColorizeOptions, MAX_SPECK, colorize};
 use crate::error::{Error, LayerAction};
 use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood, looked_at};
 use crate::history::{History, Revert};
-use crate::layer::{Layer, LayerId, Lock, Role};
+use crate::layer::{Layer, LayerId, Lock, Role, SelectionSides};
 use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile};
 use crate::selection::{SelectMode, Selection};
@@ -483,6 +483,10 @@ impl Document {
                 let layer = &mut self.layers[index];
                 let changed = if undo { layer.undo() } else { layer.redo() };
                 if changed {
+                    // A transform's step brings its selection along.
+                    if let Some(selection) = layer.stepped_selection(undo) {
+                        self.set_selection(selection);
+                    }
                     self.touched();
                 }
                 changed
@@ -1100,8 +1104,9 @@ impl Document {
     }
 
     /// Keep the transform: one step on the layer's chain (none if nothing
-    /// changed, as for any edit). The selection moves with the pixels.
-    /// Returns whether any pixel changed.
+    /// changed, as for any edit). The selection moves with the pixels, and
+    /// undoing the step moves it back (owner, 2026-12-30; redo, forward
+    /// again). Returns whether any pixel changed.
     pub fn commit_transform(&mut self) -> Result<bool, Error> {
         let floating = self.transform.take().ok_or(Error::NoTransform)?;
         let changed = self.active_mut().end_edit()?;
@@ -1109,7 +1114,13 @@ impl Document {
             self.touched();
         }
         if floating.selection_moves() {
+            let before = floating.selection().cloned();
             self.set_selection(floating.moved_selection());
+            if changed {
+                let after = self.selection.clone();
+                self.active_mut()
+                    .set_newest_selection(SelectionSides { before, after });
+            }
         }
         Ok(changed)
     }
@@ -4420,13 +4431,25 @@ mod tests {
         assert!(!d.is_transforming() && !d.is_editing());
         // The selection went along.
         assert_eq!(d.selection().unwrap().bounds(), Some((30, 13, 2, 2)));
-        // One step: undo puts the L back.
+        // One step: undo puts the L back, and the selection with it (owner).
         assert_eq!(d.available_steps(drawing(&d)).0, steps.0 + 1);
         d.undo(drawing(&d)).unwrap();
         assert_eq!(
             painted(&d, id),
             [(10, 10, 1), (11, 10, 1), (10, 11, 1), (40, 40, 2)]
         );
+        assert_eq!(d.selection().unwrap().bounds(), Some((10, 10, 2, 2)));
+        // Redo moves both again, whatever was selected meanwhile.
+        d.select_none().unwrap();
+        d.redo(drawing(&d)).unwrap();
+        assert_eq!(pixel(&d, id, 30, 13), 1);
+        assert_eq!(d.selection().unwrap().bounds(), Some((30, 13, 2, 2)));
+        // Other steps leave the selection alone.
+        d.begin_edit().unwrap();
+        d.set_pixel(0, 0, 1).unwrap();
+        d.end_edit().unwrap();
+        d.undo(drawing(&d)).unwrap();
+        assert_eq!(d.selection().unwrap().bounds(), Some((30, 13, 2, 2)));
     }
 
     #[test]

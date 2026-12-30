@@ -286,8 +286,9 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
     own **undo** and **redo**, **cancel · done**. While it's on, every
     undo (side bar, finger taps, ⌘Z) steps through its working steps
     (owner); done is one undo step on the layer. Enter is done, Escape
-    cancels, arrows nudge a pixel (shift: ten). Another tool, or leaving
-    the drawing, keeps it. A small box on screen moves when pressed
+    cancels, arrows nudge a pixel (shift: ten). Anything else (another
+    tool, another layer, a palette edit, ⌘A, leaving the drawing) keeps
+    it first (owner). Undoing a transform brings its selection back too. A small box on screen moves when pressed
     inside; its handles are grabbed from outside.
 
 **Second round (owner feedback, 2026-12-26):**

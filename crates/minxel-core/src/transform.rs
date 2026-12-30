@@ -213,6 +213,11 @@ impl Floating {
         self.selection.is_some() && self.matrix != Affine::IDENTITY
     }
 
+    /// The selection the transform began with (`None`: the whole layer).
+    pub(crate) fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
     /// The selection as the current map leaves it: each canvas pixel
     /// selected if the pixel it came from was, by the same nearest-neighbor
     /// rule as the pixels, so the two stay in step. `None` if the transform

@@ -35,6 +35,7 @@ use crate::error::Error;
 use crate::history::{History, Revert};
 use crate::palette::PaintMask;
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, TileSlot};
+use crate::selection::Selection;
 
 /// `draw_line` rejects any endpoint with an x or y beyond ±this value. Such
 /// values can only be bugs, and would make the line loop for a very long time.
@@ -176,6 +177,21 @@ pub(crate) struct TileEdit {
     /// read by the app whenever it redraws its buttons), which without this
     /// would compare every pixel of every tile the entry touched, each time.
     keeps_paint: Cell<Option<(PaintMask, bool)>>,
+    /// For a transform's entry: the selection before it and after it, so
+    /// undoing it brings the selection back as well as the pixels, and
+    /// redoing moves it again (owner, 2026-12-30). The document applies
+    /// it (`Document::step`): the selection is the document's. Boxed, as
+    /// most entries have none. Not saved: selections never are, so after a
+    /// reload the entry undoes the pixels only.
+    pub(crate) selection: Option<Box<SelectionSides>>,
+}
+
+/// A transform's selection on either side of its history entry (`None`:
+/// nothing selected).
+#[derive(Debug)]
+pub(crate) struct SelectionSides {
+    pub(crate) before: Option<Selection>,
+    pub(crate) after: Option<Selection>,
 }
 
 impl TileEdit {
@@ -183,6 +199,7 @@ impl TileEdit {
         TileEdit {
             tiles,
             keeps_paint: Cell::new(None),
+            selection: None,
         }
     }
 
@@ -694,6 +711,29 @@ impl Layer {
 
     pub(crate) fn redo(&mut self) -> bool {
         self.history.redo(&mut self.raster)
+    }
+
+    /// Attach a transform's selection sides to the newest entry (the
+    /// transform's, just recorded by `end_edit`).
+    pub(crate) fn set_newest_selection(&mut self, sides: SelectionSides) {
+        if let Some(entry) = self.history.newest_mut() {
+            entry.selection = Some(Box::new(sides));
+        }
+    }
+
+    /// The selection the entry just undone (`undo`) or redone wants, if it
+    /// is a transform's: its before or after side. (`Some(None)`: nothing
+    /// selected.)
+    pub(crate) fn stepped_selection(&self, undone: bool) -> Option<Option<Selection>> {
+        let (undo, redo) = self.history.stacks();
+        // An undone entry has moved to the redo stack; a redone one back.
+        let entry = if undone { redo.last() } else { undo.last() }?;
+        let sides = entry.selection.as_ref()?;
+        Some(if undone {
+            sides.before.clone()
+        } else {
+            sides.after.clone()
+        })
     }
 }
 

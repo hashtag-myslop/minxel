@@ -65,16 +65,10 @@ The order isn't decided: pick from here.
     when you unlock, change layers or hide one.
   - Resampling (my call): nearest neighbor from the original pixels. No new
     colors ever; flips, quarter turns and whole-pixel moves are exact.
-  - Questions for you:
-    - Undoing a finished transform puts the pixels back, but the selection
-      stays where the transform moved it (selections aren't history).
-      Keep, or bring the selection back too?
-    - During a transform, other actions (changing layers, palette edits,
-      ⌘A/⌘D) are refused with "a transform is in progress: finish or
-      cancel it first", while picking another tool keeps the transform.
-      Should those keep it too, instead of refusing?
-    - Should select and transform be on the default hotbar? (Yours is
-      your own: add them with "add to hotbar".)
+  - Undoing a finished transform brings its selection back with the
+    pixels (redo moves both again).
+  - Anything else done during a transform (another tool or layer, a
+    palette edit, ⌘A, saving) finishes it first, keeping it.
   - Still open:
     - Should drawing and filling stay inside the selection? (Now they
       ignore it.)

@@ -172,9 +172,23 @@ async function main() {
 
   // ----- panel actions ------------------------------------------------------
 
-  /** Run an action, report engine errors, then refresh the panels. */
-  function act(action: () => void) {
+  /**
+   * Keep a transform in progress (interface.ts; set once the interface
+   * exists). A transform is one edit until done, and the engine refuses
+   * nearly everything else meanwhile, so `act` keeps it first (owner,
+   * 2026-12-30: changing layers, palette edits, ⌘A… just finish it, as
+   * picking another tool does).
+   */
+  let keepTransform = () => {};
+
+  /**
+   * Run an action, report engine errors, then refresh the panels. A
+   * transform in progress is kept first (`keepTransform`), unless the
+   * action is part of it (`partOfTransform`: a drag on its box ending).
+   */
+  function act(action: () => void, partOfTransform = false) {
     if (switching) return; // leaving this drawing: changes now would be lost
+    if (!partOfTransform) keepTransform();
     try {
       action();
       $("error").textContent = "";
@@ -208,6 +222,7 @@ async function main() {
         download(doc.exportPng({ scale }), `${fileName()}${suffix}.png`, "image/png");
       }),
   });
+  keepTransform = () => ui.finishTransform(true);
   // What the stored brush library held that couldn't be used: say so
   // beside any drawing problem (the list says if a backup was kept).
   if (ui.libraryProblems.length > 0) {
@@ -733,6 +748,7 @@ async function main() {
     const s = stroke;
     stroke = null;
     if (!s) return;
+    // (A drag ending may be a transform's own: it doesn't end the transform.)
     act(() => {
       switch (s.kind) {
         case "fill on lift":
@@ -750,7 +766,7 @@ async function main() {
           if (cancel) doc.cancelStroke();
           else doc.endStroke();
       }
-    });
+    }, true);
   }
 
   /**
