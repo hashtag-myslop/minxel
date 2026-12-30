@@ -1122,15 +1122,21 @@ export function createInterface(host: InterfaceHost): Interface {
     if (transform) return;
     act(() => {
       const rect = doc.beginTransform();
-      // Placed as the box moves (at most once a frame: the session sees to
-      // it). Not through `act`: that would redraw the panels each frame.
+      // Placed as the box moves (drags once a frame: main.ts's tick calls
+      // `flush`). Not through `act`: that would redraw the panels each frame.
       transform = new TransformSession(rect, (m) => doc.setTransform(m));
+      // Presses work the box now: an armed eyedropper would take the
+      // first one. (Fill and select step aside on their own.)
+      eyedropper = false;
     });
   }
 
   /** Keep the transform in progress (`keep`), or put it all back. */
   function finishTransform(keep: boolean) {
     if (!transform) return;
+    // A drag on the box may still be under way (a key or another finger
+    // finished it): the closed session places nothing more.
+    transform.close();
     transform = null;
     act(() => (keep ? doc.commitTransform() : doc.cancelTransform()));
   }

@@ -65,9 +65,23 @@ The order isn't decided: pick from here.
     when you unlock, change layers or hide one.
   - Resampling (my call): nearest neighbor from the original pixels. No new
     colors ever; flips, quarter turns and whole-pixel moves are exact.
+  - Questions for you:
+    - Undoing a finished transform puts the pixels back, but the selection
+      stays where the transform moved it (selections aren't history).
+      Keep, or bring the selection back too?
+    - During a transform, other actions (changing layers, palette edits,
+      ⌘A/⌘D) are refused with "a transform is in progress: finish or
+      cancel it first", while picking another tool keeps the transform.
+      Should those keep it too, instead of refusing?
+    - Should select and transform be on the default hotbar? (Yours is
+      your own: add them with "add to hotbar".)
   - Still open:
     - Should drawing and filling stay inside the selection? (Now they
       ignore it.)
+    - Faster transforms on big canvases: a whole painted 8192-wide layer
+      takes about 0.4 s a placement and about 200 MB while transforming.
+      Moves could copy rows instead of resampling; empty areas could cost
+      nothing.
     - Cut, copy, paste, and delete what's selected.
     - Smoother pixel-art rotation (RotSprite-style) for odd angles.
     - A magic wand (select by color).

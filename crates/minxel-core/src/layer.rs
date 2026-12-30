@@ -626,13 +626,15 @@ impl Layer {
     /// change, for the pending edit (commit or cancel), and in `also` if
     /// given (the transform's own record of what a placement covered).
     /// Locks aren't checked here: transforms refuse locked layers outright.
-    /// Does nothing without an edit in progress.
+    /// Only during an edit (a transform is one): without one, a bug, it
+    /// asserts in debug builds and does nothing in release.
     pub(crate) fn edit_tile(
         &mut self,
         tile: usize,
         mut also: Option<&mut BTreeMap<usize, TileSlot>>,
         mut change: impl FnMut(u32, u32, u8) -> Option<u8>,
     ) {
+        debug_assert!(self.pending.is_some(), "edit_tile outside an edit");
         let Some(pending) = self.pending.as_mut() else {
             return;
         };
@@ -671,8 +673,9 @@ impl Layer {
     /// Put each tile in `saved` back as it holds it, emptying it: undoing a
     /// transform's last placement (see `edit_tile`). Within the pending
     /// edit, which saved these tiles' originals when they were first
-    /// changed.
+    /// changed (so cancelling it restores them too).
     pub(crate) fn put_back(&mut self, saved: &mut BTreeMap<usize, TileSlot>) {
+        debug_assert!(self.pending.is_some(), "put_back outside an edit");
         for (index, mut slot) in std::mem::take(saved) {
             self.raster.swap_tile(index, &mut slot);
         }

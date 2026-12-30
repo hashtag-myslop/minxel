@@ -236,7 +236,10 @@ void main() {
  * up leaves the document is an edge too.
  *
  * **The ants**: dashes of black and white along diagonals of the screen,
- * 4 CSS pixels each, shifted by `u_phase` as time passes so they crawl.
+ * 4 CSS pixels each, shifted by `u_phase` as time passes so they crawl:
+ * a quarter dash a step, so the pattern (two dashes long) comes round
+ * every 8 steps. (A whole dash a step would just swap black and white:
+ * a blink, not a crawl.)
  */
 const SELECTION_SHADER = `#version 300 es
 precision highp float;
@@ -273,8 +276,8 @@ void main() {
   }
 }`;
 
-/** How long the ants take to crawl one dash, in milliseconds. */
-const ANT_STEP_MS = 120;
+/** How long the ants take to crawl a quarter dash, in milliseconds. */
+const ANT_STEP_MS = 60;
 
 /** Uploaded for tiles that have become empty: 4096 zeros. */
 const EMPTY_TILE = new Uint8Array(TILE_SIZE * TILE_SIZE);
@@ -776,7 +779,7 @@ export class Renderer {
       const p = this.#selectionProgram;
       this.#useProgram(p, matrix, docSize);
       gl.uniform1f(this.#uniform(p, "u_dash"), 4 * devicePerCss[0]);
-      gl.uniform1f(this.#uniform(p, "u_phase"), this.#antPhase % 2);
+      gl.uniform1f(this.#uniform(p, "u_phase"), (this.#antPhase % 8) / 4);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.#selectionTexture);
       gl.enable(gl.BLEND);

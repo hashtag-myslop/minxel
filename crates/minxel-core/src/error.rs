@@ -116,8 +116,10 @@ pub enum Error {
     /// stroke is in progress. End it with `end_stroke`, which paints the
     /// rest of the stroke first; a stroke's pixels come only from its samples.
     StrokeInProgress,
-    /// `end_edit`, a pixel edit or a fill was asked for during a transform,
-    /// whose edit only `commit_transform` or `cancel_transform` ends.
+    /// Asked for during a transform, whose edit only `commit_transform` or
+    /// `cancel_transform` ends: `end_edit`, a pixel edit, a fill, or
+    /// anything else that waits for edits to end (where a stroke gets
+    /// `EditInProgress`).
     TransformInProgress,
     /// `set_transform`, `commit_transform` or `cancel_transform` with no
     /// transform in progress.

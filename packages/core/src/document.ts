@@ -896,7 +896,6 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
 }
 
-/** A fill's choices (`MinxelDocument.fill`), as the engine's `FillOptions`. */
 /** A point in canvas pixels. */
 export interface Point {
   x: number;
@@ -938,6 +937,7 @@ function rectOf(r: Uint32Array): PixelRect | null {
     : { x, y, width, height };
 }
 
+/** A fill's choices (`MinxelDocument.fill`), as the engine's `FillOptions`. */
 export interface FillOptions {
   /**
    * Where the region is found: the active layer (default), everything

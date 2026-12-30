@@ -121,12 +121,6 @@ fn js(err: Error) -> JsError {
     JsError::new(&err.to_string())
 }
 
-/// Convert a JS number to the integer type `T`, or fail with a message naming
-/// `what` the number was supposed to be.
-///
-/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
-/// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
-/// it doesn't fit" trait, which each of those types implements.
 /// A selection mode from its name (see `selectRect`).
 fn select_mode(mode: &str) -> Result<SelectMode, JsError> {
     match mode {
@@ -144,6 +138,12 @@ fn starting_colors(colors: &[f64]) -> Result<Vec<Rgb>, JsError> {
     colors.iter().map(|&c| rgb(c)).collect()
 }
 
+/// Convert a JS number to the integer type `T`, or fail with a message naming
+/// `what` the number was supposed to be.
+///
+/// Generic over `T`: one function serves u8 (palette indices), u32 (layer ids
+/// and sizes), i32 (coordinates) and usize (layer positions). `TryFrom<i64>` is the standard "convert, but fail if
+/// it doesn't fit" trait, which each of those types implements.
 fn int<T: TryFrom<i64>>(value: f64, what: &str) -> Result<T, JsError> {
     // `fract()` is the part after the decimal point. NaN and ±Infinity also
     // have a NaN fraction, so this one comparison rejects all non-integers.

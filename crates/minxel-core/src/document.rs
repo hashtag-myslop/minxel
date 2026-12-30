@@ -1024,10 +1024,14 @@ impl Document {
     }
 
     /// The one place the selection changes: an empty one is stored as
-    /// `None`, and the version is bumped.
+    /// `None`, and the version is bumped if it really changed (a renderer
+    /// re-uploads the whole mask when it does).
     fn set_selection(&mut self, selection: Option<Selection>) {
-        self.selection = selection.filter(|s| !s.is_empty());
-        self.selection_version = self.selection_version.wrapping_add(1);
+        let selection = selection.filter(|s| !s.is_empty());
+        if selection != self.selection {
+            self.selection = selection;
+            self.selection_version = self.selection_version.wrapping_add(1);
+        }
     }
 
     // ----- transforms (active layer's chain) --------------------------------
@@ -2398,9 +2402,14 @@ impl Document {
         }
     }
 
-    /// Most operations must wait until the current stroke ends.
+    /// Most operations must wait until the current edit ends. During a
+    /// transform, which is one edit until done, the refusal says so
+    /// (`TransformInProgress`: the user can finish it; a stroke ends on
+    /// its own).
     fn ensure_idle(&self) -> Result<(), Error> {
-        if self.is_editing() {
+        if self.transform.is_some() {
+            Err(Error::TransformInProgress)
+        } else if self.is_editing() {
             Err(Error::EditInProgress)
         } else {
             Ok(())
@@ -4372,6 +4381,10 @@ mod tests {
         assert!(d.selection().unwrap().contains(1, 1));
         d.select_all().unwrap();
         assert_eq!(d.selection().unwrap().bounds(), Some((0, 0, 100, 80)));
+        // The same again isn't a change: the version stays.
+        let v = d.selection_version();
+        d.select_all().unwrap();
+        assert_eq!(d.selection_version(), v);
         // Not mid-edit.
         d.begin_edit().unwrap();
         assert_eq!(d.select_none(), Err(Error::EditInProgress));
@@ -4530,8 +4543,8 @@ mod tests {
         assert_eq!(d.set_transform(flat), Err(Error::InvalidTransform));
         assert_eq!(d.set_pixel(0, 0, 1), Err(Error::TransformInProgress));
         assert_eq!(d.end_edit(), Err(Error::TransformInProgress));
-        assert_eq!(d.select_none(), Err(Error::EditInProgress));
-        assert_eq!(d.add_layer(), Err(Error::EditInProgress));
+        assert_eq!(d.select_none(), Err(Error::TransformInProgress));
+        assert_eq!(d.add_layer(), Err(Error::TransformInProgress));
         assert!(d.undo(drawing(&d)).is_err());
         // Cancelling the edit cancels the transform.
         d.set_transform(shift(3.0, 3.0)).unwrap();

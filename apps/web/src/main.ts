@@ -957,6 +957,9 @@ async function main() {
   let shownViewVersion = -1;
   const overlay = new Overlay($<HTMLCanvasElement>("overlay"));
   function tick() {
+    // A transform drag's latest position, placed before drawing, so the
+    // pixels and the box (the overlay, below) move in the same frame.
+    ui.transform?.flush();
     renderer.frame();
     // The select and transform tools' overlay: the shape being dragged
     // out, or a transform's box. (Cleared once when there's neither.)

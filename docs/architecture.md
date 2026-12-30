@@ -785,8 +785,12 @@ freely (only the golden hashes need updating).
     on, the document is mid-edit: everything else waits.
   - **Resampling:** nearest neighbor, each placed pixel the lifted pixel
     under its center mapped back. No new colors; flips, quarter turns and
-    whole-pixel moves exact. A whole iPad-sized layer places in about
-    16 ms natively (more in WASM): the app places at most once a frame.
+    whole-pixel moves exact. Cost grows with the box: a whole painted
+    iPad Pro 12.9-sized layer (2732 × 2049) places in about 30 ms
+    natively, an 8192 × 6144 one in about 370 ms, with about 200 MB more
+    memory while transforming (review, 2026-12-30). The app places at most
+    once a frame, and never the same map twice; faster big transforms are
+    a roadmap item.
   - **Locked layers** (either lock) refuse transforms (owner): lifting
     erases what it lifts.
   - **The app** keeps the box as parameters (move, scale, turn), not a

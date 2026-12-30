@@ -3,24 +3,12 @@ import { describe, expect, it } from "vitest";
 import { apply, compose, rotationAbout, translation } from "./affine";
 import { TransformSession } from "./transform-session";
 
-/** A session over a 4 × 2 box at (10, 10), placing at once, recording
- *  every map placed. */
+/** A session over a 4 × 2 box at (10, 10), recording every map placed. */
 function session() {
   const placed: Affine[] = [];
-  let run: (() => void) | null = null;
-  const t = new TransformSession(
-    { x: 10, y: 10, width: 4, height: 2 },
-    (m) => placed.push(m),
-    (r) => {
-      run = r;
-    },
-  );
-  /** Run the placement a drag scheduled. */
-  const frame = () => {
-    const r = run;
-    run = null;
-    r?.();
-  };
+  const t = new TransformSession({ x: 10, y: 10, width: 4, height: 2 }, (m) => placed.push(m));
+  /** The host's frame: a drag's latest position placed. */
+  const frame = () => t.flush();
   return { t, placed, frame };
 }
 
@@ -48,6 +36,10 @@ describe("TransformSession", () => {
     frame();
     expect(placed).toHaveLength(1); // the latest position only
     drag.end(false);
+    // Already placed there: not placed again (each placement resamples).
+    expect(placed).toHaveLength(1);
+    frame();
+    expect(placed).toHaveLength(1);
     expect(box(t)[0]).toEqual([14, 12]);
     expect(t.canUndo).toBe(true);
     t.undo();
@@ -57,8 +49,24 @@ describe("TransformSession", () => {
     expect(box(t)[0]).toEqual([14, 12]);
   });
 
+  it("places nothing once closed, even for a drag still under way", () => {
+    const { t, placed, frame } = session();
+    const drag = t.press({ x: 12, y: 11 }, 1);
+    drag.move({ x: 20, y: 11 }, shift);
+    t.close();
+    frame();
+    drag.move({ x: 30, y: 11 }, shift);
+    drag.end(false);
+    t.flip(true);
+    expect(placed).toHaveLength(0);
+  });
+
   it("puts a cancelled drag back, with no step", () => {
-    const { t } = session();
+    const { t, placed } = session();
+    // A press that never moved places nothing, kept or cancelled.
+    t.press({ x: 12, y: 11 }, 1).end(true);
+    t.press({ x: 12, y: 11 }, 1).end(false);
+    expect(placed).toHaveLength(0);
     const drag = t.press({ x: 12, y: 11 }, 1);
     drag.move({ x: 30, y: 30 }, shift);
     drag.end(true);

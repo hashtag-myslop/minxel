@@ -90,23 +90,42 @@ export class TransformSession {
   /** Shown now: the current step, or a drag's live position. */
   #shown: Params = START;
   readonly #place: (m: Affine) => void;
-  readonly #schedule: (run: () => void) => void;
-  /** Whether a placement is waiting for `#schedule` to run it. */
+  /** The map last handed to `place` (none placed again: each placement
+   *  resamples every covered pixel). Starts as the engine's own. */
+  #placed: Affine;
+  /** Whether a drag has moved the box since the last `flush`. */
   #waiting = false;
+  /** Set by `close`: nothing more is placed. */
+  #closed = false;
 
   /**
    * `place` hands a map to the engine. Placing a big selection takes a
-   * while (every covered pixel is resampled), so drags place at most once
-   * per `schedule` (by default, once per frame): the latest position wins.
+   * while (every covered pixel is resampled), so drags don't place on
+   * every move: the host calls `flush` once a frame, before drawing, and
+   * the latest position wins. (Steps, undo and the bar's buttons place at
+   * once.)
    */
-  constructor(
-    rect: PixelRect,
-    place: (m: Affine) => void,
-    schedule: (run: () => void) => void = (run) => requestAnimationFrame(run),
-  ) {
+  constructor(rect: PixelRect, place: (m: Affine) => void) {
     this.rect = rect;
     this.#place = place;
-    this.#schedule = schedule;
+    this.#placed = this.matrix; // what `beginTransform` placed: the identity
+  }
+
+  /** Place a drag's latest position, if it moved since the last flush. */
+  flush(): void {
+    if (!this.#waiting) return;
+    this.#waiting = false;
+    this.#placeNow();
+  }
+
+  /**
+   * The transform is over (kept or cancelled): place nothing more. A drag
+   * still under way when it ended (a key, or another finger, finished it)
+   * goes on harmlessly, its moves and end ignored.
+   */
+  close(): void {
+    this.#closed = true;
+    this.#waiting = false;
   }
 
   /** The map shown now. */
@@ -238,20 +257,25 @@ export class TransformSession {
     this.#show(next, true);
   }
 
-  /** Show `p`: placed now, or (`now` false, for drags) on the next
-   *  scheduled turn, the latest position winning. */
+  /** Show `p`: placed now, or (`now` false, for drags) at the next
+   *  `flush`, the latest position winning. */
   #show(p: Params, now = false): void {
     this.#shown = p;
     if (now) {
-      this.#place(this.matrix);
-      return;
-    }
-    if (this.#waiting) return;
-    this.#waiting = true;
-    this.#schedule(() => {
       this.#waiting = false;
-      this.#place(this.matrix);
-    });
+      this.#placeNow();
+    } else {
+      this.#waiting = true;
+    }
+  }
+
+  /** Hand the shown map to the engine, unless it's the one there already
+   *  or the transform is over. */
+  #placeNow(): void {
+    const m = this.matrix;
+    if (this.#closed || sameMap(m, this.#placed)) return;
+    this.#placed = m;
+    this.#place(m);
   }
 
   /** Where a drag from `from` to `to`, grabbing `handle`, leaves `start`. */
@@ -406,6 +430,10 @@ function wrapAngle(angle: number): number {
   // A whole number of quarter turns stays one exactly (for rotationAbout).
   const quarters = Math.round(wrapped / (Math.PI / 2));
   return Math.abs(wrapped - quarters * (Math.PI / 2)) < 1e-9 ? quarters * (Math.PI / 2) : wrapped;
+}
+
+function sameMap(m: Affine, n: Affine): boolean {
+  return m.a === n.a && m.b === n.b && m.c === n.c && m.d === n.d && m.e === n.e && m.f === n.f;
 }
 
 function sameParams(a: Params, b: Params): boolean {
