@@ -85,6 +85,17 @@ impl Lock {
         }
     }
 
+    /// The stronger of two locks (full over alpha over none): a layer's
+    /// lock as it applies, given its group's (owner, 2026-12-29: locking a
+    /// group locks every layer in it).
+    pub fn stronger(self, other: Lock) -> Lock {
+        match (self, other) {
+            (Lock::Full, _) | (_, Lock::Full) => Lock::Full,
+            (Lock::Alpha, _) | (_, Lock::Alpha) => Lock::Alpha,
+            _ => Lock::None,
+        }
+    }
+
     /// The lock a byte from `code` stands for; `None` for any other byte.
     pub fn from_code(code: u8) -> Option<Lock> {
         match code {
@@ -216,6 +227,18 @@ pub struct Layer {
     reference: bool,
     /// A colorize working layer's role (`Role`), or `Role::None`.
     role: Role,
+    /// A **layer group** (owner, 2026-12-29) rather than a layer of pixels:
+    /// a heading in the layer list that holds the layers just below it
+    /// (those whose `parent` it is). It has a name, visibility and lock,
+    /// which apply to every layer in it, but no pixels of its own (its
+    /// raster stays empty, and drawing on it is refused). One level deep:
+    /// a group is never in a group. See `Document`'s "layer groups".
+    group: bool,
+    /// The group this layer is in, if any (never set on a group).
+    parent: Option<LayerId>,
+    /// A group shown folded shut in the layer list: saved with the drawing,
+    /// not history (how the user is looking at the list, like visibility).
+    folded: bool,
     raster: Raster,
     history: History<TileEdit>,
     /// `Some` while an edit is in progress.
@@ -250,6 +273,9 @@ impl Layer {
             lock,
             reference: false, // (set after, by `set_reference`)
             role: Role::None, // (and `set_role`)
+            group: false,     // (and `make_group`, `set_parent`, `set_folded`)
+            parent: None,
+            folded: false,
             raster,
             history,
             pending: None,
@@ -264,6 +290,9 @@ impl Layer {
             lock: Lock::None,
             reference: false,
             role: Role::None,
+            group: false,
+            parent: None,
+            folded: false,
             raster: Raster::new(width, height),
             history: History::default(),
             pending: None,
@@ -301,6 +330,41 @@ impl Layer {
 
     pub(crate) fn set_reference(&mut self, reference: bool) {
         self.reference = reference;
+    }
+
+    /// A new, empty layer group (see the `group` field).
+    pub(crate) fn new_group(id: LayerId, name: String, width: u32, height: u32) -> Self {
+        let mut group = Layer::new(id, name, width, height);
+        group.group = true;
+        group
+    }
+
+    /// Whether it's a layer group, not a layer of pixels (see the field).
+    pub fn is_group(&self) -> bool {
+        self.group
+    }
+
+    /// Mark a restored layer as a group (loading; see `new_group`).
+    pub(crate) fn make_group(&mut self) {
+        self.group = true;
+    }
+
+    /// The group it's in, if any.
+    pub fn parent(&self) -> Option<LayerId> {
+        self.parent
+    }
+
+    pub(crate) fn set_parent(&mut self, parent: Option<LayerId>) {
+        self.parent = parent;
+    }
+
+    /// Whether a group is shown folded shut (see the field).
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    pub(crate) fn set_folded(&mut self, folded: bool) {
+        self.folded = folded;
     }
 
     /// Its colorize role (see `Role`).

@@ -31,8 +31,8 @@ fn stroke(d: &mut Document, from: (i32, i32), to: (i32, i32), color: u8) {
 /// alpha lock, and a full lock on the deleted one), a deleted layer
 /// with its own history (inside the layers chain), an undone add (an Insert
 /// on the redo stack), palette adds/recolors/removals (one replaced by
-/// another color), and redo entries on a
-/// layer chain.
+/// another color), redo entries on a
+/// layer chain, a folded layer group, and a deleted group with its layer.
 fn messy_document() -> Document {
     let mut d = Document::new(150, 90, &[INK, RED]).unwrap(); // 3×2 tiles, partial edges
     let bottom = d.active_layer();
@@ -62,7 +62,14 @@ fn messy_document() -> Document {
     assert!(d.layer(ghost).is_none());
 
     d.rename_layer(bottom, "sky".into()).unwrap();
-    d.move_layer(middle, 0).unwrap();
+    d.move_layer(middle, 0, None).unwrap();
+    let group = d.group_layer(middle).unwrap();
+    d.set_group_folded(group, true).unwrap();
+    d.select_layer(bottom).unwrap();
+    let boxed = d.add_layer().unwrap();
+    stroke(&mut d, (20, 20), (30, 30), 2);
+    let gone = d.group_layer(boxed).unwrap();
+    d.delete_layer(gone).unwrap(); // the group and its layer, in history
     d.set_layer_visible(bottom, false).unwrap();
     d.set_layer_lock(bottom, Lock::Alpha).unwrap();
     d.select_layer(middle).unwrap();
@@ -88,6 +95,7 @@ fn assert_same(a: &Document, b: &Document) {
                     l.lock(),
                     l.reference(),
                     l.role(),
+                    (l.is_group(), l.parent(), l.folded()),
                     l.raster().to_pixels(),
                 )
             })
@@ -264,7 +272,8 @@ fn version_1_files_still_load() {
 
 /// A file whose only history is one deleted layer, named `zz`, fully
 /// locked and a reference layer; and where its lock byte sits in
-/// `history.bin` (the blob: id, name length, name, visible, lock, flags).
+/// `history.bin` (the blob: id, name length, name, visible, lock, flags,
+/// group: 0 for none).
 fn deleted_locked_layer() -> (Vec<u8>, usize) {
     let mut d = Document::new(8, 4, &[INK]).unwrap();
     let doomed = d.add_layer().unwrap();
@@ -278,7 +287,11 @@ fn deleted_locked_layer() -> (Vec<u8>, usize) {
     repack(&bytes, |name, data| {
         if name == "history.bin" {
             let name_at = data.windows(3).position(|w| w == [2, b'z', b'z']).unwrap();
-            assert_eq!(data[name_at + 4..name_at + 6], [2, 1], "layout as expected");
+            assert_eq!(
+                data[name_at + 4..name_at + 7],
+                [2, 1, 0],
+                "layout as expected"
+            );
             at.set(Some(name_at + 4));
         }
         Some(data)
@@ -342,12 +355,12 @@ fn deleted_layers_keep_their_lock() {
 
 #[test]
 fn version_2_files_load_unlocked() {
-    // Version 2 layer blobs have no lock byte (nor flags, from version 5),
-    // and manifests no `lock`.
-    let (v5, at) = deleted_locked_layer();
-    let v2 = repack(&v5, |name, mut data| {
+    // Version 2 layer blobs have no lock byte (nor flags, from version 5,
+    // nor a group, from version 6), and manifests no `lock`.
+    let (v6, at) = deleted_locked_layer();
+    let v2 = repack(&v6, |name, mut data| {
         if name == "history.bin" {
-            data.drain(at..at + 2);
+            data.drain(at..at + 3);
         }
         Some(data)
     });
@@ -372,11 +385,11 @@ fn reference_layers_are_saved_live_and_deleted() {
 
 #[test]
 fn version_4_files_load_with_no_reference_layers() {
-    // Version 4 blobs have a lock byte but no flags byte.
-    let (v5, at) = deleted_locked_layer();
-    let v4 = repack(&v5, |name, mut data| {
+    // Version 4 blobs have a lock byte but no flags byte (nor group).
+    let (v6, at) = deleted_locked_layer();
+    let v4 = repack(&v6, |name, mut data| {
         if name == "history.bin" {
-            data.remove(at + 1);
+            data.drain(at + 1..at + 3);
         }
         Some(data)
     });
@@ -392,11 +405,83 @@ fn rejects_unknown_layer_flags() {
     let (bytes, at) = deleted_locked_layer();
     let bad = repack(&bytes, |name, mut data| {
         if name == "history.bin" {
-            data[at + 1] = 8; // (bits 0-2 are the mark and the role)
+            data[at + 1] = 1 << 5; // (bits 0-4 are the mark, role and group's)
         }
         Some(data)
     });
     assert!(load_error(&bad).contains("unknown layer flags"));
+    // A group's bits are unknown before version 6.
+    let (v6, at) = deleted_locked_layer();
+    let v5 = repack(&v6, |name, mut data| {
+        if name == "history.bin" {
+            data[at + 1] = 1 << 3;
+            data.remove(at + 2);
+        }
+        Some(data)
+    });
+    let v5 = with_manifest(&v5, |m| m["version"] = 5.into());
+    assert!(load_error(&v5).contains("unknown layer flags"));
+}
+
+/// Two layers, the top one in a group: bottom, top, group.
+fn grouped_file() -> Vec<u8> {
+    let mut d = Document::new(8, 4, &[INK]).unwrap();
+    let top = d.add_layer().unwrap();
+    d.group_layer(top).unwrap();
+    d.to_bytes().unwrap()
+}
+
+#[test]
+fn groups_load_only_as_the_rules_allow() {
+    let good = grouped_file();
+    Document::from_bytes(&good).unwrap();
+    // A layer apart from its group; a group in a group; a missing group.
+    let apart = with_manifest(&good, |m| {
+        let group = m["layers"][2]["id"].clone();
+        m["layers"][0]["parent"] = group;
+    });
+    assert!(load_error(&apart).contains("a layer apart from its group"));
+    let nested = with_manifest(&good, |m| {
+        let group = m["layers"][2]["id"].clone();
+        m["layers"][1]["group"] = true.into();
+        m["layers"][1]["parent"] = group;
+    });
+    assert!(load_error(&nested).contains("group marks"));
+    let missing = with_manifest(&good, |m| m["layers"][1]["parent"] = 99.into());
+    assert!(load_error(&missing).contains("a layer apart from its group"));
+    // A group marked as lineart, or a layer folded.
+    let marked = with_manifest(&good, |m| m["layers"][2]["reference"] = true.into());
+    assert!(load_error(&marked).contains("group marks"));
+    let folded = with_manifest(&good, |m| m["layers"][0]["folded"] = true.into());
+    assert!(load_error(&folded).contains("group marks"));
+    // A group with pixels: the bottom layer's picture under the group's id.
+    let painted = {
+        let mut d = Document::new(8, 4, &[INK]).unwrap();
+        d.begin_edit().unwrap();
+        d.set_pixel(1, 1, 1).unwrap();
+        d.end_edit().unwrap();
+        let top = d.add_layer().unwrap();
+        let g = d.group_layer(top).unwrap();
+        let bytes = d.to_bytes().unwrap();
+        let bottom = d.layers()[0].id();
+        // (`repack` takes a plain `Fn`: it records through a `RefCell`.)
+        let png = std::cell::RefCell::new(None);
+        repack(&bytes, |name, data| {
+            if name == format!("layers/{}.png", bottom.0) {
+                *png.borrow_mut() = Some(data.clone());
+            }
+            Some(data)
+        });
+        let png = png.into_inner().unwrap();
+        repack(&bytes, |name, data| {
+            Some(if name == format!("layers/{}.png", g.0) {
+                png.clone()
+            } else {
+                data
+            })
+        })
+    };
+    assert!(load_error(&painted).contains("a group has pixels or history"));
 }
 
 #[test]
@@ -721,7 +806,7 @@ fn rejects_inconsistent_manifests() {
         (
             "missing",
             Box::new(|m| {
-                m["layers"][1]["id"] = 77.into();
+                m["layers"][2]["id"] = 77.into();
                 m["nextLayerId"] = 100.into();
             }),
         ),

@@ -245,7 +245,8 @@ pub(crate) fn scan<S: ?Sized>(
 
 /// Fill the region around (x, y), as `options` say (what it sees, how far
 /// it reaches, what gaps it closes), with palette index `color`, on
-/// `layers[active]`, which has an edit open. `resolve` is the palette's
+/// `layers[active]`, which has an edit open. `shown` says which layers show
+/// (`Document::shown_at`: they and their groups are visible). `resolve` is the palette's
 /// replacement table (`Palette::resolve_table`). The caller has checked
 /// the point is on the canvas and the color and layer may be used.
 ///
@@ -253,6 +254,7 @@ pub(crate) fn scan<S: ?Sized>(
 /// recolors its paint: the empty pixels of a region stay empty).
 pub(crate) fn flood(
     layers: &mut [Layer],
+    shown: &[bool],
     active: usize,
     resolve: &[u8; 256],
     (width, height): (u32, u32),
@@ -267,8 +269,8 @@ pub(crate) fn flood(
         .rev()
         .filter(|&i| match options.source {
             FillSource::Layer => i == active,
-            FillSource::Visible => layers[i].visible(),
-            FillSource::Reference => layers[i].visible() && layers[i].reference(),
+            FillSource::Visible => shown[i],
+            FillSource::Reference => shown[i] && layers[i].reference(),
         })
         .collect();
     // The color the region is made of, at any pixel: the topmost paint

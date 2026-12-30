@@ -67,7 +67,27 @@ pub enum Error {
     /// down) one of colorize's working layers: they go together, by
     /// applying or cancelling.
     WorkingLayer,
-    /// Merging down the bottom layer: there's nothing below to merge into.
+    /// A pixel edit (drawing, erasing, a fill) with a layer group selected:
+    /// a group holds layers but has no pixels of its own. Says which action.
+    GroupSelected(LayerAction),
+    /// An action only a layer of pixels takes, asked of a group (making it
+    /// a reference layer, splitting it by color).
+    IsGroup,
+    /// An action only a group takes (ungrouping, folding), asked of a layer.
+    NotAGroup,
+    /// Putting a group in a group, or a layer in a group into a new one:
+    /// groups go one level deep (owner, 2026-12-29).
+    GroupInGroup,
+    /// Merging down onto a group: merge into it by moving the layer in, or
+    /// merge the group itself into one layer.
+    LayerBelowIsGroup,
+    /// Merging a group with a hidden layer in it: the merge would change
+    /// what can't be seen (the hidden-layer rule).
+    HiddenInGroup,
+    /// Merging a group with no layers in it: nothing to merge.
+    EmptyGroup,
+    /// Merging down the bottom layer (of the drawing, or of its group):
+    /// there's nothing below to merge into.
     NoLayerBelow,
     /// Merging down onto a hidden layer: it would change what can't be
     /// seen (the hidden-layer rule, as for `LayerHidden`).
@@ -158,6 +178,17 @@ impl fmt::Display for Error {
                 f,
                 "a colorize layer: it goes when colorize is applied or cancelled"
             ),
+            Error::GroupSelected(action) => write!(
+                f,
+                "can't {}, a group is selected: select a layer in it",
+                action.verb()
+            ),
+            Error::IsGroup => write!(f, "that's a group: select a layer in it"),
+            Error::NotAGroup => write!(f, "that's a layer, not a group"),
+            Error::GroupInGroup => write!(f, "groups can't go inside groups"),
+            Error::LayerBelowIsGroup => write!(f, "can't merge down onto a group"),
+            Error::HiddenInGroup => write!(f, "can't merge the group, a layer in it is hidden"),
+            Error::EmptyGroup => write!(f, "nothing to merge, the group is empty"),
             Error::NoLayerBelow => write!(f, "can't merge down, there's no layer below"),
             Error::LayerBelowHidden => write!(f, "can't merge down, the layer below is hidden"),
             Error::LayerBelowLocked(Lock::Alpha) => {

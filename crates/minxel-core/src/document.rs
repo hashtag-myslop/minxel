@@ -95,6 +95,12 @@ pub(crate) enum LayerOp {
     Move { from: usize, to: usize },
     /// Give the layer at `index` this name, keeping the old one for the way back.
     Rename { index: usize, name: String },
+    /// Put the layer at `index` in this group (or none), keeping the old one
+    /// for the way back (layer groups, owner 2026-12-29).
+    SetParent {
+        index: usize,
+        parent: Option<LayerId>,
+    },
     /// Several of the above as one step, a **batch**, applied in order
     /// (splitting a layer by color: its pieces inserted, then it removed).
     /// Each applies in the list as the one before it left it, so the way
@@ -129,6 +135,34 @@ fn piece_name(layer: &str, hex: u32) -> String {
     name_with(layer, &format!("#{hex:06x}"))
 }
 
+/// Check layer groups' rules (see `Document`'s "layer groups") over a
+/// layer list given as (id, is a group, parent), bottom first: a group is
+/// never in a group, and a layer in a group sits directly below it or below
+/// another layer of the same group. (So following the layers up from any
+/// layer in a group always reaches the group.) The reason, if broken.
+pub(crate) fn check_groups(list: &[(LayerId, bool, Option<LayerId>)]) -> Result<(), &'static str> {
+    for (i, &(_, group, parent)) in list.iter().enumerate() {
+        let Some(parent) = parent else { continue };
+        if group {
+            return Err("a group inside a group");
+        }
+        match list.get(i + 1) {
+            Some(&(id, true, _)) if id == parent => {}
+            Some(&(_, false, above)) if above == Some(parent) => {}
+            _ => return Err("a layer apart from its group"),
+        }
+    }
+    Ok(())
+}
+
+/// `check_groups`' view of a list of layers.
+pub(crate) fn group_shape(layers: &[Layer]) -> Vec<(LayerId, bool, Option<LayerId>)> {
+    layers
+        .iter()
+        .map(|l| (l.id(), l.is_group(), l.parent()))
+        .collect()
+}
+
 impl Revert<Vec<Layer>> for LayerOp {
     fn revert(&mut self, layers: &mut Vec<Layer>) {
         match self {
@@ -139,6 +173,11 @@ impl Revert<Vec<Layer>> for LayerOp {
             }
             LayerOp::Rename { index, name } => {
                 std::mem::swap(&mut layers[*index].name, name);
+            }
+            LayerOp::SetParent { index, parent } => {
+                let old = layers[*index].parent();
+                layers[*index].set_parent(*parent);
+                *parent = old;
             }
             LayerOp::Batch(ops) => {
                 for op in ops.iter_mut() {
@@ -320,7 +359,9 @@ impl Document {
     pub fn available_steps(&self, chain: Chain) -> (usize, usize) {
         let (undo, redo) = self.history_lens(chain).unwrap_or((0, 0));
         let alpha_locked = match chain {
-            Chain::Layer(id) => self.layer(id).is_some_and(|l| l.lock() == Lock::Alpha),
+            Chain::Layer(id) => self
+                .index_of(id)
+                .is_ok_and(|i| self.lock_at(i) == Lock::Alpha),
             _ => false,
         };
         let count = |len: usize, undo| match self.step_refusal(chain, undo) {
@@ -343,16 +384,18 @@ impl Document {
         let Chain::Layer(id) = chain else {
             return None;
         };
-        let layer = self.layer(id)?;
+        let i = self.index_of(id).ok()?;
+        let layer = &self.layers[i];
         let action = if undo {
             LayerAction::Undo
         } else {
             LayerAction::Redo
         };
-        if !layer.visible() {
+        // (A group's own history is always empty: nothing to refuse.)
+        if !self.shown_at(i) {
             return Some(Error::LayerHidden(action));
         }
-        match layer.lock() {
+        match self.lock_at(i) {
             Lock::None => None,
             Lock::Full => Some(Error::LayerLocked(action, Lock::Full)),
             Lock::Alpha if layer.next_step_keeps_paint(undo, &self.palette.paint_mask()) => None,
@@ -447,7 +490,7 @@ impl Document {
     /// can't be drawn on: `begin_edit`); other layers can, any time.
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<(), Error> {
         let i = self.index_of(id)?;
-        if !visible && id == self.active_layer {
+        if !visible && self.holds_active(id) {
             self.ensure_idle()?;
         }
         if self.layers[i].visible() != visible {
@@ -464,7 +507,7 @@ impl Document {
     /// was begun under the old one); other layers can, any time.
     pub fn set_layer_lock(&mut self, id: LayerId, lock: Lock) -> Result<(), Error> {
         let i = self.index_of(id)?;
-        if id == self.active_layer {
+        if self.holds_active(id) {
             self.ensure_idle()?;
         }
         if self.layers[i].lock() != lock {
@@ -474,12 +517,22 @@ impl Document {
         Ok(())
     }
 
+    /// Whether `id` is the active layer or the group it's in: what can't
+    /// be hidden or change lock mid-stroke.
+    fn holds_active(&self, id: LayerId) -> bool {
+        id == self.active_layer || self.active().parent() == Some(id)
+    }
+
     /// Make a layer a reference layer or not (owner, 2026-12-29): lineart
     /// that a fill seeing "reference" layers finds its area in, wherever it
     /// paints. Like a lock, it's how the user works with the layer: saved,
     /// not history. Any time, even mid-edit (a fill reads it as it starts).
+    /// Not a group (`IsGroup`: it has no lines; mark the layers in it).
     pub fn set_layer_reference(&mut self, id: LayerId, reference: bool) -> Result<(), Error> {
         let i = self.index_of(id)?;
+        if self.layers[i].is_group() {
+            return Err(Error::IsGroup);
+        }
         if self.layers[i].reference() != reference {
             self.layers[i].set_reference(reference);
             self.layers_changed();
@@ -548,7 +601,7 @@ impl Document {
         // check of the document, not the options, but refused just as
         // early, so a tap off the canvas says why too.)
         if options.source == FillSource::Reference
-            && !self.layers.iter().any(|l| l.reference() && l.visible())
+            && !(0..self.layers.len()).any(|i| self.layers[i].reference() && self.shown_at(i))
         {
             return Err(Error::NoReferenceLayers);
         }
@@ -565,8 +618,10 @@ impl Document {
         let resolve = self.palette.resolve_table();
         let active = self.active_index();
         let size = (self.width, self.height);
+        let shown = self.shown_list();
         flood(
             &mut self.layers,
+            &shown,
             active,
             &resolve,
             size,
@@ -809,10 +864,8 @@ impl Document {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return TRANSPARENT;
         }
-        self.layers
-            .iter()
+        self.shown_layers()
             .rev() // topmost first
-            .filter(|l| l.visible())
             .map(|l| self.palette.resolve(l.raster().get(x as u32, y as u32)))
             .find(|&index| index != TRANSPARENT)
             .unwrap_or(TRANSPARENT)
@@ -837,21 +890,27 @@ impl Document {
     // ----- layer structure (layers chain) ----------------------------------
 
     /// Add an empty layer just above the active one and make it active.
+    /// With a layer in a group selected, it goes in that group too; with a
+    /// group selected, it goes in at the group's top.
     pub fn add_layer(&mut self) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         if self.layers.len() >= MAX_LAYERS {
             return Err(Error::TooManyLayers);
         }
-        let id = LayerId(self.next_layer_id);
-        // `checked_add` returns None instead of wrapping around past u32::MAX,
-        // which would hand out ids that are already taken. (Unreachable by
-        // adding layers, but a file could start near the limit.)
-        self.next_layer_id = self
-            .next_layer_id
-            .checked_add(1)
-            .ok_or(Error::LayerIdsExhausted)?;
-        let layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
-        let index = self.active_index() + 1;
+        let (first, next) = self.reserve_ids(1)?;
+        let id = LayerId(first);
+        let mut layer = Layer::new(id, format!("Layer {}", id.0), self.width, self.height);
+        let active = self.active_index();
+        let selected = &self.layers[active];
+        let index = if selected.is_group() {
+            // Just below the group: its top layer.
+            layer.set_parent(Some(selected.id()));
+            active
+        } else {
+            layer.set_parent(selected.parent());
+            active + 1
+        };
+        self.next_layer_id = next;
         self.perform_layer_op(LayerOp::Insert {
             index,
             layer: Box::new(layer),
@@ -860,34 +919,198 @@ impl Document {
         Ok(id)
     }
 
-    /// Delete a layer. It can be restored, history and all, by undo. Not
-    /// colorize's working layers (`Error::WorkingLayer`).
+    /// Ids for `n` new layers: the first, and what `next_layer_id` becomes
+    /// once they're made. `checked_add` returns None instead of wrapping
+    /// around past u32::MAX, which would hand out ids that are already
+    /// taken. (Unreachable by adding layers, but a file could start near
+    /// the limit.)
+    fn reserve_ids(&self, n: u32) -> Result<(u32, u32), Error> {
+        let first = self.next_layer_id;
+        let next = first.checked_add(n).ok_or(Error::LayerIdsExhausted)?;
+        Ok((first, next))
+    }
+
+    /// Delete a layer, or a group with every layer in it. It can be
+    /// restored, history and all, by undo. Refused if no layer of pixels
+    /// would be left (`LastLayer`), and for colorize's working layers, or a
+    /// group holding one (`WorkingLayer`).
     pub fn delete_layer(&mut self, id: LayerId) -> Result<(), Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
-        if self.layers.len() == 1 {
-            return Err(Error::LastLayer);
-        }
+        let block = self.block(index);
         // Colorize's working layers come and go together (a session missing
         // one couldn't preview or apply, and couldn't restart either).
-        if self.layers[index].role() != Role::None {
+        if self.layers[block.clone()]
+            .iter()
+            .any(|l| l.role() != Role::None)
+        {
             return Err(Error::WorkingLayer);
         }
+        let left = (0..self.layers.len())
+            .filter(|i| !block.contains(i) && !self.layers[*i].is_group())
+            .count();
+        if left == 0 {
+            return Err(Error::LastLayer);
+        }
         let hint = self.active_index();
-        self.perform_layer_op(LayerOp::Remove { index });
+        // Top down, so each position still holds when it's reached.
+        let mut ops: Vec<LayerOp> = block.rev().map(|index| LayerOp::Remove { index }).collect();
+        let op = if ops.len() == 1 {
+            ops.remove(0)
+        } else {
+            LayerOp::Batch(ops)
+        };
+        self.perform_layer_op(op);
         self.repair_active_layer(hint);
         Ok(())
     }
 
-    /// Move a layer to position `to` (0 = bottom).
-    pub fn move_layer(&mut self, id: LayerId, to: usize) -> Result<(), Error> {
+    /// Move a layer, or a group with its layers, so that it ends up at
+    /// position `to` (0 = bottom; for a group, where the group itself ends
+    /// up, its layers just below), in group `parent` (None: in no group).
+    /// One step on the layers chain. Refused if the result would break
+    /// groups' rules: a group into a group (`GroupInGroup`), a layer into a
+    /// group apart from the group's other layers, or `parent` not a group
+    /// (`NotAGroup`); and for moving colorize's working layers in or out of
+    /// a group (`WorkingLayer`). Out-of-range positions are refused
+    /// (`InvalidPosition`).
+    pub fn move_layer(
+        &mut self,
+        id: LayerId,
+        to: usize,
+        parent: Option<LayerId>,
+    ) -> Result<(), Error> {
         self.ensure_idle()?;
         let from = self.index_of(id)?;
-        if to >= self.layers.len() {
+        let block = self.block(from);
+        let size = block.clone().count();
+        if to >= self.layers.len() || to + 1 < size {
             return Err(Error::InvalidPosition(to));
         }
-        if from != to {
-            self.perform_layer_op(LayerOp::Move { from, to });
+        let moved = &self.layers[from];
+        if let Some(p) = parent {
+            if moved.is_group() {
+                return Err(Error::GroupInGroup);
+            }
+            if !self.layer(p).is_some_and(Layer::is_group) {
+                return Err(Error::NotAGroup);
+            }
+        }
+        if moved.role() != Role::None && moved.parent() != parent {
+            return Err(Error::WorkingLayer);
+        }
+        // The order after the move (ids, bottom first), and each entry's
+        // group: checked against groups' rules before anything changes.
+        let mut order: Vec<LayerId> = self.layers.iter().map(Layer::id).collect();
+        let taken: Vec<LayerId> = order.drain(block.clone()).collect();
+        let at = to + 1 - size;
+        order.splice(at..at, taken);
+        let shape: Vec<_> = order
+            .iter()
+            .map(|&x| {
+                let l = self.layer(x).expect("an id from the list");
+                (x, l.is_group(), if x == id { parent } else { l.parent() })
+            })
+            .collect();
+        check_groups(&shape).map_err(|_| Error::InvalidPosition(to))?;
+        // The moves that make that order: each entry of the block on its
+        // own (history stores single moves), from the end it's moving
+        // toward, so the rest of the block stays where it was until its
+        // turn. Then the layer's new group, if that changed.
+        let (bottom, mut ops) = (*block.start(), Vec::new());
+        let one = |k: usize| LayerOp::Move {
+            from: bottom + k,
+            to: at + k,
+        };
+        if at < bottom {
+            ops.extend((0..size).map(one));
+        } else if at > bottom {
+            ops.extend((0..size).rev().map(one));
+        }
+        if moved.parent() != parent {
+            ops.push(LayerOp::SetParent { index: to, parent });
+        }
+        match ops.len() {
+            0 => {}
+            1 => self.perform_layer_op(ops.remove(0)),
+            _ => self.perform_layer_op(LayerOp::Batch(ops)),
+        }
+        Ok(())
+    }
+
+    /// Put a layer in a new group of its own (owner, 2026-12-29), just
+    /// above it, named "Group N"; more layers go in by moving them there
+    /// (`move_layer`). The layer stays selected. One step on the layers
+    /// chain. Refused for a group or a layer already in one (groups go one
+    /// level deep: `GroupInGroup`), and colorize's working layers. Returns
+    /// the group's id.
+    pub fn group_layer(&mut self, id: LayerId) -> Result<LayerId, Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        let layer = &self.layers[index];
+        if layer.is_group() || layer.parent().is_some() {
+            return Err(Error::GroupInGroup);
+        }
+        if layer.role() != Role::None {
+            return Err(Error::WorkingLayer);
+        }
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(Error::TooManyLayers);
+        }
+        let (first, next) = self.reserve_ids(1)?;
+        let group_id = LayerId(first);
+        let group = Layer::new_group(group_id, format!("Group {first}"), self.width, self.height);
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Batch(vec![
+            LayerOp::Insert {
+                index: index + 1,
+                layer: Box::new(group),
+            },
+            LayerOp::SetParent {
+                index,
+                parent: Some(group_id),
+            },
+        ]));
+        Ok(group_id)
+    }
+
+    /// Take a group away, leaving its layers where they are, in no group.
+    /// If the group was selected, its top layer is (if it had any). One
+    /// step on the layers chain. Refused for a layer (`NotAGroup`).
+    pub fn ungroup(&mut self, id: LayerId) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let index = self.index_of(id)?;
+        if !self.layers[index].is_group() {
+            return Err(Error::NotAGroup);
+        }
+        let block = self.block(index);
+        let mut ops: Vec<LayerOp> = (*block.start()..index)
+            .map(|index| LayerOp::SetParent {
+                index,
+                parent: None,
+            })
+            .collect();
+        ops.push(LayerOp::Remove { index });
+        let hint = self.active_index();
+        self.perform_layer_op(LayerOp::Batch(ops));
+        if self.active_layer == id && index > *block.start() {
+            self.active_layer = self.layers[index - 1].id();
+        }
+        self.repair_active_layer(hint);
+        Ok(())
+    }
+
+    /// Show a group folded shut, or open, in the layer list. Saved with the
+    /// drawing; not history (how the list is looked at). Refused for a
+    /// layer (`NotAGroup`).
+    pub fn set_group_folded(&mut self, id: LayerId, folded: bool) -> Result<(), Error> {
+        let i = self.index_of(id)?;
+        if !self.layers[i].is_group() {
+            return Err(Error::NotAGroup);
+        }
+        if self.layers[i].folded() != folded {
+            self.layers[i].set_folded(folded);
+            self.layers_changed();
         }
         Ok(())
     }
@@ -919,11 +1142,15 @@ impl Document {
     ///
     /// Returns the pieces' ids, bottom first; empty, changing nothing, if
     /// the layer has fewer than two colors (nothing to split). Refused if
-    /// the pieces would take more than `MAX_SPLIT_TILES` tiles, and for
-    /// colorize's working layers (`Error::WorkingLayer`).
+    /// the pieces would take more than `MAX_SPLIT_TILES` tiles, for
+    /// colorize's working layers (`Error::WorkingLayer`), and for a group
+    /// (`IsGroup`). The pieces stay in the layer's group, if any.
     pub fn split_layer_by_color(&mut self, id: LayerId) -> Result<Vec<LayerId>, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
+        if self.layers[index].is_group() {
+            return Err(Error::IsGroup);
+        }
         if self.layers[index].role() != Role::None {
             return Err(Error::WorkingLayer); // (see `delete_layer`)
         }
@@ -998,11 +1225,12 @@ impl Document {
                     .set_tile(t, tiles[color].take());
             }
         }
-        let (name, visible, lock, reference) = (
+        let (name, visible, lock, reference, parent) = (
             source.name().to_owned(),
             source.visible(),
             source.lock(),
             source.reference(),
+            source.parent(),
         );
         // Pieces in above the layer first, then the layer out: so the list
         // is never empty along the way (a one-layer document splits too).
@@ -1025,6 +1253,7 @@ impl Document {
                 History::default(),
             );
             layer.set_reference(reference);
+            layer.set_parent(parent);
             ops.push(LayerOp::Insert {
                 index: index + 1 + n,
                 layer: Box::new(layer),
@@ -1041,43 +1270,82 @@ impl Document {
     }
 
     /// Duplicate a layer (owner, 2026-12-29): a copy of its pixels just
-    /// above it, named "‹name› copy", with its visibility, lock and
-    /// reference mark, selected. The copy starts with an **empty history**:
-    /// it's a new layer from here on (copying the history would double its
-    /// memory, and undo on the copy would go back past its own making).
+    /// above it, in its group if it's in one, named "‹name› copy", with its
+    /// visibility, lock and reference mark, selected. The copy starts with
+    /// an **empty history**: it's a new layer from here on (copying the
+    /// history would double its memory, and undo on the copy would go back
+    /// past its own making).
+    ///
+    /// A group is duplicated whole: a copy of it ("‹name› copy") just above
+    /// it, holding copies of its layers (under their own names), selected.
+    ///
     /// One step on the layers chain; undo takes the copy away. Not for
-    /// colorize's working layers (`Error::WorkingLayer`: a session has one
-    /// of each). Returns the copy's id.
+    /// colorize's working layers, or a group holding one
+    /// (`Error::WorkingLayer`: a session has one of each). Returns the
+    /// copy's id.
     pub fn duplicate_layer(&mut self, id: LayerId) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
-        let source = &self.layers[index];
-        if source.role() != Role::None {
+        let block = self.block(index);
+        if self.layers[block.clone()]
+            .iter()
+            .any(|l| l.role() != Role::None)
+        {
             return Err(Error::WorkingLayer);
         }
-        if self.layers.len() >= MAX_LAYERS {
+        let size = block.clone().count();
+        if self.layers.len() + size > MAX_LAYERS {
             return Err(Error::TooManyLayers);
         }
-        let copy_id = LayerId(self.next_layer_id);
-        let next = copy_id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
-        // A whole copy of the tiles (empty tiles stay unallocated). The
-        // clone carries the source's list of changed tiles too: cleared,
-        // as a new layer list has the host redraw everything anyway.
-        let mut raster = source.raster().clone();
-        raster.take_dirty();
-        let mut copy = Layer::restore(
-            copy_id,
-            name_with(source.name(), "copy"),
-            source.visible(),
-            source.lock(),
-            raster,
-            History::default(),
-        );
-        copy.set_reference(source.reference());
+        let (first, next) = self.reserve_ids(size as u32)?;
+        // The copy's group, if it's a group: its layers' copies are in it.
+        let copy_group = self.layers[index]
+            .is_group()
+            .then_some(LayerId(first + size as u32 - 1));
+        let ops: Vec<LayerOp> = block
+            .enumerate()
+            .map(|(n, i)| {
+                let source = &self.layers[i];
+                // A whole copy of the tiles (empty tiles stay unallocated).
+                // The clone carries the source's list of changed tiles too:
+                // cleared, as a new layer list has the host redraw
+                // everything anyway.
+                let mut raster = source.raster().clone();
+                raster.take_dirty();
+                // The copied layer (or group) is named as a copy; a group's
+                // layers keep their names.
+                let name = if i == index {
+                    name_with(source.name(), "copy")
+                } else {
+                    source.name().to_owned()
+                };
+                let mut copy = Layer::restore(
+                    LayerId(first + n as u32),
+                    name,
+                    source.visible(),
+                    source.lock(),
+                    raster,
+                    History::default(),
+                );
+                copy.set_reference(source.reference());
+                if source.is_group() {
+                    copy.make_group();
+                    copy.set_folded(source.folded());
+                } else {
+                    copy.set_parent(copy_group.or(source.parent()));
+                }
+                // Each in just above the source's top, in order.
+                LayerOp::Insert {
+                    index: index + 1 + n,
+                    layer: Box::new(copy),
+                }
+            })
+            .collect();
+        let copy_id = LayerId(first + size as u32 - 1);
         self.next_layer_id = next;
-        self.perform_layer_op(LayerOp::Insert {
-            index: index + 1,
-            layer: Box::new(copy),
+        self.perform_layer_op(match ops.len() {
+            1 => ops.into_iter().next().expect("one"),
+            _ => LayerOp::Batch(ops),
         });
         self.active_layer = copy_id;
         Ok(copy_id)
@@ -1085,79 +1353,69 @@ impl Document {
 
     /// Merge a layer down (owner, 2026-12-29): paint it over the layer just
     /// below, as it shows, into one layer that takes the lower one's place,
-    /// name and reference mark, selected. Each pixel keeps its own palette
-    /// index (the upper one's where it shows paint, the lower one's
+    /// group, name and reference mark, selected. Each pixel keeps its own
+    /// palette index (the upper one's where it shows paint, the lower one's
     /// elsewhere), so the palette's undo still works on both.
     ///
-    /// One step on the layers chain: undo brings both layers back, history
-    /// and all. The merged layer starts with an empty history (as a split's
-    /// pieces do): its pixels came from two histories, and undoing either
-    /// one's strokes on it would make no sense.
+    /// For a group, **merge the group** into one layer: its layers, as they
+    /// stack, in the group's place (in no group), with the group's name.
     ///
-    /// Refused for the bottom layer (`NoLayerBelow`); if either layer is
-    /// hidden (`LayerHidden`, `LayerBelowHidden`: the hidden-layer rule, no
-    /// changing what can't be seen); if the lower one is locked, fully or
-    /// alpha (`LayerBelowLocked`: the merge paints on it); and for
+    /// One step on the layers chain: undo brings back what was merged,
+    /// histories and all. The merged layer starts with an empty history (as
+    /// a split's pieces do): its pixels came from several histories, and
+    /// undoing one's strokes on it would make no sense.
+    ///
+    /// Refused for the bottom layer of the drawing or of its group
+    /// (`NoLayerBelow`); onto a group (`LayerBelowIsGroup`); if either layer
+    /// is hidden (`LayerHidden`, `LayerBelowHidden`: the hidden-layer rule,
+    /// no changing what can't be seen); if the lower one is locked, fully
+    /// or alpha (`LayerBelowLocked`: the merge paints on it); and for
     /// colorize's working layers (`WorkingLayer`). The upper layer's own
-    /// lock doesn't matter: it goes, as deleting a locked layer may.
-    /// Returns the merged layer's id.
+    /// lock doesn't matter: it goes, as deleting a locked layer may. A group
+    /// is refused if it or a layer in it is hidden (`LayerHidden`,
+    /// `HiddenInGroup`) or it's empty (`EmptyGroup`). Returns the merged
+    /// layer's id.
     pub fn merge_layer_down(&mut self, id: LayerId) -> Result<LayerId, Error> {
         self.ensure_idle()?;
         let index = self.index_of(id)?;
+        if self.layers[index].is_group() {
+            return self.merge_group(index);
+        }
         if index == 0 {
             return Err(Error::NoLayerBelow);
         }
         let (upper, lower) = (&self.layers[index], &self.layers[index - 1]);
+        if lower.is_group() {
+            return Err(Error::LayerBelowIsGroup);
+        }
+        // The layer below in its own group (or out of any, alike).
+        if lower.parent() != upper.parent() {
+            return Err(Error::NoLayerBelow);
+        }
         if upper.role() != Role::None || lower.role() != Role::None {
             return Err(Error::WorkingLayer);
         }
-        if !upper.visible() {
+        if !self.shown_at(index) {
             return Err(Error::LayerHidden(LayerAction::MergeDown));
         }
-        if !lower.visible() {
+        if !self.shown_at(index - 1) {
             return Err(Error::LayerBelowHidden);
         }
-        if lower.lock() != Lock::None {
-            return Err(Error::LayerBelowLocked(lower.lock()));
+        let lock = self.lock_at(index - 1);
+        if lock != Lock::None {
+            return Err(Error::LayerBelowLocked(lock));
         }
-        let merged_id = LayerId(self.next_layer_id);
-        let next = merged_id.0.checked_add(1).ok_or(Error::LayerIdsExhausted)?;
-        // Tile by tile: where the upper layer has no tile, the lower one's
-        // as it is; otherwise a copy of the lower one (or an empty tile)
-        // with the upper one's showing pixels on top. "Showing": a color
-        // removed and replaced by transparency shows nothing, so the lower
-        // pixel stays (as the screen shows it now).
-        let resolve = self.palette.resolve_table();
-        let (top, bottom) = (upper.raster(), lower.raster());
-        let mut raster = Raster::new(self.width, self.height);
-        for t in 0..bottom.tile_count() {
-            let tile = match (top.tile(t), bottom.tile(t)) {
-                (None, None) => continue,
-                (None, Some(b)) => Box::new(*b),
-                (Some(a), b) => {
-                    let mut tile = Box::new(b.copied().unwrap_or([TRANSPARENT; TILE_AREA]));
-                    for (out, &v) in tile.iter_mut().zip(a.iter()) {
-                        if resolve[v as usize] != TRANSPARENT {
-                            *out = v;
-                        }
-                    }
-                    tile
-                }
-            };
-            raster.set_tile(t, Some(tile));
-            // (An upper tile showing nothing, over no lower tile, made an
-            // empty tile: freed, as empty tiles are never kept.)
-            raster.compact_tile(t);
-        }
+        let (first, next) = self.reserve_ids(1)?;
         let mut merged = Layer::restore(
-            merged_id,
+            LayerId(first),
             lower.name().to_owned(),
             true,
             Lock::None,
-            raster,
+            self.flatten(&[index - 1, index]),
             History::default(),
         );
         merged.set_reference(lower.reference());
+        merged.set_parent(lower.parent());
         // The upper layer out, the merged one in its place (just above the
         // lower one), then the lower one out: never more layers than before
         // (the limit holds at every moment of a batch, `LayerOp::Batch`),
@@ -1171,8 +1429,91 @@ impl Document {
             },
             LayerOp::Remove { index: index - 1 },
         ]));
-        self.active_layer = merged_id;
-        Ok(merged_id)
+        self.active_layer = LayerId(first);
+        Ok(LayerId(first))
+    }
+
+    /// `merge_layer_down` for the group at `index`.
+    fn merge_group(&mut self, index: usize) -> Result<LayerId, Error> {
+        let block = self.block(index);
+        let bottom = *block.start();
+        if self.layers[block.clone()]
+            .iter()
+            .any(|l| l.role() != Role::None)
+        {
+            return Err(Error::WorkingLayer);
+        }
+        if !self.shown_at(index) {
+            return Err(Error::LayerHidden(LayerAction::MergeDown));
+        }
+        if bottom == index {
+            return Err(Error::EmptyGroup);
+        }
+        if self.layers[bottom..index].iter().any(|l| !l.visible()) {
+            return Err(Error::HiddenInGroup);
+        }
+        let (first, next) = self.reserve_ids(1)?;
+        let inside: Vec<usize> = (bottom..index).collect();
+        let merged = Layer::restore(
+            LayerId(first),
+            self.layers[index].name().to_owned(),
+            true,
+            Lock::None,
+            self.flatten(&inside),
+            History::default(),
+        );
+        // The group out, the merged layer in its place (above the group's
+        // layers), then they go, top down: never more than before, never
+        // none (as for a merge down).
+        let mut ops = vec![
+            LayerOp::Remove { index },
+            LayerOp::Insert {
+                index,
+                layer: Box::new(merged),
+            },
+        ];
+        ops.extend(inside.iter().rev().map(|&index| LayerOp::Remove { index }));
+        self.next_layer_id = next;
+        self.perform_layer_op(LayerOp::Batch(ops));
+        self.active_layer = LayerId(first);
+        Ok(LayerId(first))
+    }
+
+    /// The layers at `indices` (bottom first) painted into one raster, each
+    /// over those before it, as it shows: the bottom one's pixels as they
+    /// are, then each layer's pixels that show paint (a color removed and
+    /// replaced by transparency shows nothing, so what's below stays, as
+    /// the screen shows it). Every pixel keeps its own palette index.
+    fn flatten(&self, indices: &[usize]) -> Raster {
+        let resolve = self.palette.resolve_table();
+        let mut raster = Raster::new(self.width, self.height);
+        for t in 0..raster.tile_count() {
+            let mut tile: Option<Box<Tile>> = None;
+            for (n, &i) in indices.iter().enumerate() {
+                let Some(src) = self.layers[i].raster().tile(t) else {
+                    continue;
+                };
+                match &mut tile {
+                    // The bottom layer with paint here: as it is.
+                    None if n == 0 => tile = Some(Box::new(*src)),
+                    _ => {
+                        let out = tile.get_or_insert_with(|| Box::new([TRANSPARENT; TILE_AREA]));
+                        for (o, &v) in out.iter_mut().zip(src.iter()) {
+                            if resolve[v as usize] != TRANSPARENT {
+                                *o = v;
+                            }
+                        }
+                    }
+                }
+            }
+            if tile.is_some() {
+                raster.set_tile(t, tile);
+                // (Layers showing nothing here, over no paint, made an
+                // empty tile: freed, as empty tiles are never kept.)
+                raster.compact_tile(t);
+            }
+        }
+        raster
     }
 
     // ----- colorize --------------------------------------------------------
@@ -1207,10 +1548,8 @@ impl Document {
         if self.layers.iter().any(|l| l.role() != Role::None) {
             return Err(Error::ColorizeInProgress);
         }
-        let lowest = self
-            .layers
-            .iter()
-            .position(|l| l.reference() && l.visible())
+        let lowest = (0..self.layers.len())
+            .find(|&i| self.layers[i].reference() && self.shown_at(i))
             .ok_or(Error::NoReferenceLayers)?;
         if self.layers.len() + 3 > MAX_LAYERS {
             return Err(Error::TooManyLayers);
@@ -1224,6 +1563,9 @@ impl Document {
             Box::new(layer)
         };
         let mut flats = make(0, "flats preview", Role::Flats);
+        // In the lineart's group, if it's in one: just below it, it's
+        // among the group's layers (or below them all, still fine).
+        flats.set_parent(self.layers[lowest].parent());
         flats.set_visible(false); // until previewed
         flats.set_lock(Lock::Full); // made, not drawn on
         // (After the preview's insert, the stack is one longer.)
@@ -1345,10 +1687,12 @@ impl Document {
         if options.specks > MAX_SPECK {
             return Err(Error::InvalidSpeckSize(options.specks));
         }
-        let lines: Vec<&Layer> = self
-            .layers
-            .iter()
-            .filter(|l| l.reference() && l.visible() && l.role() == Role::None)
+        let lines: Vec<&Layer> = (0..self.layers.len())
+            .filter(|&i| {
+                let l = &self.layers[i];
+                l.reference() && self.shown_at(i) && l.role() == Role::None
+            })
+            .map(|i| &self.layers[i])
             .collect();
         if lines.is_empty() {
             return Err(Error::NoReferenceLayers);
@@ -1491,6 +1835,8 @@ impl Document {
     }
 
     fn layers_changed(&mut self) {
+        // Every change keeps groups' rules (tests run with this on).
+        debug_assert_eq!(check_groups(&group_shape(&self.layers)), Ok(()));
         self.layers_version = self.layers_version.wrapping_add(1);
         self.touched();
     }
@@ -1560,7 +1906,7 @@ impl Document {
     /// (native; slower in WebAssembly). Hosts shouldn't make one on every
     /// autosave; when a list is about to show it is enough.
     pub fn thumbnail_rgba(&self, max_side: u32) -> Vec<u8> {
-        self.thumbnail_of(self.layers.iter().filter(|l| l.visible()), max_side)
+        self.thumbnail_of(self.shown_layers(), max_side)
     }
 
     /// A small preview of one layer alone, shown or hidden, by the same
@@ -1604,7 +1950,7 @@ impl Document {
     /// canvas, so empty areas and empty layers cost nothing. Used by
     /// `composite_rgba`, PNG export and thumbnails.
     pub(crate) fn for_each_visible_pixel(&self, visit: impl FnMut(usize, u8)) {
-        self.for_each_pixel_of(self.layers.iter().filter(|l| l.visible()), visit);
+        self.for_each_pixel_of(self.shown_layers(), visit);
     }
 
     /// `for_each_visible_pixel`'s walk over any `layers` (bottom first),
@@ -1663,17 +2009,98 @@ impl Document {
         &mut self.layers[i]
     }
 
+    // ----- layer groups ----------------------------------------------------
+    //
+    // A layer group (owner, 2026-12-29) is an entry in the same list as the
+    // layers: a `Layer` marked as a group, with no pixels, sitting directly
+    // above the layers in it, which name it as their `parent`. So the list
+    // is still the stacking order, bottom first, and everything that walks
+    // it (rendering, fills, saving) only needs to skip groups (they have no
+    // tiles) and ask whether a layer is shown (`shown_at`). The rules,
+    // checked after every change (`check_groups`):
+    //
+    // - one level deep: a group is never in a group;
+    // - a group's layers are together, directly below it (a group with
+    //   none is fine: just made, or emptied by dragging);
+    // - a layer's parent is a group in the list.
+    //
+    // A group's visibility and lock apply to every layer in it (owner):
+    // a layer is shown only if it and its group are (`shown_at`), and its
+    // lock is the stronger of its own and its group's (`lock_at`). A group
+    // can be selected (for its own actions: rename, hide, lock, move,
+    // duplicate, merge, delete), but not drawn on (`Error::GroupSelected`).
+
+    /// Whether the layer at `i` shows: it and its group (if any) are
+    /// visible. What "visible" means everywhere pixels are seen.
+    pub(crate) fn shown_at(&self, i: usize) -> bool {
+        let layer = &self.layers[i];
+        layer.visible() && self.group_of(i).is_none_or(Layer::visible)
+    }
+
+    /// The layer at `i`'s lock as it applies: its own or its group's,
+    /// whichever is stronger.
+    pub(crate) fn lock_at(&self, i: usize) -> Lock {
+        let own = self.layers[i].lock();
+        self.group_of(i).map_or(own, |g| own.stronger(g.lock()))
+    }
+
+    /// The group the layer at `i` is in, if any.
+    fn group_of(&self, i: usize) -> Option<&Layer> {
+        let parent = self.layers[i].parent()?;
+        // The group sits just above its layers: look up from here.
+        self.layers[i + 1..].iter().find(|l| l.id() == parent)
+    }
+
+    /// Whether layer `id` shows on the canvas (it and its group are
+    /// visible). For hosts drawing the layers themselves.
+    pub fn is_shown(&self, id: LayerId) -> bool {
+        self.index_of(id).is_ok_and(|i| self.shown_at(i))
+    }
+
+    /// The layers that show, bottom first (groups have no pixels, so
+    /// whether they're in the list doesn't matter; they're left out).
+    pub(crate) fn shown_layers(&self) -> impl DoubleEndedIterator<Item = &Layer> {
+        (0..self.layers.len())
+            .filter(|&i| !self.layers[i].is_group() && self.shown_at(i))
+            .map(|i| &self.layers[i])
+    }
+
+    /// `shown_at` for every layer, in list order (for a fill, which paints
+    /// one layer while reading others).
+    fn shown_list(&self) -> Vec<bool> {
+        (0..self.layers.len()).map(|i| self.shown_at(i)).collect()
+    }
+
+    /// The positions the entry at `i` covers: a group and its layers (the
+    /// group last, at the top), or just the layer.
+    fn block(&self, i: usize) -> std::ops::RangeInclusive<usize> {
+        let layer = &self.layers[i];
+        if !layer.is_group() {
+            return i..=i;
+        }
+        let id = layer.id();
+        let inside = self.layers[..i]
+            .iter()
+            .rev()
+            .take_while(|l| l.parent() == Some(id))
+            .count();
+        i - inside..=i
+    }
+
     /// Refuse `action` if the active layer can't take it: hidden or fully
     /// locked (no changes at all), or alpha-locked and erasing. For pixel
     /// edits, which always go to the active layer; undo and redo check the
     /// layer of the chain they name instead (`step_refusal`), which may not
     /// be a layer at all.
     fn ensure_editable(&self, action: LayerAction) -> Result<(), Error> {
-        let layer = self.active();
-        if !layer.visible() {
+        let i = self.active_index();
+        if self.layers[i].is_group() {
+            return Err(Error::GroupSelected(action));
+        }
+        if !self.shown_at(i) {
             return Err(Error::LayerHidden(action));
         }
-        match (layer.lock(), action) {
+        match (self.lock_at(i), action) {
             (Lock::Full, _) => Err(Error::LayerLocked(action, Lock::Full)),
             (Lock::Alpha, LayerAction::Erase) => Err(Error::LayerLocked(action, Lock::Alpha)),
             _ => Ok(()),
@@ -2367,7 +2794,7 @@ mod tests {
         let mut d = doc();
         let a = d.active_layer();
         let b = d.add_layer().unwrap(); // order: a, b
-        d.move_layer(b, 0).unwrap(); // order: b, a
+        d.move_layer(b, 0, None).unwrap(); // order: b, a
         d.rename_layer(a, "sky".into()).unwrap();
         let ids = |d: &Document| d.layers().iter().map(|l| l.id()).collect::<Vec<_>>();
         assert_eq!(ids(&d), vec![b, a]);
@@ -3210,5 +3637,294 @@ mod tests {
         let rgba = d.composite_rgba();
         let o = (79 * 100 + 99) * 4;
         assert_eq!(&rgba[o..o + 4], &[190, 50, 40, 255]);
+    }
+
+    // ----- layer groups ------------------------------------------------
+
+    /// Each entry's id and group, bottom first: the list as groups see it.
+    fn shape(d: &Document) -> Vec<(LayerId, Option<LayerId>)> {
+        d.layers().iter().map(|l| (l.id(), l.parent())).collect()
+    }
+
+    /// `two_layers`, with the top one in a group of its own.
+    fn grouped() -> (Document, LayerId, LayerId, LayerId) {
+        let (mut d, bottom, top) = two_layers();
+        let g = d.group_layer(top).unwrap();
+        (d, bottom, top, g)
+    }
+
+    #[test]
+    fn grouping_puts_a_layer_in_a_new_group_just_above_it() {
+        let (mut d, bottom, top, g) = grouped();
+        assert_eq!(shape(&d), [(bottom, None), (top, Some(g)), (g, None)]);
+        let group = d.layer(g).unwrap();
+        assert!(group.is_group());
+        assert_eq!(group.name(), format!("Group {}", g.0));
+        assert_eq!(d.active_layer(), top, "the layer stays selected");
+        // One step: undo takes the group away, the layer back out.
+        assert!(d.undo(Chain::Layers).unwrap());
+        assert_eq!(shape(&d), [(bottom, None), (top, None)]);
+        assert!(d.redo(Chain::Layers).unwrap());
+        assert_eq!(shape(&d), [(bottom, None), (top, Some(g)), (g, None)]);
+        // One level deep.
+        assert_eq!(d.group_layer(top), Err(Error::GroupInGroup));
+        assert_eq!(d.group_layer(g), Err(Error::GroupInGroup));
+    }
+
+    #[test]
+    fn a_groups_visibility_and_lock_apply_to_its_layers() {
+        let (mut d, _, top, g) = grouped();
+        assert_eq!(d.color_at(2, 2), 2);
+        d.set_layer_visible(g, false).unwrap();
+        assert!(!d.is_shown(top));
+        assert_eq!(d.color_at(2, 2), 1, "the layer below shows through");
+        assert_eq!(d.begin_edit(), Err(Error::LayerHidden(LayerAction::Draw)));
+        assert_eq!(d.available_steps(Chain::Layer(top)), (0, 0));
+        d.set_layer_visible(g, true).unwrap();
+        d.set_layer_lock(g, Lock::Full).unwrap();
+        assert_eq!(
+            d.begin_edit(),
+            Err(Error::LayerLocked(LayerAction::Draw, Lock::Full))
+        );
+        assert_eq!(d.layer(top).unwrap().lock(), Lock::None, "its own stays");
+        // The stronger lock applies: the group's alpha over none.
+        d.set_layer_lock(g, Lock::Alpha).unwrap();
+        d.begin_edit().unwrap();
+        assert_eq!(
+            d.set_pixel(5, 5, TRANSPARENT),
+            Err(Error::LayerLocked(LayerAction::Erase, Lock::Alpha))
+        );
+        // Mid-stroke, the group can't change under the layer being drawn.
+        assert_eq!(d.set_layer_visible(g, false), Err(Error::EditInProgress));
+        assert_eq!(d.set_layer_lock(g, Lock::None), Err(Error::EditInProgress));
+        d.end_edit().unwrap();
+    }
+
+    #[test]
+    fn a_selected_group_takes_new_layers_but_not_paint() {
+        let (mut d, bottom, top, g) = grouped();
+        d.select_layer(g).unwrap();
+        assert_eq!(d.begin_edit(), Err(Error::GroupSelected(LayerAction::Draw)));
+        assert_eq!(d.set_layer_reference(g, true), Err(Error::IsGroup));
+        assert_eq!(d.split_layer_by_color(g), Err(Error::IsGroup));
+        // A new layer goes in at the group's top; from inside it, beside.
+        let new = d.add_layer().unwrap();
+        assert_eq!(
+            shape(&d),
+            [(bottom, None), (top, Some(g)), (new, Some(g)), (g, None)]
+        );
+        d.select_layer(top).unwrap();
+        let beside = d.add_layer().unwrap();
+        assert_eq!(d.layer(beside).unwrap().parent(), Some(g));
+    }
+
+    #[test]
+    fn layers_move_in_and_out_of_groups() {
+        let (mut d, a, b, g) = grouped(); // a, b in g, g
+        d.select_layer(g).unwrap();
+        let c = d.add_layer().unwrap(); // in g, at its top
+        let steps = d.history_lens(Chain::Layers).unwrap().0;
+        d.move_layer(c, 3, None).unwrap(); // out, to the top
+        assert_eq!(shape(&d), [(a, None), (b, Some(g)), (g, None), (c, None)]);
+        let after = d.history_lens(Chain::Layers).unwrap().0;
+        assert_eq!(after, steps + 1, "one step");
+        // Back in, at the group's top (the group itself one up).
+        d.move_layer(c, 2, Some(g)).unwrap();
+        assert_eq!(
+            shape(&d),
+            [(a, None), (b, Some(g)), (c, Some(g)), (g, None)]
+        );
+        // In where it stands: at the group's bottom, just a new group.
+        d.move_layer(a, 0, Some(g)).unwrap();
+        assert_eq!(d.layer(a).unwrap().parent(), Some(g));
+        // Apart from its group, or a group in a group: refused.
+        let before = shape(&d);
+        assert_eq!(d.move_layer(b, 1, None), Err(Error::InvalidPosition(1)));
+        assert_eq!(d.move_layer(c, 3, Some(g)), Err(Error::InvalidPosition(3)));
+        assert_eq!(d.move_layer(a, 1, Some(b)), Err(Error::NotAGroup));
+        assert_eq!(shape(&d), before);
+        // Each move undoes as one step.
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(d.layer(a).unwrap().parent(), None);
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(shape(&d), [(a, None), (b, Some(g)), (g, None), (c, None)]);
+    }
+
+    #[test]
+    fn a_group_moves_with_its_layers() {
+        let (mut d, a, b, g) = grouped();
+        d.select_layer(a).unwrap();
+        let x = d.add_layer().unwrap(); // a, x, b in g, g
+        let y = d.duplicate_layer(g).unwrap(); // and above, a copy
+        let b2 = d.layers()[4].id();
+        assert_eq!(
+            shape(&d),
+            [
+                (a, None),
+                (x, None),
+                (b, Some(g)),
+                (g, None),
+                (b2, Some(y)),
+                (y, None)
+            ]
+        );
+        // The copy group down to the bottom: its top at 1.
+        d.move_layer(y, 1, None).unwrap();
+        assert_eq!(
+            shape(&d),
+            [
+                (b2, Some(y)),
+                (y, None),
+                (a, None),
+                (x, None),
+                (b, Some(g)),
+                (g, None)
+            ]
+        );
+        // And the first group to the bottom, past it.
+        d.move_layer(g, 1, None).unwrap();
+        assert_eq!(d.layers()[1].id(), g);
+        assert_eq!(d.layers()[3].id(), y);
+        // Between another group's layers, or into a group: refused.
+        assert!(d.move_layer(g, 4, None).is_ok(), "past a lone layer");
+        assert_eq!(d.move_layer(g, 1, Some(y)), Err(Error::GroupInGroup));
+        // A group's whole move is one step.
+        d.undo(Chain::Layers).unwrap();
+        d.undo(Chain::Layers).unwrap();
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(d.layers()[5].id(), y);
+    }
+
+    #[test]
+    fn deleting_a_group_takes_its_layers_with_it() {
+        let (mut d, bottom, top, g) = grouped();
+        d.select_layer(g).unwrap();
+        d.delete_layer(g).unwrap();
+        assert_eq!(shape(&d), [(bottom, None)]);
+        assert_eq!(d.active_layer(), bottom);
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(shape(&d), [(bottom, None), (top, Some(g)), (g, None)]);
+        assert_eq!(d.history_lens(Chain::Layer(top)), Some((2, 0)));
+        // Not if no layer would be left.
+        d.delete_layer(bottom).unwrap();
+        assert_eq!(d.delete_layer(g), Err(Error::LastLayer));
+    }
+
+    #[test]
+    fn duplicating_a_group_copies_it_and_its_layers() {
+        let (mut d, bottom, top, g) = grouped();
+        d.rename_layer(g, "Ink".into()).unwrap();
+        d.set_group_folded(g, true).unwrap();
+        let copy = d.duplicate_layer(g).unwrap();
+        let top2 = d.layers()[3].id();
+        assert_eq!(
+            shape(&d),
+            [
+                (bottom, None),
+                (top, Some(g)),
+                (g, None),
+                (top2, Some(copy)),
+                (copy, None)
+            ]
+        );
+        let c = d.layer(copy).unwrap();
+        assert_eq!(
+            (c.name(), c.is_group(), c.folded()),
+            ("Ink copy", true, true)
+        );
+        assert_eq!(d.layer(top2).unwrap().name(), d.layer(top).unwrap().name());
+        assert_eq!(pixel(&d, top2, 3, 3), 2);
+        assert_eq!(d.active_layer(), copy);
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(d.layers().len(), 3, "one step");
+    }
+
+    #[test]
+    fn merging_a_group_flattens_its_layers() {
+        let (mut d, bottom, top, g) = grouped();
+        d.select_layer(top).unwrap();
+        let under = d.add_layer().unwrap();
+        d.move_layer(under, 1, Some(g)).unwrap(); // bottom, under, top in g, g
+        dot(&mut d, 4, 4, 1);
+        dot(&mut d, 3, 3, 1); // under top's 2 here
+        d.rename_layer(g, "Ink".into()).unwrap();
+        let merged = d.merge_layer_down(g).unwrap();
+        assert_eq!(shape(&d), [(bottom, None), (merged, None)]);
+        let m = d.layer(merged).unwrap();
+        assert_eq!((m.name(), m.is_group()), ("Ink", false));
+        assert_eq!(
+            [(2, 2), (3, 3), (4, 4), (1, 1)].map(|(x, y)| pixel(&d, merged, x, y)),
+            [2, 2, 1, 0],
+            "the group's layers as they stack, without the one below"
+        );
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(d.layers().len(), 4, "one step");
+        // Refused hidden, with a hidden layer in it, or empty.
+        d.set_layer_visible(under, false).unwrap();
+        assert_eq!(d.merge_layer_down(g), Err(Error::HiddenInGroup));
+        d.set_layer_visible(g, false).unwrap();
+        assert_eq!(
+            d.merge_layer_down(g),
+            Err(Error::LayerHidden(LayerAction::MergeDown))
+        );
+        d.set_layer_visible(g, true).unwrap();
+        d.move_layer(under, 3, None).unwrap();
+        d.move_layer(top, 3, None).unwrap();
+        assert_eq!(d.merge_layer_down(g), Err(Error::EmptyGroup));
+    }
+
+    #[test]
+    fn merging_down_stays_inside_a_group() {
+        let (mut d, _, top, g) = grouped();
+        // Its group's bottom layer has nothing below in the group.
+        assert_eq!(d.merge_layer_down(top), Err(Error::NoLayerBelow));
+        let upper = d.add_layer().unwrap();
+        dot(&mut d, 4, 4, 1);
+        let merged = d.merge_layer_down(upper).unwrap();
+        assert_eq!(d.layer(merged).unwrap().parent(), Some(g));
+        // Onto a group: refused.
+        d.select_layer(g).unwrap();
+        let above = d.add_layer().unwrap();
+        d.move_layer(above, 3, None).unwrap();
+        assert_eq!(d.merge_layer_down(above), Err(Error::LayerBelowIsGroup));
+        // A group's lock applies to the layer below.
+        d.set_layer_lock(g, Lock::Alpha).unwrap();
+        d.select_layer(merged).unwrap();
+        let x = d.add_layer().unwrap();
+        assert_eq!(
+            d.merge_layer_down(x),
+            Err(Error::LayerBelowLocked(Lock::Alpha))
+        );
+    }
+
+    #[test]
+    fn ungrouping_leaves_the_layers_in_place() {
+        let (mut d, bottom, top, g) = grouped();
+        d.select_layer(g).unwrap();
+        d.ungroup(g).unwrap();
+        assert_eq!(shape(&d), [(bottom, None), (top, None)]);
+        assert_eq!(d.active_layer(), top, "the group's top layer");
+        d.undo(Chain::Layers).unwrap();
+        assert_eq!(shape(&d), [(bottom, None), (top, Some(g)), (g, None)]);
+        assert_eq!(d.ungroup(top), Err(Error::NotAGroup));
+        assert_eq!(d.set_group_folded(top, true), Err(Error::NotAGroup));
+    }
+
+    #[test]
+    fn colorize_preview_stays_in_the_lineart_group() {
+        let (mut d, lines) = colorizing();
+        d.cancel_colorize().unwrap();
+        d.select_layer(lines).unwrap();
+        let below = d.add_layer().unwrap();
+        d.move_layer(below, 0, None).unwrap();
+        let g = d.group_layer(lines).unwrap();
+        d.move_layer(below, 0, Some(g)).unwrap(); // below, lines in g, g
+        d.start_colorize().unwrap();
+        let flats = d.layers()[1].id();
+        assert_eq!(d.layer(flats).unwrap().role(), Role::Flats);
+        assert_eq!(d.layer(flats).unwrap().parent(), Some(g));
+        // A group holding a working layer stays: the session needs it.
+        assert_eq!(d.delete_layer(g), Err(Error::WorkingLayer));
+        assert_eq!(d.duplicate_layer(g), Err(Error::WorkingLayer));
     }
 }
