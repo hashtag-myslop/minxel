@@ -253,7 +253,10 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   words, holds **close gaps in lines** (off by default) with an **up to**
   size slider (2–32 px in twos, dimmed while off; both dimmed for "every pixel",
   which doesn't close gaps; owner, 2026-12-29), and is where pattern and
-  texture fills will go.
+  texture fills will go. A menu at its top starts **colorize: flats behind
+  lineart** (owner, 2026-12-29: a kind of fill, so it lives with the fill
+  tool, not the layer actions); starting puts the fill tool down so
+  colorize's bar shows, and the item is hidden while a session is on.
 
   **Colorize's bar (2026-12-29)** takes the same place while a session is
   on (the fill tool's instead while that's armed): **hints · blockers**
@@ -360,8 +363,8 @@ are a list of shortcut ids in the interface settings (`apps/web/src/hotbar.ts`).
   and closes with the panel.
 - **Colorize's working layers (2026-12-29):** hints, blockers and the flats
   preview are highlighted (owner: different and temporary): the focus teal
-  down the row's edge, a tint of it, and a dashed outline. "colorize:
-  flats behind lineart" in ⋯ starts a session (it needs a reference layer).
+  down the row's edge, a tint of it, and a dashed outline. A session is
+  started from the fill tool's panel (it needs a reference layer).
 - **Reference layers (2026-12-29):** a small bookmark before the name marks
   a reference layer (lineart that fills, and colorize, can see from other
   layers). Only shown, not tapped: rows stay as they were, and making one

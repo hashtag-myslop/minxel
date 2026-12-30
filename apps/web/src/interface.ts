@@ -724,9 +724,6 @@ export function createInterface(host: InterfaceHost): Interface {
         ? { id: "unreference", label: "stop using as reference", icon: "reference" }
         : { id: "reference", label: "use as reference (lineart)", icon: "reference" },
       { id: "split", label: "split by color", icon: "split" },
-      ...(doc.colorizeOn
-        ? []
-        : [{ id: "colorize", label: "colorize: flats behind lineart", icon: "colorize" } as const]),
     ];
   };
   el("layer-more").onclick = () => {
@@ -741,8 +738,6 @@ export function createInterface(host: InterfaceHost): Interface {
     if (id === "reference" || id === "unreference") {
       act(() => doc.setLayerReference(doc.activeLayer, id === "reference"));
     }
-    // Colorize: its working layers, and its bar (see "colorize" below).
-    if (id === "colorize") act(() => doc.startColorize());
     // One layer per color, in its place (one undo step in the layers
     // history). A layer of one color has nothing to split: say so.
     if (id === "split") {
@@ -938,9 +933,9 @@ export function createInterface(host: InterfaceHost): Interface {
   // ----- colorize -----------------------------------------------------------------
   // Flats behind lineart, all at once (owner, 2026-12-29; the engine's
   // `colorize`). A session is three working layers in the drawing (hints,
-  // blockers, the preview), started from the layers panel's ⋯; while one is
-  // on, its bar shows on the top row (the fill tool's instead while that's
-  // armed). The bar picks which working layer you draw on, shows the
+  // blockers, the preview), started from the fill tool's ⋯ panel (owner:
+  // it's a kind of fill); while one is on, its bar shows on the top row
+  // (the fill tool's instead while that's armed). The bar picks which working layer you draw on, shows the
   // preview, and applies or cancels. "Preview on" is just the preview layer
   // shown: turning it on works the flats out, and they're remade a moment
   // after hints, blockers, lineart, palette or settings change (never
@@ -979,6 +974,21 @@ export function createInterface(host: InterfaceHost): Interface {
   /** The session's working layer with `role` (none, with no session).
    *  The topmost, as the engine's (a session has one of each anyway). */
   const working = (role: LayerRole) => doc.layers().findLast((l) => l.role === role);
+
+  // Starting one: the fill panel's menu. Once started, the fill tool is put
+  // down and its panel closed, so the colorize bar (preview, apply) shows in
+  // the fill bar's place; you draw hints with the pen, or arm fill again to
+  // bucket them in. A refusal (no reference layers yet) leaves both as they
+  // were, with the reason shown.
+  const fillMenu = el<Menu>("fill-menu");
+  fillMenu.items = [{ id: "colorize", label: "colorize: flats behind lineart", icon: "colorize" }];
+  fillMenu.addEventListener("choose", () =>
+    act(() => {
+      doc.startColorize(); // throws on a refusal: the rest is skipped
+      filling = false;
+      panels.fill.open = false;
+    }),
+  );
 
   colorizeBar.addEventListener("click", (e) => {
     const pick = (e.target as Element).closest<HTMLElement>("[data-colorize-layer]");
@@ -1286,6 +1296,8 @@ export function createInterface(host: InterfaceHost): Interface {
         b.setAttribute("aria-checked", String(toolOption(b.dataset.setting) === b.dataset.value));
       }
     }
+    // Nothing to start while a session is on (the fill panel's menu).
+    fillMenu.hidden = doc.colorizeOn;
     // Colorize's bar: the working layer drawn on, and the preview. (Only
     // with a session on: render runs on every slider move, and reading the
     // layers isn't free.)

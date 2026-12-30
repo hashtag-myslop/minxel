@@ -827,8 +827,12 @@
   </mx-panel>
 
   <!-- The fill tool's settings, from ⋯ on its options bar: room for the
-       ones too big for the bar (pattern fills, later). -->
+       ones too big for the bar (pattern fills, later), and colorize. -->
   <mx-panel id="fill-panel" heading="fill">
+    <!-- What the fill tool starts (colorize: flats behind lineart, all at
+         once), above its settings like the settings panel's menu
+         (interface.ts, "colorize"). Hidden while a session is on. -->
+    <mx-menu id="fill-menu"></mx-menu>
     <!-- Switches for its bar's choices: the setting, and its value when on
          and off (interface.ts). -->
     <mx-toggle data-setting="fillSource" data-on="visible" data-off="layer" label="see all visible layers"></mx-toggle>
