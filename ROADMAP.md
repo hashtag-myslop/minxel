@@ -157,6 +157,15 @@ touched.
   worker, or tiled labels, if big canvases need it.
 - **PNG export limits:** expose them to hosts, so the UI offers only the
   scales that work.
+- **A drawing too big for the GPU** (over its largest texture, often 4096
+  on phones) stops the app starting, as the open drawing. New drawings are
+  kept within it, but an imported file isn't: check imports too, and fall
+  back to the library at startup if the renderer refuses (review,
+  2026-12-30).
+- **Autosave at screen size:** new drawings now default to the screen's
+  real pixels (about 19× the old 512 × 384 on an iPad), and every autosave
+  re-encodes every layer. Measure; cache each layer's encoding by its
+  version if it stutters.
 - **No automated browser tests.** UI checks are one-off headless scripts; a
   small smoke suite would catch regressions.
 

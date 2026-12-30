@@ -291,7 +291,10 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
     screen's size in its own pixels by default (owner: "true device
     pixels"; 2224 × 1668 on an iPad Pro 10.5 held sideways), as the device
     is held now. ⇄ between them swaps them; **screen** puts the screen's
-    back after typing another; typed sizes are kept to 1–8192;
+    back after typing another; typed sizes are kept to 1–8192, or to the
+    GPU's largest texture if smaller (many phones stop at 4096: the
+    renderer can't show bigger), and a field left empty gets its last size
+    back;
   - **the palette**, a copy of the starting one to edit, in a tile of its
     own (owner, 2026-12-30): a slim "palette" title bar whose trash removes
     the selected color (never the last), then the palette panel's swatches
@@ -303,7 +306,7 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
     colors, so the background is one; white, the first, is selected to
     start with. Transparent selected gives an empty "Background" layer,
     already named (owner, 2026-12-30: no special case);
-  - **cancel · create**. Creating remembers the choices in this browser
+  - **cancel · create** (Escape cancels too). Creating remembers the choices in this browser
     for the next new drawing (and a first visit's); the pencil starts on
     the last color, or the first if the last is the background.
 - **Typing a value:** the size and rotation labels are text fields; tap

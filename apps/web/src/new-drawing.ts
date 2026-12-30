@@ -49,7 +49,7 @@ export interface NewDrawingChoices {
 
 /**
  * The screen's size in real device pixels, wider side first if the device
- * is held that way now, each side within 1…`MAX_SIDE`.
+ * is held that way now, each side within 1…`max` (see `clampSide`).
  *
  * `screen.width`/`height` are CSS pixels; times `devicePixelRatio` gives the
  * device's own (an iPad Pro 10.5: 1112 × 834 → 2224 × 1668). Some browsers
@@ -60,30 +60,41 @@ export function screenSize(
   screen: { width: number; height: number },
   devicePixelRatio: number,
   landscape: boolean,
+  max = MAX_SIDE,
 ): { width: number; height: number } {
   const ratio = devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const a = clampSide(screen.width * ratio);
-  const b = clampSide(screen.height * ratio);
+  const a = clampSide(screen.width * ratio, max);
+  const b = clampSide(screen.height * ratio, max);
   const [long, short] = a >= b ? [a, b] : [b, a];
   return landscape ? { width: long, height: short } : { width: short, height: long };
 }
 
-/** A canvas side: a whole number of pixels, 1…`MAX_SIDE` (bad input: 1). */
-export function clampSide(value: number): number {
+/**
+ * A canvas side: a whole number of pixels, 1…`max` (bad input: 1). `max`
+ * is the engine's `MAX_SIDE`, or less where the GPU can't draw that big
+ * (the host passes `min(MAX_SIDE, maxTextureSide())`: a drawing the
+ * renderer refuses couldn't be opened at all).
+ */
+export function clampSide(value: number, max = MAX_SIDE): number {
   if (!Number.isFinite(value)) return 1;
-  return Math.min(MAX_SIDE, Math.max(1, Math.round(value)));
+  return Math.min(max, Math.max(1, Math.round(value)));
 }
 
 /**
  * Make stored choices safe to use: `stored` comes from localStorage (an
  * older version, a hand edit), so anything unusable falls back to
- * `defaults`, field by field.
+ * `defaults`, field by field. Sides are kept within `max` (`clampSide`),
+ * which may be less than when they were stored (another GPU).
  */
-export function cleanChoices(stored: unknown, defaults: NewDrawingChoices): NewDrawingChoices {
+export function cleanChoices(
+  stored: unknown,
+  defaults: NewDrawingChoices,
+  max = MAX_SIDE,
+): NewDrawingChoices {
   if (typeof stored !== "object" || stored === null) return defaults;
   const s = stored as Record<string, unknown>;
   const side = (v: unknown, fallback: number) =>
-    typeof v === "number" && Number.isFinite(v) ? clampSide(v) : fallback;
+    typeof v === "number" && Number.isFinite(v) ? clampSide(v, max) : fallback;
   const colors =
     Array.isArray(s.colors) &&
     s.colors.length >= 1 &&
@@ -138,9 +149,13 @@ export function createDrawing(core: MinxelCore, choices: NewDrawingChoices): Min
 const STORAGE_KEY = "minxel-new-drawing";
 
 /** The choices remembered in `storage`, cleaned (see `cleanChoices`). */
-export function loadChoices(storage: Storage, defaults: NewDrawingChoices): NewDrawingChoices {
+export function loadChoices(
+  storage: Storage,
+  defaults: NewDrawingChoices,
+  max = MAX_SIDE,
+): NewDrawingChoices {
   try {
-    return cleanChoices(JSON.parse(storage.getItem(STORAGE_KEY) ?? "null"), defaults);
+    return cleanChoices(JSON.parse(storage.getItem(STORAGE_KEY) ?? "null"), defaults, max);
   } catch {
     return defaults; // not JSON
   }
@@ -164,6 +179,16 @@ export interface NewDrawingElements {
   cancel: HTMLButtonElement;
 }
 
+/** How the panel is set up (`NewDrawingPanel`). */
+export interface NewDrawingSetup {
+  /** The longest side this device can show (see `clampSide`). */
+  maxSide: number;
+  /** The defaults ("screen" takes its size from them). */
+  defaults: () => NewDrawingChoices;
+  /** Make and open the drawing (main.ts owns the library). */
+  onCreate: (choices: NewDrawingChoices) => void;
+}
+
 /**
  * The "new drawing" panel. `open()` shows it with the remembered choices;
  * "create" remembers them and hands them to `onCreate` (which makes and
@@ -172,22 +197,19 @@ export interface NewDrawingElements {
  * The palette here is the panel's own list of numbers, edited in place:
  * nothing is a document yet, so there's no history to keep (the drawing's
  * palette history starts from whatever it's created with).
+ *
+ * Like the app's other panels it floats without blocking what's behind
+ * it; Escape (or cancel) closes it.
  */
 export class NewDrawingPanel {
   readonly #el: NewDrawingElements;
-  readonly #defaults: () => NewDrawingChoices;
-  readonly #onCreate: (choices: NewDrawingChoices) => void;
+  readonly #setup: NewDrawingSetup;
   /** The colors being edited (palette index i is colors[i - 1]). */
   #colors: number[] = [];
 
-  constructor(
-    elements: NewDrawingElements,
-    defaults: () => NewDrawingChoices,
-    onCreate: (choices: NewDrawingChoices) => void,
-  ) {
+  constructor(elements: NewDrawingElements, setup: NewDrawingSetup) {
     this.#el = elements;
-    this.#defaults = defaults;
-    this.#onCreate = onCreate;
+    this.#setup = setup;
     const { palette } = elements;
     palette.editing = true; // the editor always shows, for the selected color
 
@@ -236,26 +258,43 @@ export class NewDrawingPanel {
       [elements.width.value, elements.height.value] = [elements.height.value, elements.width.value];
     });
     elements.screen.onclick = () => {
-      const { width, height } = this.#defaults();
+      const { width, height } = setup.defaults();
       elements.width.value = String(width);
       elements.height.value = String(height);
     };
-    // Typed sizes are kept within the engine's range when left.
+    // Typed sizes are kept within what this device can show when left; a
+    // field left empty (cleared to retype) gets its last size back.
     for (const input of [elements.width, elements.height]) {
       input.min = "1";
-      input.max = String(MAX_SIDE);
+      input.max = String(setup.maxSide);
       input.addEventListener("change", () => {
-        input.value = String(clampSide(Number(input.value)));
+        input.value = String(this.#side(input));
       });
     }
     elements.create.onclick = () => {
       const choices = this.#choices();
       elements.panel.open = false;
-      this.#onCreate(choices);
+      setup.onCreate(choices);
     };
     elements.cancel.onclick = () => {
       elements.panel.open = false;
     };
+    elements.panel.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") elements.panel.open = false;
+    });
+  }
+
+  /**
+   * The side typed in `input`, within 1…`maxSide`; for an empty or
+   * unreadable field, the last size it held (remembered on `dataset.side`).
+   */
+  #side(input: HTMLInputElement): number {
+    const typed = input.value.trim() === "" ? Number.NaN : Number(input.value);
+    const side = Number.isFinite(typed)
+      ? clampSide(typed, this.#setup.maxSide)
+      : Number(input.dataset.side ?? 1);
+    input.dataset.side = String(side);
+    return side;
   }
 
   /** Whether the panel is showing. */
@@ -266,13 +305,20 @@ export class NewDrawingPanel {
   /** Show the panel, starting from `remembered`. */
   open(remembered: NewDrawingChoices): void {
     const el = this.#el;
-    el.width.value = String(remembered.width);
-    el.height.value = String(remembered.height);
+    for (const [input, side] of [
+      [el.width, remembered.width],
+      [el.height, remembered.height],
+    ] as const) {
+      input.value = input.dataset.side = String(side);
+    }
     this.#colors = [...remembered.colors];
     el.palette.active = remembered.selected;
     el.palette.replacing = 0;
     el.background.on = remembered.background;
     this.#show();
+    // After the colors are in: the editor's "was" is the selected color
+    // now, not one from the last time the panel was open.
+    el.palette.restartEditing();
     el.panel.open = true;
   }
 
@@ -280,8 +326,8 @@ export class NewDrawingPanel {
   #choices(): NewDrawingChoices {
     const el = this.#el;
     return {
-      width: clampSide(Number(el.width.value)),
-      height: clampSide(Number(el.height.value)),
+      width: this.#side(el.width),
+      height: this.#side(el.height),
       colors: [...this.#colors],
       background: el.background.on,
       selected: el.palette.active,
@@ -292,8 +338,8 @@ export class NewDrawingPanel {
     if (this.#colors.length >= MAX_COLORS) return;
     this.#colors.push(color);
     this.#el.palette.active = this.#colors.length;
-    this.#el.palette.restartEditing();
     this.#show();
+    this.#el.palette.restartEditing(); // (reads the colors: after #show)
   }
 
   /** Take the selected color out (never the last one, nor transparent). */
@@ -302,10 +348,13 @@ export class NewDrawingPanel {
     const index = palette.active;
     if (index < 1 || this.#colors.length <= 1) return;
     this.#colors.splice(index - 1, 1);
-    // The next color takes its place, or the new last one.
+    // The next color takes its place, or the new last one. The editor's
+    // "was" becomes that color: `restartEditing` reads the palette's
+    // colors, so only once `#show` has handed it the new ones (the
+    // selection often stays the same index, which alone wouldn't reset it).
     palette.active = Math.min(index, this.#colors.length);
-    palette.restartEditing();
     this.#show();
+    palette.restartEditing();
   }
 
   /** Bring the elements up to date with the choices. */

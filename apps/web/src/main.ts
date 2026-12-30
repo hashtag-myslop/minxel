@@ -23,7 +23,14 @@ import {
   randomSeed,
   type StrokeSample,
 } from "@minxel/core";
-import { MAX_SCALE, MIN_SCALE, type Point, Renderer, type ViewState } from "@minxel/render";
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  maxTextureSide,
+  type Point,
+  Renderer,
+  type ViewState,
+} from "@minxel/render";
 import {
   applyTheme,
   LIGHT_THEME,
@@ -53,6 +60,7 @@ import { renderLibrary } from "./library-view";
 import {
   createDrawing,
   loadChoices,
+  MAX_SIDE,
   type NewDrawingChoices,
   NewDrawingPanel,
   pencilFor,
@@ -71,6 +79,22 @@ const START_PALETTE = [
 ];
 
 /**
+ * The longest side a new drawing may have here: the engine's limit, or the
+ * GPU's if smaller (many phones stop at 4096). Bigger couldn't be shown: the
+ * renderer refuses it, and the app wouldn't start. Asked once.
+ */
+let gpuMaxSide: number | undefined;
+function maxSide(): number {
+  gpuMaxSide ??= Math.min(MAX_SIDE, maxTextureSide());
+  return gpuMaxSide;
+}
+
+/** The remembered new-drawing choices (new-drawing.ts), fit for this device. */
+function rememberedChoices(): NewDrawingChoices {
+  return loadChoices(localStorage, defaultChoices(), maxSide());
+}
+
+/**
  * What a new drawing starts with until the "new drawing" panel is used
  * (new-drawing.ts; after that, what it was last given): the screen's size
  * in its own pixels, the starting palette, no background, white selected
@@ -79,7 +103,7 @@ const START_PALETTE = [
 function defaultChoices(): NewDrawingChoices {
   const landscape = window.innerWidth > window.innerHeight;
   return {
-    ...screenSize(window.screen, window.devicePixelRatio, landscape),
+    ...screenSize(window.screen, window.devicePixelRatio, landscape, maxSide()),
     colors: START_PALETTE,
     background: false,
     selected: 1,
@@ -275,13 +299,16 @@ async function main() {
       create: $("new-create") as HTMLButtonElement,
       cancel: $("new-cancel") as HTMLButtonElement,
     },
-    defaultChoices,
-    (choices) => {
-      saveChoices(localStorage, choices);
-      void switchTo(() => addNew(choices));
+    {
+      maxSide: maxSide(),
+      defaults: defaultChoices,
+      onCreate: (choices) => {
+        saveChoices(localStorage, choices);
+        void switchTo(() => addNew(choices));
+      },
     },
   );
-  const newDrawing = () => newDrawingPanel.open(loadChoices(localStorage, defaultChoices()));
+  const newDrawing = () => newDrawingPanel.open(rememberedChoices());
   $("library-new").onclick = newDrawing;
 
   // The library screen. Its buttons act on the stored drawings; for the open
@@ -356,9 +383,7 @@ async function main() {
         discarding = true;
         await deleteDoc(entry.id);
         const next = (await listDocs()).find((d) => !d.problem);
-        await setCurrent(
-          next ? next.id : await addNew(loadChoices(localStorage, defaultChoices())),
-        );
+        await setCurrent(next ? next.id : await addNew(rememberedChoices()));
         location.reload();
       } catch (error) {
         discarding = autosaveOff;
@@ -471,7 +496,8 @@ async function main() {
     // Not while the library covers the drawing (or it's being left): an
     // undo there would change a drawing the user can't see.
     if (switching || !library.classList.contains("hidden") || ui.busy) return;
-    // Nor while a new drawing is being set up, in front of this one.
+    // Nor while a new drawing is being set up: its panel takes the keys
+    // (typing sizes, Escape to close).
     if (newDrawingPanel.isOpen) return;
     // Not while typing (a layer name, a slider value): those keys are text.
     // The field may be inside a component's shadow DOM, where `e.target` is
@@ -997,7 +1023,7 @@ async function main() {
  * from the remembered new-drawing choices, and its pencil's palette index.
  */
 function startingDrawing(core: MinxelCore): { doc: MinxelDocument; pencil: number } {
-  const choices = loadChoices(localStorage, defaultChoices());
+  const choices = rememberedChoices();
   return { doc: createDrawing(core, choices), pencil: pencilFor(choices) };
 }
 
