@@ -136,6 +136,9 @@ pub enum Error {
     /// a palette format minxel knows, damaged, or with no colors or more
     /// than a palette holds. The message says which.
     InvalidPaletteFile(String),
+    /// `Document::swap_palette` was handed a palette or a mapping it can't
+    /// use. The message says which.
+    InvalidSwap(String),
     /// `export_png` was asked for a scale outside 1 to `MAX_EXPORT_SCALE`,
     /// or one making the image bigger than `MAX_EXPORT_PIXELS` (so which
     /// scales work depends on the canvas size).
@@ -258,6 +261,7 @@ impl fmt::Display for Error {
             }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
             Error::InvalidPaletteFile(why) => write!(f, "can't read palette: {why}"),
+            Error::InvalidSwap(why) => write!(f, "can't swap palettes: {why}"),
             Error::InvalidExportScale { scale } => write!(
                 f,
                 "can't export at {scale}×: the scale must be 1 to {MAX_EXPORT_SCALE} and the image at most {MAX_EXPORT_PIXELS} pixels"

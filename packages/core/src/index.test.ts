@@ -699,6 +699,25 @@ describe("MinxelDocument", () => {
     doc.dispose();
   });
 
+  it("swaps palettes as one palette step", () => {
+    const doc = core.createDocument({ width: 4, height: 4, colors: [0x000000, 0xffffff] });
+    doc.beginEdit();
+    doc.setPixel(0, 0, 2); // white
+    doc.endEdit();
+    const sunset = [0xff4000, 0xfff0e0];
+    const targets = core.suggestPaletteMapping([0x000000, 0xffffff], sunset, "nearest");
+    expect(targets).toEqual([1, 2]);
+    expect(core.suggestPaletteMapping([0x000000, 0xffffff], sunset, "position")).toEqual([1, 2]);
+    doc.swapPalette(sunset, targets);
+    expect(doc.palette().map((c) => c.color)).toEqual(sunset);
+    // The white pixel shows the new near-white.
+    expect(doc.paletteRgba()[doc.colorAt(0, 0) * 4 + 2]).toBe(0xe0);
+    doc.undo({ kind: "palette" });
+    expect(doc.palette().map((c) => c.color)).toEqual([0x000000, 0xffffff]);
+    expect(() => doc.swapPalette(sunset, [1])).toThrow("can't swap palettes");
+    doc.dispose();
+  });
+
   it("reads and writes palette files", () => {
     const colors = [0x102030, 0xffeedd, 0x000000];
     for (const format of ["hex", "gpl", "png"] as const) {

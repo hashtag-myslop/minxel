@@ -30,8 +30,12 @@
 //!
 //! The engine does no file I/O (see lib.rs): hosts hand in the bytes and
 //! save what comes back. Palettes hold at most 255 colors (`MAX_COLORS`),
-//! like a document's: a file with more is refused with a message, not
-//! quietly cut short (which colors to drop would be a guess).
+//! like a document's. A file with more has its repeated colors dropped
+//! first (owner, 2026-12-31: many tools pad a palette out to 256 entries,
+//! often with black, and a palette is chosen to have fewer colors anyway),
+//! the first of each kept in place; if that still leaves too many, it's
+//! refused with a message, not cut short (which to drop would be a guess).
+//! A palette of 255 or fewer keeps its repeats: they may be meant.
 
 use std::io::Cursor;
 
@@ -97,8 +101,22 @@ pub fn read_palette(bytes: &[u8]) -> Result<PaletteFile, Error> {
             }
         }
     };
-    check_count(file.colors.len())?;
-    Ok(file)
+    let colors = without_repeats_if_too_many(file.colors);
+    check_count(colors.len())?;
+    Ok(PaletteFile { colors, ..file })
+}
+
+/// `colors` as they are if there are at most `MAX_COLORS`; otherwise with
+/// each repeated color's later copies dropped (see the module docs).
+fn without_repeats_if_too_many(colors: Vec<Rgb>) -> Vec<Rgb> {
+    if colors.len() <= MAX_COLORS {
+        return colors;
+    }
+    let mut seen = std::collections::HashSet::new();
+    colors
+        .into_iter()
+        .filter(|c| seen.insert(c.to_hex()))
+        .collect()
 }
 
 /// `.hex`: one `rrggbb` per line (lowercase, as Lospec writes them).
@@ -165,9 +183,8 @@ fn check_count(count: usize) -> Result<(), Error> {
     if count == 0 {
         Err(invalid("no colors in it"))
     } else if count > MAX_COLORS {
-        // (Not the count: readers stop as soon as there are too many.)
         Err(invalid(format!(
-            "more than {MAX_COLORS} colors; a palette holds at most {MAX_COLORS}"
+            "{count} different colors; a palette holds at most {MAX_COLORS}"
         )))
     } else {
         Ok(())
@@ -205,10 +222,6 @@ fn read_hex(text: &str) -> Result<Vec<Rgb>, Error> {
         };
         // Eight digits: AARRGGBB, the low 24 bits are the color.
         colors.push(Rgb::from_hex(value & 0xff_ffff));
-        // Stop early: a huge file of colors needn't all be read to refuse it.
-        if colors.len() > MAX_COLORS {
-            break;
-        }
     }
     Ok(colors)
 }
@@ -239,15 +252,13 @@ fn read_gpl(text: &str) -> Result<PaletteFile, Error> {
             continue; // fully transparent: not a color
         }
         colors.push(color);
-        if colors.len() > MAX_COLORS {
-            break;
-        }
     }
     Ok(PaletteFile { name, colors })
 }
 
 /// JASC `.pal`: `JASC-PAL`, a version (`0100`), the count, then the
-/// colors. The count must match: a mismatch means a damaged file.
+/// colors. The count must match: a mismatch means a damaged file. (It may
+/// be over 255: often 256, padded; `read_palette` drops the repeats.)
 fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     let mut lines = content_lines(text).skip(2); // the header and version
     let (number, count) = lines
@@ -256,7 +267,9 @@ fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     let count: usize = count
         .parse()
         .map_err(|_| invalid(format!("line {number}: not a color count")))?;
-    check_count(count)?;
+    if count == 0 {
+        return Err(invalid("no colors in it"));
+    }
     let colors = lines
         .take(count)
         .map(|(number, line)| decimal_rgb(line, number, false).map(|(color, _)| color))
@@ -422,11 +435,27 @@ mod tests {
         // CSS's #RRGGBBAA isn't quietly read as paint.net's AARRGGBB.
         assert!(err(b"#ff000080").contains("isn't a color"));
         assert!(err(b"GIMP Palette\n300 0 0\n").contains("line 2"));
-        // Too many: refused, not cut short.
-        let many: String = (0..256).map(|i| format!("{i:06x}\n")).collect();
-        assert!(err(many.as_bytes()).contains("more than 255 colors"));
+        // Too many different colors: refused, not cut short.
+        let many: String = (0..300).map(|i| format!("{i:06x}\n")).collect();
+        assert!(err(many.as_bytes()).contains("300 different colors"));
         let huge = vec![b'0'; MAX_PALETTE_FILE_BYTES + 1];
         assert!(err(&huge).contains("too big"));
+    }
+
+    #[test]
+    fn drops_repeats_only_when_there_are_too_many() {
+        // A JASC file padded to 256 with black: 3 colors, the first black
+        // kept where it was.
+        let mut jasc = String::from("JASC-PAL\n0100\n256\n255 0 0\n0 0 0\n0 255 0\n");
+        jasc.push_str(&"0 0 0\n".repeat(253));
+        let file = read_palette(jasc.as_bytes()).unwrap();
+        assert_eq!(hexes(&file), [0xff0000, 0x000000, 0x00ff00]);
+        // 255 or fewer keep their repeats.
+        let small = "ff0000\nff0000\n00ff00\n";
+        assert_eq!(
+            hexes(&read_palette(small.as_bytes()).unwrap()),
+            [0xff0000, 0xff0000, 0x00ff00]
+        );
     }
 
     #[test]

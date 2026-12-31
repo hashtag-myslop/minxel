@@ -12,7 +12,9 @@
  * and clears it once answered.
  *
  * Properties: `colors` (the listed colors, `{ index, color }`), `active`
- * (the selected index), `editing`, `replacing` (0: not asking).
+ * (the selected index), `editing`, `replacing` (0: not asking), `fixed`
+ * (a palette to pick from, not to change: no "+"; e.g. a palette swap's
+ * new colors).
  *
  * Events: `color-select` `{ index }`, `add`, the editor's `preview`, `commit`,
  * `revert` and `add-new` (see color-editor.ts), each with `index` added,
@@ -37,6 +39,7 @@ export class Palette extends LitElement {
     active: { type: Number },
     editing: { type: Boolean },
     replacing: { type: Number },
+    fixed: { type: Boolean },
     original: { state: true },
   };
 
@@ -44,6 +47,7 @@ export class Palette extends LitElement {
   declare active: number;
   declare editing: boolean;
   declare replacing: number;
+  declare fixed: boolean;
   /** The selected color as it was when editing it began: the editor's "was". */
   declare original: number;
 
@@ -53,6 +57,7 @@ export class Palette extends LitElement {
     this.active = 0;
     this.editing = false;
     this.replacing = 0;
+    this.fixed = false;
     this.original = 0;
   }
 
@@ -156,9 +161,13 @@ export class Palette extends LitElement {
       <div class="swatches">
         ${swatch(0, null, "transparent (erases)")}
         ${this.colors.map((s) => swatch(s.index, s.color, cssColor(s.color)))}
-        <button class="swatch add" title="add a color" @click=${() => emit(this, "add")}>
-          ${unsafeSVG(ICONS.add)}
-        </button>
+        ${
+          this.fixed
+            ? nothing
+            : html`<button class="swatch add" title="add a color" @click=${() => emit(this, "add")}>
+              ${unsafeSVG(ICONS.add)}
+            </button>`
+        }
       </div>
       ${
         editable

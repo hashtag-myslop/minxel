@@ -39,7 +39,7 @@ use crate::error::{Error, LayerAction};
 use crate::flood::{FillOptions, FillSource, MAX_FILL_GAP, flood, looked_at};
 use crate::history::{History, Revert};
 use crate::layer::{Layer, LayerId, Lock, Role, SelectionSides};
-use crate::palette::{MAX_SLOTS, Palette, Rgb, Slot, SlotChange, TRANSPARENT};
+use crate::palette::{MAX_SLOTS, Palette, PaletteEdit, Rgb, Slot, SlotChange, TRANSPARENT};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile};
 use crate::selection::{SelectMode, Selection};
 use crate::transform::{Affine, Floating, Rect, content_bounds};
@@ -214,7 +214,7 @@ pub struct Document {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) palette: Palette,
-    pub(crate) palette_history: History<SlotChange>,
+    pub(crate) palette_history: History<PaletteEdit>,
     /// Bottom layer first.
     pub(crate) layers: Vec<Layer>,
     pub(crate) layers_history: History<LayerOp>,
@@ -249,7 +249,7 @@ pub(crate) struct Parts {
     pub width: u32,
     pub height: u32,
     pub palette: Palette,
-    pub palette_history: History<SlotChange>,
+    pub palette_history: History<PaletteEdit>,
     pub layers: Vec<Layer>,
     pub layers_history: History<LayerOp>,
     pub active_layer: LayerId,
@@ -938,9 +938,90 @@ impl Document {
         // A no-op change would only clutter history.
         if self.palette.slot(index) != Some(&slot) {
             self.palette_history
-                .perform(SlotChange { index, slot }, &mut self.palette);
+                .perform(PaletteEdit::one(index, slot), &mut self.palette);
             self.palette_changed();
         }
+    }
+
+    /// Swap the palette for `colors` (owner, 2026-12-29/31): they become the
+    /// palette, in their order, and each color listed now shows as one of
+    /// them from then on. `targets` says which, one entry per listed color
+    /// (in index order, as `Palette::listed`): a position in `colors` plus
+    /// one, or 0 for transparent (erased). `palette_swap::suggest_mapping`
+    /// suggests one.
+    ///
+    /// One palette undo step, and no layer is touched: the old colors are
+    /// removed and *replaced* (as `remove_color_replacing` does), so their
+    /// pixels keep their indices and show the new colors, and one undo
+    /// brings every old color back, pixels and all.
+    ///
+    /// The new colors take new slots, added in `colors`' order, so the
+    /// palette shows in that order. Slots are never reclaimed yet (see
+    /// "Culling" in docs/architecture.md), so a swap needs as many free
+    /// slots as it has colors: `PaletteFull` if there aren't.
+    ///
+    /// `InvalidSwap` if `colors` isn't 1 to 255 colors, or `targets` doesn't
+    /// have one entry per listed color, each 0 to `colors.len()`.
+    pub fn swap_palette(&mut self, colors: &[Rgb], targets: &[usize]) -> Result<(), Error> {
+        self.ensure_idle()?;
+        let listed: Vec<u8> = self.palette.listed().map(|(index, _)| index).collect();
+        if colors.is_empty() || colors.len() >= MAX_SLOTS {
+            return Err(Error::InvalidSwap("a palette has 1 to 255 colors".into()));
+        }
+        if targets.len() != listed.len() {
+            return Err(Error::InvalidSwap(format!(
+                "{} colors to map, {} given",
+                listed.len(),
+                targets.len()
+            )));
+        }
+        if let Some(bad) = targets.iter().find(|&&t| t > colors.len()) {
+            return Err(Error::InvalidSwap(format!(
+                "no color {bad} in a palette of {}",
+                colors.len()
+            )));
+        }
+        // Room for every new color, checked before any slot is added, so a
+        // refused swap leaves the palette exactly as it was.
+        if self.palette.len() + colors.len() > MAX_SLOTS {
+            return Err(Error::PaletteFull {
+                listed: listed.len(),
+            });
+        }
+        // The new slots, unlisted for now: listing them is part of the
+        // history step below (as `add_color` does), so undo unlists them.
+        let first = self.palette.len();
+        for &color in colors {
+            self.palette.push(Slot::new(color, false));
+        }
+        // (`first + j` fits a u8: the room check above.)
+        let new_index = |j: usize| (first + j) as u8;
+        let mut changes: Vec<SlotChange> = (0..colors.len())
+            .map(|j| SlotChange {
+                index: new_index(j),
+                slot: Slot::new(colors[j], true),
+            })
+            .collect();
+        for (&old, &target) in listed.iter().zip(targets) {
+            let color = self.palette.color(old).unwrap_or(Rgb::new(0, 0, 0));
+            let replacement = if target == 0 {
+                TRANSPARENT
+            } else {
+                new_index(target - 1)
+            };
+            changes.push(SlotChange {
+                index: old,
+                slot: Slot {
+                    replaced_by: Some(replacement),
+                    ..Slot::new(color, false)
+                },
+            });
+        }
+        // Distinct slots: new ones, and each listed one once.
+        let edit = PaletteEdit::new(changes).expect("each slot changes once");
+        self.palette_history.perform(edit, &mut self.palette);
+        self.palette_changed();
+        Ok(())
     }
 
     fn listed_slot(&self, index: u8) -> Result<Slot, Error> {
@@ -3266,6 +3347,66 @@ mod tests {
         let green = d.add_color(Rgb::new(0, 200, 0)).unwrap();
         d.remove_color_replacing(1, green).unwrap();
         assert_eq!(d.color_at(0, 0), green);
+    }
+
+    #[test]
+    fn a_palette_swap_is_one_palette_step() {
+        let mut d = doc();
+        let layer = d.active_layer();
+        dot(&mut d, 0, 0, 1); // INK
+        dot(&mut d, 1, 0, 2); // RED
+        let (gold, sky, grey) = (
+            Rgb::new(240, 200, 60),
+            Rgb::new(90, 160, 230),
+            Rgb::new(9, 9, 9),
+        );
+        // INK → grey (the third), RED → gold (the first); sky nothing maps to.
+        d.swap_palette(&[gold, sky, grey], &[3, 1]).unwrap();
+        // The new palette, in its own order, and nothing else listed.
+        let listed: Vec<Rgb> = d.palette().listed().map(|(_, c)| c).collect();
+        assert_eq!(listed, [gold, sky, grey]);
+        // The pixels keep their indices and show the new colors.
+        assert_eq!(pixel(&d, layer, 0, 0), 1);
+        assert_eq!(&d.composite_rgba()[..8], &[9, 9, 9, 255, 240, 200, 60, 255]);
+        // One palette step; the layer's history untouched.
+        assert_eq!(d.history_lens(Chain::Palette), Some((1, 0)));
+        assert_eq!(d.history_lens(Chain::Layer(layer)), Some((2, 0)));
+        // One undo brings the old palette back; redo the new.
+        d.undo(Chain::Palette).unwrap();
+        let listed: Vec<Rgb> = d.palette().listed().map(|(_, c)| c).collect();
+        assert_eq!(listed, [INK, RED]);
+        assert_eq!(d.color_at(1, 0), 2);
+        d.redo(Chain::Palette).unwrap();
+        assert_eq!(d.palette().listed().count(), 3);
+        assert_eq!(&d.composite_rgba()[4..8], &[240, 200, 60, 255]);
+    }
+
+    #[test]
+    fn a_palette_swap_can_erase_and_is_checked() {
+        let mut d = doc();
+        dot(&mut d, 0, 0, 2);
+        let gold = Rgb::new(240, 200, 60);
+        // 0: RED's pixels erased.
+        d.swap_palette(&[gold], &[1, 0]).unwrap();
+        assert_eq!(d.color_at(0, 0), TRANSPARENT);
+        d.undo(Chain::Palette).unwrap();
+        let bad = |d: &mut Document, colors: &[Rgb], targets: &[usize]| {
+            matches!(d.swap_palette(colors, targets), Err(Error::InvalidSwap(_)))
+        };
+        assert!(bad(&mut d, &[], &[]));
+        assert!(bad(&mut d, &[gold], &[1])); // two colors to map
+        assert!(bad(&mut d, &[gold], &[1, 2])); // no second new color
+        // No room: refused before any slot is taken.
+        let before = d.palette().len();
+        let many = vec![gold; 255];
+        assert!(matches!(
+            d.swap_palette(&many, &[1, 1]),
+            Err(Error::PaletteFull { .. })
+        ));
+        assert_eq!(d.palette().len(), before);
+        // Not mid-edit.
+        d.begin_edit().unwrap();
+        assert_eq!(d.swap_palette(&[gold], &[1, 1]), Err(Error::EditInProgress));
     }
 
     #[test]

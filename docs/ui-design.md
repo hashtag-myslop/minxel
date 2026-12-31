@@ -201,9 +201,17 @@ reach. (Procreate has the same option as "right-hand interface".)
   and its name and count. Its title bar imports a file (`.hex`, `.gpl`,
   `.pal`, `.png`), saves the palette in front of you, and deletes the
   selected one (asking first). Under the list, the selected palette's
-  name to edit, **export** as `.hex`, `.gpl` or `.png`, and, opened from
-  a new drawing, **use for the new drawing**. It sits over the new
-  drawing panel, and closes with it.
+  name to edit, **export** as `.hex`, `.gpl` or `.png`, and what can be
+  done with it where the library was opened: from the palette panel,
+  **swap into this drawing**; from a new drawing, **use for the new
+  drawing**. It sits over the new drawing panel, and closes with it.
+- **Palette swap** (owner, 2026-12-31), from the library: **match**
+  nearest · in order; then the pairs, butted like the palette, each of the
+  drawing's colors over the one it becomes (the selected pair larger, in
+  front); then the new palette, transparent first: tapping a color gives
+  it to the selected pair and moves on to the next, so a mapping can be
+  tapped straight through. **cancel · swap**. The drawing shows the swap
+  the whole time the panel is open; closing it any way drops the preview.
 
 Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
 two-finger tap undo, three-finger tap redo.

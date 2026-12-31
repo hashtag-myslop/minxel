@@ -70,7 +70,8 @@ import {
   saveChoices,
   screenSize,
 } from "./new-drawing";
-import { PaletteLibrary, PaletteLibraryPanel } from "./palette-library";
+import { type LibraryOpener, PaletteLibrary, PaletteLibraryPanel } from "./palette-library";
+import { PaletteSwapPanel } from "./palette-swap";
 import { PreviewSource } from "./preview-source";
 import { Overlay, SelectDrag } from "./selection-tools";
 import { indexedDbTextures } from "./texture-store";
@@ -214,7 +215,7 @@ async function main() {
     startColor: restored?.color ?? pencil ?? 1,
     showLibrary: () => void showLibrary(),
     newDrawing: () => void newDrawing(),
-    openPaletteLibrary: () => palettes.open("drawing"),
+    openPaletteLibrary: () => palettes.open(drawingOpener),
     importFile: () => fileInput.click(),
     save: (history) =>
       act(() => {
@@ -318,6 +319,53 @@ async function main() {
       .filter(Boolean)
       .join("; ");
   }
+  // A palette swap (palette-swap.ts): a library palette into this drawing,
+  // shown on the drawing (through `source`) until it's made or cancelled.
+  const swap = new PaletteSwapPanel(
+    {
+      panel: $("swap-panel") as Panel,
+      by: $("swap-by"),
+      pairs: $("swap-pairs"),
+      palette: $("swap-palette") as Palette,
+      apply: $("swap-apply") as HTMLButtonElement,
+      cancel: $("swap-cancel") as HTMLButtonElement,
+    },
+    {
+      core,
+      doc,
+      act,
+      preview: (s) => source.previewSwap(s),
+      report: (message) => {
+        $("notice").textContent = message;
+      },
+    },
+  );
+  // What the library is for, by where it's opened (palette-library.ts):
+  // from the palette panel, this drawing's palette is the one "save" keeps
+  // (named after the drawing), and a palette can be swapped in…
+  const drawingOpener: LibraryOpener = {
+    id: "drawing",
+    saveLabel: "save this drawing's palette",
+    current: () => ({ name: meta.name, colors: doc.palette().map((c) => c.color) }),
+    actions: [
+      { id: "swap", label: "swap into this drawing", icon: "swap", run: (p) => swap.open(p) },
+    ],
+  };
+  // …and from a new drawing's palette, the one being edited there, and a
+  // palette can start the new drawing.
+  const newDrawingOpener: LibraryOpener = {
+    id: "new drawing",
+    saveLabel: "save the new drawing's palette",
+    current: () => ({ name: "new palette", colors: newDrawingPanel.colors }),
+    actions: [
+      {
+        id: "use",
+        label: "use for the new drawing",
+        icon: "done",
+        run: (p) => newDrawingPanel.useColors(p.colors),
+      },
+    ],
+  };
   const palettes = new PaletteLibraryPanel(
     {
       panel: $("palettes-panel") as Panel,
@@ -333,13 +381,6 @@ async function main() {
     {
       library: paletteLibrary,
       core,
-      // "Save" keeps the palette in front: the new drawing's being edited,
-      // or this drawing's (its listed colors), named after the drawing.
-      current: (mode) =>
-        mode === "new drawing"
-          ? { name: "new palette", colors: newDrawingPanel.colors }
-          : { name: meta.name, colors: doc.palette().map((c) => c.color) },
-      useForNewDrawing: (colors) => newDrawingPanel.useColors(colors),
       download: (bytes, name, type) => download(bytes, name, type),
       // (Where the drawings' import says what went wrong: it stays.)
       report: (message) => {
@@ -372,8 +413,8 @@ async function main() {
         saveChoices(localStorage, choices);
         void switchTo(() => addNew(choices));
       },
-      openLibrary: () => palettes.open("new drawing"),
-      onClose: () => palettes.closeFor("new drawing"),
+      openLibrary: () => palettes.open(newDrawingOpener),
+      onClose: () => palettes.closeFor(newDrawingOpener.id),
     },
   );
   const newDrawing = () => newDrawingPanel.open(rememberedChoices());

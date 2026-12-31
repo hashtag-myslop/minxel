@@ -26,6 +26,7 @@
 //! - [`palette`]: colors by index, with slots that are never destroyed.
 //! - [`palette_file`]: palette files (`.hex`, `.gpl`, `.pal`, `.png`) in
 //!   and out.
+//! - [`palette_swap`]: which new color each old one becomes, in a swap.
 //! - [`raster`]: tiled pixel storage (64×64 tiles, empty tiles cost nothing).
 //! - `history` (internal): generic undo/redo stacks shared by every chain.
 //! - [`format`]: the `.minxel` file format (save/load with history).
@@ -45,6 +46,7 @@ pub(crate) mod history;
 pub mod layer;
 pub mod palette;
 pub mod palette_file;
+pub mod palette_swap;
 pub mod raster;
 pub mod selection;
 pub mod transform;
