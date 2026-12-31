@@ -254,6 +254,7 @@ export interface LibraryOpener {
 /** Something to do with a library palette (`LibraryOpener.actions`). The
  *  panel closes once it's run. */
 export interface LibraryAction {
+  /** Unique among the opener's actions, and not "export" (the panel's own). */
   readonly id: string;
   readonly label: string;
   readonly icon: IconName;

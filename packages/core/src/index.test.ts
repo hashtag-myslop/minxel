@@ -708,13 +708,14 @@ describe("MinxelDocument", () => {
     const targets = core.suggestPaletteMapping([0x000000, 0xffffff], sunset, "nearest");
     expect(targets).toEqual([1, 2]);
     expect(core.suggestPaletteMapping([0x000000, 0xffffff], sunset, "position")).toEqual([1, 2]);
-    doc.swapPalette(sunset, targets);
+    doc.swapPalette(sunset, [1, 2], targets);
     expect(doc.palette().map((c) => c.color)).toEqual(sunset);
     // The white pixel shows the new near-white.
     expect(doc.paletteRgba()[doc.colorAt(0, 0) * 4 + 2]).toBe(0xe0);
     doc.undo({ kind: "palette" });
     expect(doc.palette().map((c) => c.color)).toEqual([0x000000, 0xffffff]);
-    expect(() => doc.swapPalette(sunset, [1])).toThrow("can't swap palettes");
+    // A mapping missing a listed color: refused.
+    expect(() => doc.swapPalette(sunset, [1], [1])).toThrow("can't swap palettes");
     doc.dispose();
   });
 

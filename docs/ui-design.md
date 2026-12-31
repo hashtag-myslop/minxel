@@ -212,6 +212,7 @@ reach. (Procreate has the same option as "right-hand interface".)
   it to the selected pair and moves on to the next, so a mapping can be
   tapped straight through. **cancel · swap**. The drawing shows the swap
   the whole time the panel is open; closing it any way drops the preview.
+  A refused swap (no room left in the palette) keeps the panel open.
 
 Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
 two-finger tap undo, three-finger tap redo.

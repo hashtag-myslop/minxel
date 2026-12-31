@@ -259,7 +259,10 @@ fn a_palette_swap_saves_as_one_entry() {
     d.begin_edit().unwrap();
     d.set_pixel(0, 0, 2).unwrap();
     d.end_edit().unwrap();
-    d.swap_palette(&[GOLD, INK], &[2, 1]).unwrap();
+    // (RED → GOLD, INK → INK: GOLD takes RED's slot in place; INK, after
+    // it, can't stay in slot 1, so takes a new one and slot 1 is replaced.)
+    d.swap_palette(&[GOLD, INK], &[(1, Some(1)), (2, Some(0))])
+        .unwrap();
     let loaded = round_trip(&d);
     assert_same(&d, &loaded);
     // Its one undo step survives the trip.

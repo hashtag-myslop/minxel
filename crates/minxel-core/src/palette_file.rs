@@ -101,22 +101,54 @@ pub fn read_palette(bytes: &[u8]) -> Result<PaletteFile, Error> {
             }
         }
     };
-    let colors = without_repeats_if_too_many(file.colors);
-    check_count(colors.len())?;
-    Ok(PaletteFile { colors, ..file })
+    if file.colors.is_empty() {
+        return Err(invalid("no colors in it"));
+    }
+    Ok(file)
 }
 
-/// `colors` as they are if there are at most `MAX_COLORS`; otherwise with
-/// each repeated color's later copies dropped (see the module docs).
-fn without_repeats_if_too_many(colors: Vec<Rgb>) -> Vec<Rgb> {
-    if colors.len() <= MAX_COLORS {
-        return colors;
+/// The colors a text file lists, as they're read, kept to what can become
+/// a palette (see the module docs): every color while there are at most
+/// `MAX_COLORS`; past that, only the first of each. Refused the moment a
+/// color would make more than `MAX_COLORS` different ones, so a big file
+/// isn't all read into memory just to be refused (the engine's memory
+/// never shrinks back, in a browser).
+#[derive(Default)]
+struct Colors {
+    list: Vec<Rgb>,
+    /// Set once there have been too many to keep repeats: then `seen`
+    /// holds every color in `list` (at most `MAX_COLORS` of them).
+    seen: Option<std::collections::HashSet<u32>>,
+}
+
+impl Colors {
+    fn push(&mut self, color: Rgb) -> Result<(), Error> {
+        let seen = match &mut self.seen {
+            Some(seen) => seen,
+            None if self.list.len() < MAX_COLORS => {
+                self.list.push(color); // repeats kept: there's room
+                return Ok(());
+            }
+            None => {
+                // One too many: from here on, the first of each color only
+                // (the ones already in the list too).
+                let mut seen = std::collections::HashSet::new();
+                self.list.retain(|c| seen.insert(c.to_hex()));
+                self.seen.insert(seen)
+            }
+        };
+        if seen.contains(&color.to_hex()) {
+            return Ok(()); // a repeat: dropped
+        }
+        if self.list.len() == MAX_COLORS {
+            return Err(invalid(format!(
+                "more than {MAX_COLORS} different colors; a palette holds at most {MAX_COLORS}"
+            )));
+        }
+        seen.insert(color.to_hex());
+        self.list.push(color);
+        Ok(())
     }
-    let mut seen = std::collections::HashSet::new();
-    colors
-        .into_iter()
-        .filter(|c| seen.insert(c.to_hex()))
-        .collect()
 }
 
 /// `.hex`: one `rrggbb` per line (lowercase, as Lospec writes them).
@@ -178,19 +210,6 @@ fn invalid(why: impl Into<String>) -> Error {
     Error::InvalidPaletteFile(why.into())
 }
 
-/// Every palette has 1 to `MAX_COLORS` colors.
-fn check_count(count: usize) -> Result<(), Error> {
-    if count == 0 {
-        Err(invalid("no colors in it"))
-    } else if count > MAX_COLORS {
-        Err(invalid(format!(
-            "{count} different colors; a palette holds at most {MAX_COLORS}"
-        )))
-    } else {
-        Ok(())
-    }
-}
-
 /// The lines worth reading: trimmed, without blank ones, each with its
 /// line number (from 1) for messages.
 fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -202,7 +221,7 @@ fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 /// `.hex`: see the module docs.
 fn read_hex(text: &str) -> Result<Vec<Rgb>, Error> {
-    let mut colors = Vec::new();
+    let mut colors = Colors::default();
     for (number, line) in content_lines(text) {
         if line.starts_with(';') || line.starts_with("//") {
             continue;
@@ -221,9 +240,9 @@ fn read_hex(text: &str) -> Result<Vec<Rgb>, Error> {
             )));
         };
         // Eight digits: AARRGGBB, the low 24 bits are the color.
-        colors.push(Rgb::from_hex(value & 0xff_ffff));
+        colors.push(Rgb::from_hex(value & 0xff_ffff))?;
     }
-    Ok(colors)
+    Ok(colors.list)
 }
 
 /// `.gpl`: see the module docs. Header lines and comments (`#`) may come
@@ -234,7 +253,7 @@ fn read_gpl(text: &str) -> Result<PaletteFile, Error> {
     let mut name = None;
     // Aseprite's `Channels: RGBA`: each color has an alpha after its blue.
     let mut rgba = false;
-    let mut colors = Vec::new();
+    let mut colors = Colors::default();
     for (number, line) in content_lines(text).skip(1) {
         if line.starts_with('#') {
             continue;
@@ -251,14 +270,17 @@ fn read_gpl(text: &str) -> Result<PaletteFile, Error> {
         if alpha == Some(0) {
             continue; // fully transparent: not a color
         }
-        colors.push(color);
+        colors.push(color)?;
     }
-    Ok(PaletteFile { name, colors })
+    Ok(PaletteFile {
+        name,
+        colors: colors.list,
+    })
 }
 
 /// JASC `.pal`: `JASC-PAL`, a version (`0100`), the count, then the
 /// colors. The count must match: a mismatch means a damaged file. (It may
-/// be over 255: often 256, padded; `read_palette` drops the repeats.)
+/// be over 255: often 256, padded; the repeats are dropped, `Colors`.)
 fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     let mut lines = content_lines(text).skip(2); // the header and version
     let (number, count) = lines
@@ -270,17 +292,18 @@ fn read_jasc(text: &str) -> Result<Vec<Rgb>, Error> {
     if count == 0 {
         return Err(invalid("no colors in it"));
     }
-    let colors = lines
-        .take(count)
-        .map(|(number, line)| decimal_rgb(line, number, false).map(|(color, _)| color))
-        .collect::<Result<Vec<_>, _>>()?;
-    if colors.len() != count {
+    let mut colors = Colors::default();
+    let mut read = 0;
+    for (number, line) in lines.take(count) {
+        colors.push(decimal_rgb(line, number, false)?.0)?;
+        read += 1;
+    }
+    if read != count {
         return Err(invalid(format!(
-            "JASC palette: says {count} colors, has {}",
-            colors.len()
+            "JASC palette: says {count} colors, has {read}"
         )));
     }
-    Ok(colors)
+    Ok(colors.list)
 }
 
 /// A `.gpl` header line, `Key: value` (the key a word, no spaces), as
@@ -437,7 +460,7 @@ mod tests {
         assert!(err(b"GIMP Palette\n300 0 0\n").contains("line 2"));
         // Too many different colors: refused, not cut short.
         let many: String = (0..300).map(|i| format!("{i:06x}\n")).collect();
-        assert!(err(many.as_bytes()).contains("300 different colors"));
+        assert!(err(many.as_bytes()).contains("more than 255 different colors"));
         let huge = vec![b'0'; MAX_PALETTE_FILE_BYTES + 1];
         assert!(err(&huge).contains("too big"));
     }

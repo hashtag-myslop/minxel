@@ -211,7 +211,7 @@ impl Palette {
 /// One slot's part of a palette edit: "slot `index` contained `slot`".
 /// Applying it swaps `slot` into the palette, keeping the replaced value for
 /// the way back. See the `history` module for how this becomes undo and redo.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct SlotChange {
     pub index: u8,
     pub slot: Slot,

@@ -464,17 +464,33 @@ impl WasmDocument {
             .map_err(js)
     }
 
-    /// Swap the palette for `colors` (`0xRRGGBB`): each listed color, in
-    /// index order, becomes `colors[targets[k] - 1]`, or transparent for 0.
-    /// One palette undo step. See `Document::swap_palette`.
+    /// Swap the palette for `colors` (`0xRRGGBB`): listed color
+    /// `listed[k]` becomes `colors[targets[k] - 1]`, or transparent for 0
+    /// (positions from 1, as `suggestPaletteMapping` gives them). Every
+    /// listed color must be in `listed`, once. One palette undo step. See
+    /// `Document::swap_palette`.
     #[wasm_bindgen(js_name = swapPalette)]
-    pub fn swap_palette(&mut self, colors: &[f64], targets: &[f64]) -> Result<(), JsError> {
+    pub fn swap_palette(
+        &mut self,
+        colors: &[f64],
+        listed: &[f64],
+        targets: &[f64],
+    ) -> Result<(), JsError> {
+        if listed.len() != targets.len() {
+            return Err(JsError::new("swapPalette: one target per listed color"));
+        }
         let colors = colors_from_js(colors)?;
-        let targets = targets
+        // JS's "position + 1, 0 for transparent" becomes the core's
+        // `Option<position>` here, at the boundary.
+        let mapping = listed
             .iter()
-            .map(|&t| int(t, "swap target"))
-            .collect::<Result<Vec<usize>, _>>()?;
-        self.inner.swap_palette(&colors, &targets).map_err(js)
+            .zip(targets)
+            .map(|(&old, &t)| {
+                let target = int::<usize>(t, "swap target")?;
+                Ok((int(old, "palette index")?, target.checked_sub(1)))
+            })
+            .collect::<Result<Vec<(u8, Option<usize>)>, JsError>>()?;
+        self.inner.swap_palette(&colors, &mapping).map_err(js)
     }
 
     #[wasm_bindgen(js_name = removeColorReplacing)]

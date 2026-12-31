@@ -1,7 +1,7 @@
-// A palette swap's preview (palette-swap.ts): the palette table as the
+// A palette swap's preview (preview-source.ts): the palette table as the
 // swap would leave it, before anything changes in the document.
 import { describe, expect, it } from "vitest";
-import { previewPalette } from "./palette-swap";
+import { previewPalette } from "./preview-source";
 
 /** A palette table: 256 RGBA entries, the given ones set (index → 0xRRGGBB). */
 function table(colors: Record<number, number>): Uint8Array<ArrayBuffer> {

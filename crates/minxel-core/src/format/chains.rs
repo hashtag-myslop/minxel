@@ -8,10 +8,13 @@
 //! chain        = undo stack, redo stack     (each: count, then entries in push
 //!                                            order; the LAST entry is the one
 //!                                            undo/redo applies next)
-//! palette entry= slot index, r, g, b, listed, replacement
+//! palette entry= count (1 to 255), then that many slot changes, each slot
+//!                at most once (format version 7 on: before, one slot
+//!                change and no count)
+//! slot change  = slot index, r, g, b, listed, replacement
 //!                (single bytes; replacement = 0 for none, or 1 then the
 //!                 replacing index, 0 meaning transparent. Format version 2
-//!                 on: version 1 entries end after `listed`)
+//!                 on: version 1 changes end after `listed`)
 //! layers entry = tag byte, then:
 //!                  0 Insert: position, layer blob
 //!                  1 Remove: position

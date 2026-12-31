@@ -61,10 +61,14 @@ The order isn't decided: pick from here.
     "swap".
   - One palette undo step, no layer touched. The new colors become the
     palette, in their order; new colors nothing becomes are added too.
-  - Each swap takes new palette slots for its colors, and removed colors
-    keep theirs until slots can be reclaimed ("culling", not built): many
-    big swaps on one drawing can run out of room, with a message saying
-    so.
+  - A new color takes over an old color's palette slot where it can (a
+    same-size swap "in order" takes none), otherwise a new slot. Removed
+    colors keep their slots until slots can be reclaimed ("culling", not
+    built), so many big swaps on one drawing can run out of room, with a
+    message saying so; the panel stays open, the mapping kept.
+  - Removed colors that are still somewhere (a pen holding one, or pixels
+    brought back by a layer undo) aren't part of the swap and keep their
+    color.
 
 ### Canvas
 

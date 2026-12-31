@@ -22,52 +22,13 @@
  *
  * The matching itself (OKLab distance, or position) is the engine's
  * (`MinxelCore.suggestPaletteMapping`), so every host suggests the same.
- * The preview's palette table is worked out by `previewPalette`, a plain
- * function tested in palette-swap.test.ts.
+ * The preview's palette table is worked out by preview-source.ts's
+ * `previewPalette`.
  */
 import type { MinxelCore, MinxelDocument, PaletteMapping } from "@minxel/core";
 import type { Palette, Panel } from "@minxel/ui";
 import type { SavedPalette } from "./palette-library";
-
-/** A swap being looked at: the drawing's colors, and what each becomes. */
-export interface SwapPreview {
-  /** The drawing's listed palette indices, in order (`doc.palette()`). */
-  readonly listed: readonly number[];
-  /** The new palette, `0xRRGGBB`. */
-  readonly colors: readonly number[];
-  /** For each of `listed`, a position in `colors` plus one; 0: erased. */
-  readonly targets: readonly number[];
-}
-
-/**
- * The palette table (`rgba`, 256 RGBA entries, the document's) as it would
- * be after `swap`: every index showing one of the listed colors (itself,
- * or a removed color replaced by it: `resolve`, the document's resolve
- * table) shows its target instead, or nothing for 0. Changes `rgba` in
- * place, and returns it.
- */
-export function previewPalette(
-  rgba: Uint8Array<ArrayBuffer>,
-  resolve: Uint8Array,
-  swap: SwapPreview,
-): Uint8Array<ArrayBuffer> {
-  // Which pair each listed index is (`listed` is short: a map beats
-  // searching it for each of the 256 indices).
-  const pair = new Map(swap.listed.map((index, k) => [index, k]));
-  for (let i = 1; i < 256; i++) {
-    const k = pair.get(resolve[i] ?? 0);
-    if (k === undefined) continue; // shows nothing, or isn't listed
-    const target = swap.targets[k] ?? 0;
-    const color = swap.colors[target - 1];
-    rgba.set(
-      color === undefined || target === 0
-        ? [0, 0, 0, 0]
-        : [(color >> 16) & 255, (color >> 8) & 255, color & 255, 255],
-      i * 4,
-    );
-  }
-  return rgba;
-}
+import type { SwapPreview } from "./preview-source";
 
 /** The page's elements the panel uses (index.html, `#swap-panel`). */
 export interface PaletteSwapElements {
@@ -189,17 +150,25 @@ export class PaletteSwapPanel {
     if (!s) return;
     const { doc } = this.#setup;
     // The palette changed while the panel was open (an undo, say): the
-    // pairs were made for colors that may be gone. Start over from the
-    // palette as it is, rather than swap something else than was shown.
+    // pairs were made for colors that may be gone or recolored. Start over
+    // from the palette as it is, rather than swap something else than was
+    // shown. (The engine refuses a mapping missing a listed color anyway;
+    // this catches a recolor too, and keeps the preview honest.)
     if (doc.paletteVersion !== s.paletteVersion) {
       this.open(s.palette);
       this.#setup.report("the palette changed: check the swap again");
       return;
     }
     const { colors } = s.palette;
+    const listed = s.old.map((c) => c.index);
     const { targets } = s;
-    this.close();
-    this.#setup.act(() => doc.swapPalette(colors, targets));
+    this.#setup.act(() => {
+      doc.swapPalette(colors, listed, targets);
+      // Closed only once it's made: a refused swap (no room in the
+      // palette, say) leaves the panel open, the mapping as it was, and
+      // `act` shows why.
+      this.close();
+    });
   }
 
   /** Bring the elements and the preview up to date with the session. */

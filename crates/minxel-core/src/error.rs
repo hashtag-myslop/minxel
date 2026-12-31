@@ -139,6 +139,12 @@ pub enum Error {
     /// `Document::swap_palette` was handed a palette or a mapping it can't
     /// use. The message says which.
     InvalidSwap(String),
+    /// A palette swap needs `needed` new palette slots and only `free` are
+    /// left (`Document::swap_palette`: removed colors keep their slots).
+    SwapNeedsSlots {
+        needed: usize,
+        free: usize,
+    },
     /// `export_png` was asked for a scale outside 1 to `MAX_EXPORT_SCALE`,
     /// or one making the image bigger than `MAX_EXPORT_PIXELS` (so which
     /// scales work depends on the canvas size).
@@ -161,6 +167,10 @@ impl fmt::Display for Error {
             Error::PaletteFull { listed } => write!(
                 f,
                 "no free palette slots: {listed} colors listed, the rest held by removed colors"
+            ),
+            Error::SwapNeedsSlots { needed, free } => write!(
+                f,
+                "no room in the palette for this swap: it needs {needed} new slots, and {free} are free (removed colors keep theirs)"
             ),
             Error::NoSuchColor(i) => write!(f, "no usable palette color at index {i}"),
             Error::NoSuchLayer(id) => write!(f, "no layer with id {}", id.0),

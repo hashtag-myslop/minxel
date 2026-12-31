@@ -781,18 +781,22 @@ freely (only the golden hashes need updating).
     Not the engine's: what a library is (per browser, per account, per
     note-taking app) is each host's call.
   - **Palette swap (built 2026-12-31):** `Document::swap_palette` makes
-    the new colors the palette, in their order (new slots), and removes
-    each old color _replaced_ by the one it becomes (or by transparency),
-    the same mechanism as removing a used color: pixels keep their
-    indices, no layer is touched, and it's one palette-chain entry, so one
-    undo brings every old color back. That needed palette entries of more
-    than one slot change (`PaletteEdit`; file format 7). Which new color
-    each old one becomes is suggested by the engine
+    the new colors the palette, in their order. Each takes an old slot
+    that maps to it, recolored in place, where the palette's slot order
+    allows, or else a new slot. Every other old color is removed and
+    _replaced_ by the one it becomes (or by transparency), the same
+    mechanism as removing a used color. Pixels keep their indices, no
+    layer is touched, and it's one palette-chain entry, so one undo brings
+    every old color back. That needed palette entries of more than one
+    slot change (`PaletteEdit`; file format 7). The mapping names each
+    listed color by index, so one made for an older palette is refused.
+    Which new color each old one becomes is suggested by the engine
     (`palette_swap::suggest_mapping`: OKLab distance, or position), so
     every host suggests the same, and changed by the user before swapping;
     the app previews the result through its `PreviewSource` until then
-    (`apps/web/src/palette-swap.ts`). Each swap uses as many slots as it
-    has colors, until culling reclaims removed ones.
+    (`apps/web/src/palette-swap.ts`). Only listed colors are mapped: a
+    removed color with no replacement keeps its own. Swaps that need new
+    slots use them up until culling reclaims removed ones.
 - **Canvas (owner, 2026-12-29):** crop, uncrop (adding canvas around the
   drawing), and scaling the canvas.
 - **Select and transform tools (owner, 2026-12-28; built 2026-12-30).**
