@@ -43,10 +43,19 @@ The order isn't decided: pick from here.
 
 ### Palettes
 
-- A palette library.
-- Import and export palettes.
-- **Palette swap**: bring a palette into an existing drawing and remap its
-  colors to the new one.
+- **Palette library, import and export**: built (feat/palette-library),
+  being tested. The palette panel's palette button opens it; so does the
+  new drawing's palette.
+  - Saved palettes live in this browser (newest first; the starting
+    palette is there to begin with).
+  - Import `.hex` (Lospec), `.gpl` (GIMP, Aseprite), `.pal` (JASC) or a
+    PNG (its colors in order); export `.hex`, `.gpl` or `.png`. More than
+    255 colors is refused with a message.
+  - A new drawing can start from any of them ("use for the new drawing").
+- **Palette swap** (next): bring a palette into an existing drawing and
+  remap its colors to the new one. Planned: one palette undo step, no
+  layer touched; an old → new mapping row to check and change before
+  applying; filled in by nearest color (default) or by position.
 
 ### Canvas
 
@@ -55,8 +64,8 @@ The order isn't decided: pick from here.
 
 ### Tools
 
-- **Select and transform**: built (feat/transform), being tested. Your
-  answers (2026-12-30) are how it works:
+- **Select and transform**: done (#33). Your answers (2026-12-30) are
+  how it works:
   - Crawling ants around the selection, a thin dark wash over the rest.
   - A transform has its own undo and redo while you work it (the side
     bar's buttons, the finger taps and ⌘Z step through it); done makes it
@@ -87,7 +96,7 @@ The order isn't decided: pick from here.
 
 ### New drawing menu
 
-Built, being tested:
+Done (#32):
 
 - Choose the dimensions (by default, the device's screen size in its real
   pixels).
@@ -95,12 +104,9 @@ Built, being tested:
 - An optional background color: the drawing starts with a layer named
   "Background" at the bottom, filled with that color, under the usual
   empty "Layer 1".
-  - Done (feat/transform): Background is a "layer 0". New layers are
-    numbered one past the highest "Layer N", so after "Layer 1" comes
-    "Layer 2".
-
-Later: once palettes can be saved, import one from a file or pick one
-from the library.
+  - Done (#33): Background is a "layer 0". New layers are numbered one
+    past the highest "Layer N", so after "Layer 1" comes "Layer 2".
+- Start from a palette in the library, or a palette file (feat/palette-library).
 
 ---
 
@@ -114,7 +120,9 @@ from the library.
   - the fill panel: its two "sees" switches become the bar's three-way
     segmented choice (owner, 2026-12-30: the most intuitive).
 - **Dedicated passes** for small screens (phones, including small ones) and
-  for large screens.
+  for large screens. The phone pass is one big pass once the core features
+  are in (owner, 2026-12-30); known so far: the select bar wraps onto two
+  rows at 360 px.
 
 ---
 
@@ -217,3 +225,5 @@ touched.
 | #29    | Duplicate a layer; merge down                                     |
 | #30    | Layer rows: swipe for a tray of actions, hold to drag             |
 | #31    | Layer groups (file format 6)                                      |
+| #32    | New drawing menu: size, palette, background                       |
+| #33    | Select and transform                                              |

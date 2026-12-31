@@ -754,8 +754,8 @@ freely (only the golden hashes need updating).
   come later (`ROADMAP.md`).
 - **New drawing menu (owner, 2026-12-30; built 2026-12-30).** Choose the
   dimensions (the device's screen size in its real pixels by default:
-  owner) and the starting palette (the default, edited; later, from a
-  file or the palette library), and optionally a background color, which
+  owner) and the starting palette (the default, or one from the palette
+  library or a file, edited), and optionally a background color, which
   starts the drawing with a filled "Background" layer under the empty
   "Layer 1". The engine makes that layer as part of the starting state
   (`Document::with_background`), like the starting colors: not history,
@@ -764,6 +764,22 @@ freely (only the golden hashes need updating).
 - **Palettes (owner, 2026-12-29):** a palette library; importing and
   exporting palettes; and a palette swap: bring a palette into an existing
   drawing and remap its colors to the new palette.
+  - **Palette files (built 2026-12-30)** are the engine's
+    (`palette_file.rs`), so every host reads and writes the same ones:
+    `.hex` (Lospec), `.gpl` (GIMP, Aseprite, Krita), `.pal` (JASC) and
+    PNG (its distinct colors in reading order) in; `.hex`, `.gpl` and a
+    one-pixel-per-color PNG out. The format is told from the bytes, not
+    the name. More than 255 colors is refused, not cut short (which to
+    drop would be a guess). No I/O: hosts hand in bytes and save what
+    comes back.
+  - **The library (built 2026-12-30)** is the app's
+    (`apps/web/src/palette-library.ts`): named palettes in localStorage
+    (a few KB), like the brush library, starting with the starting
+    palette. It saves the palette in front of you (the drawing's, or a
+    new drawing's), imports and exports files, and starts new drawings.
+    Not the engine's: what a library is (per browser, per account, per
+    note-taking app) is each host's call.
+  - **Palette swap:** next.
 - **Canvas (owner, 2026-12-29):** crop, uncrop (adding canvas around the
   drawing), and scaling the canvas.
 - **Select and transform tools (owner, 2026-12-28; built 2026-12-30).**

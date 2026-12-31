@@ -11,8 +11,10 @@
  *   starting (add, change, remove colors), with the same `<mx-palette>` as
  *   the palette panel, in a tile of its own whose title bar holds the
  *   trash (owner, 2026-12-30: in the panel's title bar it read as
- *   deleting the drawing). (Once palettes can be saved, picking one from the
- *   library or a file will join it here.)
+ *   deleting the drawing). Its title bar also opens the palette library
+ *   (palette-library.ts): "use for the new drawing" there puts a saved
+ *   palette (or an imported file's) here to start from, and "save" keeps
+ *   the one being edited here.
  * - **a background**, optionally: the drawing then starts with a layer
  *   named "Background" at the bottom, every pixel the selected color,
  *   under the usual empty "Layer 1". Palette-based drawings can only be
@@ -29,11 +31,10 @@
  */
 import type { MinxelCore, MinxelDocument } from "@minxel/core";
 import type { Palette, Swatch, Toggle } from "@minxel/ui";
+import { cleanColors, MAX_COLORS } from "./palette-rules";
 
 /** The engine's largest canvas side (minxel-core's `MAX_DIMENSION`). */
 export const MAX_SIDE = 8192;
-/** The most colors a palette lists (index 0 is transparent: 255 left). */
-export const MAX_COLORS = 255;
 
 /** What a new drawing starts with. */
 export interface NewDrawingChoices {
@@ -95,13 +96,7 @@ export function cleanChoices(
   const s = stored as Record<string, unknown>;
   const side = (v: unknown, fallback: number) =>
     typeof v === "number" && Number.isFinite(v) ? clampSide(v, max) : fallback;
-  const colors =
-    Array.isArray(s.colors) &&
-    s.colors.length >= 1 &&
-    s.colors.length <= MAX_COLORS &&
-    s.colors.every((c) => Number.isInteger(c) && c >= 0 && c <= 0xffffff)
-      ? (s.colors as number[])
-      : defaults.colors;
+  const colors = cleanColors(s.colors) ?? defaults.colors;
   const selected =
     Number.isInteger(s.selected) &&
     (s.selected as number) >= 0 &&
@@ -173,6 +168,8 @@ export interface NewDrawingElements {
   screen: HTMLButtonElement;
   swap: HTMLElement;
   palette: Palette;
+  /** Opens the palette library (`NewDrawingSetup.openLibrary`). */
+  library: HTMLElement;
   remove: HTMLElement;
   background: Toggle;
   create: HTMLButtonElement;
@@ -187,6 +184,10 @@ export interface NewDrawingSetup {
   defaults: () => NewDrawingChoices;
   /** Make and open the drawing (main.ts owns the library). */
   onCreate: (choices: NewDrawingChoices) => void;
+  /** Open the palette library for this panel (it calls `useColors`). */
+  openLibrary: () => void;
+  /** The panel closed: close the library too, if it's open for it. */
+  onClose: () => void;
 }
 
 /**
@@ -250,6 +251,7 @@ export class NewDrawingPanel {
       this.#add(color);
     });
     elements.remove.addEventListener("click", () => this.#remove());
+    elements.library.addEventListener("click", () => setup.openLibrary());
     // (Transparent selected: the "Background" layer starts empty, ready
     // to paint one on. Owner, 2026-12-30: no special case for it.)
     elements.background.label = "start with a background layer in the selected color";
@@ -273,14 +275,12 @@ export class NewDrawingPanel {
     }
     elements.create.onclick = () => {
       const choices = this.#choices();
-      elements.panel.open = false;
+      this.#close();
       setup.onCreate(choices);
     };
-    elements.cancel.onclick = () => {
-      elements.panel.open = false;
-    };
+    elements.cancel.onclick = () => this.#close();
     elements.panel.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") elements.panel.open = false;
+      if (e.key === "Escape") this.#close();
     });
   }
 
@@ -300,6 +300,28 @@ export class NewDrawingPanel {
   /** Whether the panel is showing. */
   get isOpen(): boolean {
     return this.#el.panel.open;
+  }
+
+  /** The palette being edited, `0xRRGGBB` in order (to save it). */
+  get colors(): readonly number[] {
+    return this.#colors;
+  }
+
+  /**
+   * Start from `colors` instead (a library palette): they replace the
+   * ones being edited, the first selected (and so the background's, if
+   * one is on).
+   */
+  useColors(colors: readonly number[]): void {
+    this.#colors = colors.slice(0, MAX_COLORS);
+    this.#el.palette.active = 1;
+    this.#show();
+    this.#el.palette.restartEditing(); // (reads the colors: after #show)
+  }
+
+  #close(): void {
+    this.#el.panel.open = false;
+    this.#setup.onClose();
   }
 
   /** Show the panel, starting from `remembered`. */

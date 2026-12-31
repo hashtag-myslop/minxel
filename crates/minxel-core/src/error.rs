@@ -132,6 +132,10 @@ pub enum Error {
     /// A file couldn't be loaded: not a `.minxel` file, damaged, made by a
     /// newer minxel, or internally inconsistent. The message says which.
     InvalidFile(String),
+    /// A palette file couldn't be read (`palette_file::read_palette`): not
+    /// a palette format minxel knows, damaged, or with no colors or more
+    /// than a palette holds. The message says which.
+    InvalidPaletteFile(String),
     /// `export_png` was asked for a scale outside 1 to `MAX_EXPORT_SCALE`,
     /// or one making the image bigger than `MAX_EXPORT_PIXELS` (so which
     /// scales work depends on the canvas size).
@@ -253,6 +257,7 @@ impl fmt::Display for Error {
                 write!(f, "nothing to transform: the selected layer is empty")
             }
             Error::InvalidFile(why) => write!(f, "can't open file: {why}"),
+            Error::InvalidPaletteFile(why) => write!(f, "can't read palette: {why}"),
             Error::InvalidExportScale { scale } => write!(
                 f,
                 "can't export at {scale}×: the scale must be 1 to {MAX_EXPORT_SCALE} and the image at most {MAX_EXPORT_PIXELS} pixels"

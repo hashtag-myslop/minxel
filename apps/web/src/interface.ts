@@ -98,6 +98,8 @@ export interface InterfaceHost {
   startColor: number;
   showLibrary(): void;
   newDrawing(): void;
+  /** Open the palette library (palette-library.ts) for this drawing. */
+  openPaletteLibrary(): void;
   importFile(): void;
   save(history: boolean): void;
   exportPng(scale: number): void;
@@ -335,6 +337,9 @@ export function createInterface(host: InterfaceHost): Interface {
     fill: el<Panel>("fill-panel"),
     select: el<Panel>("select-panel"),
     colorize: el<Panel>("colorize-panel"),
+    // (main.ts opens it, through `host.openPaletteLibrary`: listed here
+    // so opening another panel closes it, as for the rest.)
+    palettes: el<Panel>("palettes-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");
@@ -346,6 +351,10 @@ export function createInterface(host: InterfaceHost): Interface {
   const currentColor = el<HTMLButtonElement>("current-color");
 
   currentColor.onclick = () => group.toggle(panels.palette);
+  el("open-palette-library").onclick = () => {
+    group.closeAll();
+    host.openPaletteLibrary();
+  };
   el("open-brushes").onclick = () => group.toggle(panels.brushes);
   el("open-layers").onclick = () => {
     group.toggle(panels.layers);

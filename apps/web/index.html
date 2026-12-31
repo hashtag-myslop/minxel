@@ -373,6 +373,32 @@
     .new-actions button + button { border-left: none; }
     #new-create { background: var(--mx-slate); color: var(--mx-sky); }
 
+    /* ----- the palette library (src/palette-library.ts): over the new
+       drawing panel too, which opens it ----- */
+    #palettes-panel { z-index: 21; }
+    #palettes { --mx-tile-image: 24px; }
+    .palettes-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      font-family: var(--mx-font-small);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mx-slate);
+    }
+    .palettes-name input {
+      flex: 1;
+      min-width: 0;
+      font: inherit;
+      font-size: 16px; /* 16 px or more: iOS doesn't zoom the page to type */
+      font-weight: 400;
+      padding: 4px 6px;
+      border: 1px solid var(--mx-slate);
+      background: var(--mx-paper);
+      color: var(--mx-text-strong);
+    }
+
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
     #status {
@@ -877,6 +903,9 @@
          removed or replaced), and nothing else (interface.ts). -->
     <mx-icon-button slot="actions" id="palette-undo" class="history" icon="undo" quiet label="undo palette change"></mx-icon-button>
     <mx-icon-button slot="actions" id="palette-redo" class="history" icon="redo" quiet label="redo palette change"></mx-icon-button>
+    <!-- The palette library (src/palette-library.ts): saved palettes, and
+         palette files in and out. -->
+    <mx-icon-button slot="actions" id="open-palette-library" icon="palettes" quiet label="palette library"></mx-icon-button>
     <mx-icon-button slot="actions" id="edit-color" icon="edit" quiet toggle label="edit color"></mx-icon-button>
     <mx-icon-button slot="actions" id="remove-color" icon="trash" quiet label="remove color"></mx-icon-button>
     <mx-palette id="palette"></mx-palette>
@@ -984,6 +1013,8 @@
     <section class="new-tile" aria-labelledby="new-palette-heading">
       <header>
         <h3 id="new-palette-heading">palette</h3>
+        <!-- Start from a library palette or a file (or save this one). -->
+        <mx-icon-button id="new-palette-library" icon="palettes" quiet label="palette library"></mx-icon-button>
         <mx-icon-button id="new-remove-color" icon="trash" quiet label="remove the selected color"></mx-icon-button>
       </header>
       <mx-palette id="new-palette"></mx-palette>
@@ -995,7 +1026,24 @@
     </div>
   </mx-panel>
 
+  <!-- The palette library (src/palette-library.ts): palettes saved in
+       this browser, newest first, each a strip of its colors. Opened from
+       the palette panel and from a new drawing's palette. The title bar
+       imports a file and saves the palette in front of you; below the
+       list, the selected palette's name, and what to do with it. -->
+  <mx-panel id="palettes-panel" heading="palette library">
+    <mx-icon-button slot="actions" id="palettes-import" icon="open" quiet label="import a palette file (.hex, .gpl, .pal, .png)"></mx-icon-button>
+    <mx-icon-button slot="actions" id="palettes-save" icon="add" quiet label="save this palette"></mx-icon-button>
+    <mx-icon-button slot="actions" id="palettes-delete" icon="trash" quiet label="delete the selected palette"></mx-icon-button>
+    <mx-tiles id="palettes" columns="1"></mx-tiles>
+    <div id="palettes-selected">
+      <label class="palettes-name">name<input id="palettes-name" enterkeyhint="done"></label>
+      <mx-menu id="palettes-menu"></mx-menu>
+    </div>
+  </mx-panel>
+
   <input type="file" id="file-input" hidden>
+  <input type="file" id="palette-file-input" hidden>
 
   <!-- The brush studio (src/brush-studio.ts): the full-screen brush editor.
        Left: the libraries, as tabs (brushes, tips, textures). Middle: the

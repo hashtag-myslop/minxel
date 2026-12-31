@@ -24,6 +24,8 @@
 //!   and the history chains, and decides which chain undo acts on.
 //! - [`layer`]: one layer's pixels, its history chain, and pixel edits.
 //! - [`palette`]: colors by index, with slots that are never destroyed.
+//! - [`palette_file`]: palette files (`.hex`, `.gpl`, `.pal`, `.png`) in
+//!   and out.
 //! - [`raster`]: tiled pixel storage (64×64 tiles, empty tiles cost nothing).
 //! - `history` (internal): generic undo/redo stacks shared by every chain.
 //! - [`format`]: the `.minxel` file format (save/load with history).
@@ -42,6 +44,7 @@ pub(crate) mod gaps;
 pub(crate) mod history;
 pub mod layer;
 pub mod palette;
+pub mod palette_file;
 pub mod raster;
 pub mod selection;
 pub mod transform;

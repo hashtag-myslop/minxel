@@ -195,6 +195,15 @@ reach. (Procreate has the same option as "right-hand interface".)
 - **Palette panel:** swatches, then an **edit** toggle that opens hue /
   saturation / value sliders inside the panel. Editing a swatch recolors
   every pixel using it: minxel's core idea, shown live.
+- **Palette library** (owner, 2026-12-30), from the palette panel's
+  palette button, and from a new drawing's palette: saved palettes, newest
+  first, each a tile with a framed strip of its colors (white still shows)
+  and its name and count. Its title bar imports a file (`.hex`, `.gpl`,
+  `.pal`, `.png`), saves the palette in front of you, and deletes the
+  selected one (asking first). Under the list, the selected palette's
+  name to edit, **export** as `.hex`, `.gpl` or `.png`, and, opened from
+  a new drawing, **use for the new drawing**. It sits over the new
+  drawing panel, and closes with it.
 
 Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
 two-finger tap undo, three-finger tap redo.
@@ -322,7 +331,9 @@ The design above is now the app (`apps/web`), from `@minxel/ui` components:
   - **the palette**, a copy of the starting one to edit, in a tile of its
     own (owner, 2026-12-30): a slim "palette" title bar whose trash removes
     the selected color (never the last), then the palette panel's swatches
-    and editor (always open, for the selected color);
+    and editor (always open, for the selected color). The title bar's
+    palette button opens the palette library: start from a saved palette
+    or a file, or save this one;
   - **start with a background layer in the selected color**: the drawing
     then starts with a "Background" layer at the bottom, every pixel that
     color, under the empty "Layer 1" (`Document::with_background`: the

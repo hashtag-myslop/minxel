@@ -26,6 +26,7 @@
 //!   TypeScript wrapper (packages/core) assembles them into objects.
 
 use minxel_core::brush::{Brush, Sample};
+use minxel_core::palette_file;
 use minxel_core::{
     Affine, Chain, ColorizeOptions, Document, Error, FillExtent, FillOptions, FillSource, LayerId,
     Lock, MAX_FILL_GAP, MAX_SPECK, Rgb, SelectMode,
@@ -76,6 +77,13 @@ pub fn tip_outline(points: &[f64], px_per_unit: f64) -> Result<Vec<f64>, JsError
         .map(|&[x, y, radius]| minxel_core::brush::TipPoint { x, y, radius })
         .collect();
     minxel_core::brush::tip_outline(&tip, px_per_unit).map_err(js)
+}
+
+/// The biggest palette file `readPalette` reads, in bytes (4 MiB): hosts
+/// check a file's size against it before reading the file at all.
+#[wasm_bindgen(js_name = maxPaletteFileBytes)]
+pub fn max_palette_file_bytes() -> f64 {
+    palette_file::MAX_PALETTE_FILE_BYTES as f64
 }
 
 /// The widest gap a fill closes, in pixels (32).
@@ -131,8 +139,9 @@ fn select_mode(mode: &str) -> Result<SelectMode, JsError> {
     }
 }
 
-/// A new document's starting colors, `0xRRGGBB` numbers from JS.
-fn starting_colors(colors: &[f64]) -> Result<Vec<Rgb>, JsError> {
+/// Colors from JS, `0xRRGGBB` numbers: a new document's starting colors,
+/// or a palette to write.
+fn colors_from_js(colors: &[f64]) -> Result<Vec<Rgb>, JsError> {
     // `collect` can gather an iterator of Results into one Result: the
     // first error stops it, otherwise you get the whole Vec.
     colors.iter().map(|&c| rgb(c)).collect()
@@ -208,6 +217,60 @@ fn chain(kind: &str, layer: f64) -> Result<Chain, JsError> {
     }
 }
 
+/// A palette read from a file (`readPalette`): its own name, if it has one
+/// (a `.gpl`'s), and its colors as `0xRRGGBB` numbers.
+#[wasm_bindgen]
+pub struct WasmPaletteFile {
+    name: Option<String>,
+    colors: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl WasmPaletteFile {
+    /// The name the file gives itself, or `undefined`.
+    #[wasm_bindgen(getter)]
+    pub fn name(&self) -> Option<String> {
+        self.name.clone()
+    }
+
+    /// The colors, in the file's order (1 to 255 of them).
+    #[wasm_bindgen(getter)]
+    pub fn colors(&self) -> Vec<u32> {
+        self.colors.clone()
+    }
+}
+
+/// Read a palette file's bytes: `.hex`, `.gpl`, `.pal` or a PNG, told
+/// apart by their contents (see `minxel_core::palette_file`). Throws with
+/// a message for anything else, or a palette of more than 255 colors.
+#[wasm_bindgen(js_name = readPalette)]
+pub fn read_palette(bytes: &[u8]) -> Result<WasmPaletteFile, JsError> {
+    let file = palette_file::read_palette(bytes).map_err(js)?;
+    Ok(WasmPaletteFile {
+        name: file.name,
+        colors: file.colors.iter().map(|c| c.to_hex()).collect(),
+    })
+}
+
+/// A palette file's bytes: `format` is `"hex"`, `"gpl"` (named `name`)
+/// or `"png"`; `colors` are `0xRRGGBB` numbers (at least one).
+#[wasm_bindgen(js_name = writePalette)]
+pub fn write_palette(colors: &[f64], format: &str, name: &str) -> Result<Vec<u8>, JsError> {
+    let colors = colors_from_js(colors)?;
+    if colors.is_empty() || colors.len() > palette_file::MAX_COLORS {
+        return Err(JsError::new(&format!(
+            "a palette has 1 to {} colors",
+            palette_file::MAX_COLORS
+        )));
+    }
+    match format {
+        "hex" => Ok(palette_file::write_hex(&colors).into_bytes()),
+        "gpl" => Ok(palette_file::write_gpl(name, &colors).into_bytes()),
+        "png" => palette_file::write_png(&colors).map_err(js),
+        _ => Err(JsError::new(&format!("unknown palette format {format:?}"))),
+    }
+}
+
 /// A minxel document, as seen from JavaScript. Wraps `minxel_core::Document`.
 ///
 /// Layer ids cross the boundary as plain numbers, and colors as `0xRRGGBB`
@@ -223,7 +286,7 @@ impl WasmDocument {
     /// `Float64Array` of `0xRRGGBB` values for the starting palette.
     #[wasm_bindgen(constructor)]
     pub fn new(width: f64, height: f64, colors: &[f64]) -> Result<WasmDocument, JsError> {
-        let colors = starting_colors(colors)?;
+        let colors = colors_from_js(colors)?;
         let inner =
             Document::new(int(width, "width")?, int(height, "height")?, &colors).map_err(js)?;
         Ok(Self { inner })
@@ -239,7 +302,7 @@ impl WasmDocument {
         colors: &[f64],
         background: f64,
     ) -> Result<WasmDocument, JsError> {
-        let colors = starting_colors(colors)?;
+        let colors = colors_from_js(colors)?;
         let inner = Document::with_background(
             int(width, "width")?,
             int(height, "height")?,
