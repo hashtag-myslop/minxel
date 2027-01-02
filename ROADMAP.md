@@ -54,9 +54,12 @@ The order isn't decided: pick from here.
   - A new drawing can start from any of them ("use for the new drawing").
 - **Palette swap**: built (feat/palette-swap), being tested. In the
   palette library, "swap into this drawing".
-  - Each of the drawing's colors over the one it becomes; tap a pair, then
-    its new color (or transparent, to erase it). Matched to start with by
-    look ("nearest") or "in order".
+  - The drawing's colors on the left, the new palette on the right, a line
+    from each old color to what it becomes (several can go to one). Drag
+    from an old color to a new one (or transparent, to erase it), or tap
+    one then the other. Matched to start with by look ("nearest") or "in
+    order". (Redrawn 2027-01-02: the first version's pairs were hard to
+    read.)
   - The drawing shows the swap while you set it up; nothing changes until
     "swap".
   - One palette undo step, no layer touched. The new colors become the

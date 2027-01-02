@@ -1,17 +1,17 @@
 /**
- * Palette swap (owner, 2026-12-29/31): bring a palette from the library
- * into the open drawing, each of the drawing's colors becoming one of the
- * new palette's.
+ * Palette swap (owner, 2026-12-29/31; redrawn 2027-01-02): bring a palette
+ * from the library into the open drawing, each of the drawing's colors
+ * becoming one of the new palette's.
  *
  * The "palette swap" panel (index.html, `#swap-panel`) opens from the
  * palette library ("swap into this drawing"). It shows:
  * - **how to match**: `nearest` (each old color becomes the new color that
  *   looks closest) or `in order` (first to first, second to second);
- * - **the pairs**: each of the drawing's colors over the color it becomes,
- *   butted together like the palette. Tap one to change it;
- * - **the new palette** (with transparent, which erases): tapping a color
- *   gives it to the selected pair, and moves on to the next pair, so a
- *   whole mapping can be tapped out quickly;
+ *   either starts the mapping over;
+ * - **the map** (`<mx-swap-map>`, @minxel/ui): the drawing's colors on the
+ *   left, the new palette on the right (transparent, which erases, at its
+ *   top), a line from each old color to the one it becomes. Drag a line's
+ *   start to another new color, or tap an old color and then a new one;
  * - **cancel · swap**.
  *
  * While it's open the drawing shows the swap as it would be (through the
@@ -26,7 +26,7 @@
  * `previewPalette`.
  */
 import type { MinxelCore, MinxelDocument, PaletteMapping } from "@minxel/core";
-import type { Palette, Panel } from "@minxel/ui";
+import type { Panel, SwapMap } from "@minxel/ui";
 import type { SavedPalette } from "./palette-library";
 import type { SwapPreview } from "./preview-source";
 
@@ -35,10 +35,8 @@ export interface PaletteSwapElements {
   panel: Panel;
   /** `nearest` / `in order`: buttons with `data-by`. */
   by: HTMLElement;
-  /** Where the pairs go (filled here). */
-  pairs: HTMLElement;
-  /** The new palette, to pick each pair's color from. */
-  palette: Palette;
+  /** The mapping, drawn and changed. */
+  map: SwapMap;
   apply: HTMLButtonElement;
   cancel: HTMLButtonElement;
 }
@@ -56,8 +54,9 @@ export interface PaletteSwapSetup {
 }
 
 /** A swap being set up: the drawing's colors when it opened, the new
- *  palette, how pairs were matched, and the mapping (the user's changes
- *  included). */
+ *  palette, how it was matched, and the mapping (the user's changes
+ *  included: for each old color, a position in the new palette plus one,
+ *  or 0 to erase it). */
 interface Session {
   readonly old: readonly { readonly index: number; readonly color: number }[];
   readonly palette: SavedPalette;
@@ -65,8 +64,6 @@ interface Session {
   readonly paletteVersion: number;
   by: PaletteMapping;
   targets: number[];
-  /** The selected pair (which `palette` gives a color to). */
-  selected: number;
 }
 
 /**
@@ -82,8 +79,6 @@ export class PaletteSwapPanel {
   constructor(elements: PaletteSwapElements, setup: PaletteSwapSetup) {
     this.#el = elements;
     this.#setup = setup;
-    elements.palette.fixed = true; // pick from it; it isn't edited here
-
     for (const button of elements.by.querySelectorAll<HTMLElement>("[data-by]")) {
       button.addEventListener("click", () => {
         const s = this.#session;
@@ -94,12 +89,11 @@ export class PaletteSwapPanel {
         this.#show();
       });
     }
-    elements.palette.addEventListener("color-select", (e) => {
+    elements.map.addEventListener("swap-map", (e) => {
       const s = this.#session;
-      if (!s || s.old.length === 0) return;
-      s.targets[s.selected] = (e as CustomEvent<{ index: number }>).detail.index;
-      // On to the next pair (staying on the last).
-      s.selected = Math.min(s.selected + 1, s.old.length - 1);
+      const { index, target } = (e as CustomEvent<{ index: number; target: number }>).detail;
+      if (!s || index >= s.targets.length) return;
+      s.targets[index] = target;
       this.#show();
     });
     elements.apply.addEventListener("click", () => this.#apply());
@@ -127,8 +121,11 @@ export class PaletteSwapPanel {
       paletteVersion: doc.paletteVersion,
       by: "nearest",
       targets: this.#suggest(old, palette, "nearest"),
-      selected: 0,
     };
+    // The map's two lists, set once per swap (setting them again would
+    // clear what's picked there).
+    this.#el.map.from = old.map((c) => c.color);
+    this.#el.map.to = palette.colors;
     this.#show();
     this.#el.panel.open = true;
   }
@@ -179,31 +176,7 @@ export class PaletteSwapPanel {
     for (const button of el.by.querySelectorAll<HTMLElement>("[data-by]")) {
       button.setAttribute("aria-pressed", String(button.dataset.by === s.by));
     }
-    const css = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
-    el.pairs.replaceChildren(
-      ...s.old.map((c, k) => {
-        const target = s.targets[k] ?? 0;
-        const becomes = s.palette.colors[target - 1];
-        const button = document.createElement("button");
-        button.className = k === s.selected ? "swap-pair active" : "swap-pair";
-        const was = document.createElement("span");
-        was.style.background = css(c.color);
-        const now = document.createElement("span");
-        if (becomes === undefined) now.className = "transparent";
-        else now.style.background = css(becomes);
-        button.append(was, now);
-        button.title = `${css(c.color)} → ${becomes === undefined ? "transparent" : css(becomes)}`;
-        button.addEventListener("click", () => {
-          s.selected = k;
-          this.#show();
-        });
-        return button;
-      }),
-    );
-    // The new palette, its swatches numbered as targets are (position + 1),
-    // showing the selected pair's.
-    el.palette.colors = s.palette.colors.map((color, j) => ({ index: j + 1, color }));
-    el.palette.active = s.targets[s.selected] ?? 0;
+    el.map.targets = [...s.targets]; // (a new array: Lit redraws on a new value)
     el.apply.disabled = s.old.length === 0;
     this.#setup.preview({
       listed: s.old.map((c) => c.index),

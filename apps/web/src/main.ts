@@ -38,6 +38,7 @@ import {
   noTapZoom,
   type Palette,
   type Panel,
+  type SwapMap,
   TAP_MAX_MOVE,
   TAP_MAX_MS,
   type Tiles,
@@ -325,8 +326,7 @@ async function main() {
     {
       panel: $("swap-panel") as Panel,
       by: $("swap-by"),
-      pairs: $("swap-pairs"),
-      palette: $("swap-palette") as Palette,
+      map: $("swap-map") as SwapMap,
       apply: $("swap-apply") as HTMLButtonElement,
       cancel: $("swap-cancel") as HTMLButtonElement,
     },

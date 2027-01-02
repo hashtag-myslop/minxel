@@ -402,29 +402,10 @@
     /* ----- a palette swap (src/palette-swap.ts) ----- */
     .swap-row { display: flex; align-items: center; gap: 8px; padding: 8px 8px 0; }
     .swap-label { font-family: var(--mx-font-small); font-size: 11px; font-weight: 600; color: var(--mx-slate); }
-    /* The pairs: butted together like the palette's swatches (six to a
-       row), each the drawing's color over what it becomes; the selected
-       one larger, in front. */
-    #swap-pairs {
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      padding: 8px 6px 2px;
-    }
-    .swap-pair {
-      display: flex;
-      flex-direction: column;
-      aspect-ratio: 1 / 2;
-      border: none;
-      padding: 0;
-      cursor: pointer;
-      transition: transform 80ms;
-    }
-    .swap-pair span { flex: 1; }
-    .swap-pair span.transparent {
-      background: repeating-conic-gradient(#bdbdbd 0 25%, #f0f0f0 0 50%) 0 0 / 12px 12px;
-    }
-    .swap-pair.active { transform: scale(1.2); z-index: 1; box-shadow: 0 1px 1.4mm rgba(0, 0, 0, 0.5); }
     #swap-apply { background: var(--mx-slate); color: var(--mx-sky); }
+    /* A long map scrolls the panel: cancel · swap stay in reach, at its
+       foot. */
+    .swap-actions { position: sticky; bottom: 0; margin: 0; padding: 8px; }
 
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
@@ -1070,9 +1051,9 @@
   </mx-panel>
 
   <!-- A palette swap (src/palette-swap.ts): a library palette into this
-       drawing. How to match; each of the drawing's colors over the one it
-       becomes (tap a pair, then a new color); the new palette; cancel ·
-       swap. The drawing shows the swap while this is open. -->
+       drawing. How to match; the map (the drawing's colors, the new ones,
+       a line from each old color to what it becomes); cancel · swap. The
+       drawing shows the swap while this is open. -->
   <mx-panel id="swap-panel" heading="palette swap">
     <div class="swap-row">
       <span class="swap-label">match</span>
@@ -1081,11 +1062,10 @@
         <button data-by="position" title="first to first, second to second">in order</button>
       </div>
     </div>
-    <div id="swap-pairs"></div>
-    <p class="panel-note">Top: the drawing's colors. Below each: what it becomes. Tap one, then
-      its new color. New colors nothing becomes are added too.</p>
-    <mx-palette id="swap-palette"></mx-palette>
-    <div class="segments new-actions">
+    <p class="panel-note">Drag from a color to what it should become, or tap one and then the
+      other. New colors nothing goes to are added too.</p>
+    <mx-swap-map id="swap-map"></mx-swap-map>
+    <div class="segments new-actions swap-actions">
       <button id="swap-cancel">cancel</button>
       <button id="swap-apply">swap</button>
     </div>

@@ -205,14 +205,21 @@ reach. (Procreate has the same option as "right-hand interface".)
   done with it where the library was opened: from the palette panel,
   **swap into this drawing**; from a new drawing, **use for the new
   drawing**. It sits over the new drawing panel, and closes with it.
-- **Palette swap** (owner, 2026-12-31), from the library: **match**
-  nearest · in order; then the pairs, butted like the palette, each of the
-  drawing's colors over the one it becomes (the selected pair larger, in
-  front); then the new palette, transparent first: tapping a color gives
-  it to the selected pair and moves on to the next, so a mapping can be
-  tapped straight through. **cancel · swap**. The drawing shows the swap
-  the whole time the panel is open; closing it any way drops the preview.
-  A refused swap (no room left in the palette) keeps the panel open.
+- **Palette swap** (owner, 2026-12-31; redrawn 2027-01-02: the first
+  version's pairs were hard to read), from the library: **match** nearest
+  · in order; then the map (`<mx-swap-map>`): the drawing's colors down
+  the left ("now"), the new palette down the right ("becomes",
+  transparent at its top), the shorter column spread to the longer's
+  height, and a curve from each old color to the one it becomes, in the
+  old color, cased in slate. Several colors going to one are curves
+  meeting at it. Drag from an old color to a new one (dropped anywhere on
+  the right half: the nearest), or tap one then the other (which moves on
+  to the next old color, so a mapping can be tapped straight through).
+  Tapping a new color with none picked shows just its curves. A long map
+  scrolls the panel (a drag near its edge scrolls it); **cancel · swap**
+  stay at its foot. The drawing shows the swap the whole time the panel
+  is open; closing it any way drops the preview. A refused swap (no room
+  left in the palette) keeps the panel open.
 
 Gestures already in place stay: pinch to zoom / turn, quick pinch-out to fit,
 two-finger tap undo, three-finger tap redo.
