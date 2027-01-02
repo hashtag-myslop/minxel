@@ -782,7 +782,8 @@ freely (only the golden hashes need updating).
     note-taking app) is each host's call.
   - **Palette swap (built 2026-12-31):** `Document::swap_palette` makes
     the new colors the palette, in their order. Each takes an old slot
-    that maps to it, recolored in place, where the palette's slot order
+    that maps to it, recolored in place (or a spare slot already holding
+    it, as an undone swap leaves), where the palette's slot order
     allows, or else a new slot. Every other old color is removed and
     _replaced_ by the one it becomes (or by transparency), the same
     mechanism as removing a used color. Pixels keep their indices, no

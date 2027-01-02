@@ -7,8 +7,8 @@
  * from each left color to the one it becomes, in the left color's own
  * color (cased in slate, so pale ones show), so several colors going to one
  * are lines meeting at it, and a new color nothing goes to has no line.
- * The shorter column is spread out to the longer one's height, so the
- * lines fan out rather than pile up.
+ * Where the rows go is swap-layout.ts's (the shorter column spread out,
+ * within reason).
  *
  * Changing it:
  * - **drag** from a left color to a right one (dropping anywhere on the
@@ -17,7 +17,7 @@
  *   panel scrolls it;
  * - or **tap** a left color, then a right one. Tapping the right one also
  *   moves on to the next left color, so a whole mapping can be tapped
- *   straight through.
+ *   straight through. Escape (or tapping it again) lets it go.
  * Tapping a right color with no left one picked shows what goes to it
  * (its lines, the others faded). Tapping the same color again clears.
  *
@@ -28,31 +28,48 @@
  *
  * Properties: `from`, `to` (0xRRGGBB colors), `targets` (one per `from`:
  * as the event's `target`).
+ *
+ * A drag redraws only its own line: the columns and the other lines are
+ * `guard`ed on what they show, so a drag over 255 colors stays smooth.
  */
 import { css, html, LitElement, nothing, svg } from "lit";
+import { guard } from "lit/directives/guard.js";
 import { cssColor } from "./color";
 import { base, emit, noTapZoom, scrollParent } from "./shared";
+import { swapLayout } from "./swap-layout";
 
-/** The height each row gets in the longer column (CSS px). */
-const ROW = 30;
 /** A swatch's size (CSS px): a comfortable touch target, with a gap. */
 const SWATCH = 24;
 /** A pointer moving further than this (CSS px) is dragging, not tapping. */
 const DRAG_START = 6;
-/** How near the scrolling box's edge a drag scrolls it (CSS px). */
+/** How near the scrolling box's edge a drag scrolls it (CSS px), and the
+ *  most it scrolls a frame (as the tile lists, tiles.ts). */
 const SCROLL_EDGE = 36;
+const SCROLL_SPEED = 12;
 
-/** A drag under way: from left color `index`, by pointer `pointer`, which
- *  went down at `start…` and is now at `client…` (screen px). `moved`: far
- *  enough to be a drag, not a tap. */
+/** A drag under way, from left color `index`, by pointer `pointer`. */
 interface Drag {
   readonly index: number;
   readonly pointer: number;
   readonly startX: number;
   readonly startY: number;
+  /** Where the pointer is (screen px). */
   clientX: number;
   clientY: number;
+  /** Far enough to be a drag, not a tap. */
   moved: boolean;
+  /** The dragged line's end (the lines' coordinates: `#toLines`), and the
+   *  right row it would land on (-1: none). Worked out as the pointer
+   *  moves, not while drawing. */
+  end: { x: number; y: number } | null;
+  drop: number;
+  /** The box a drag near its edge scrolls, found once, with the edge
+   *  bands (widened by its scroll padding: what the host covers there,
+   *  like a bar of buttons, isn't in view), and the frame loop. */
+  readonly scroller: HTMLElement | null;
+  readonly bandTop: number;
+  readonly bandBottom: number;
+  frame: number;
 }
 
 export class SwapMap extends LitElement {
@@ -74,10 +91,6 @@ export class SwapMap extends LitElement {
   declare shown: number;
   declare drag: Drag | null;
 
-  /** The scrolling box a drag near its edge scrolls, and its frame loop. */
-  #scroller: HTMLElement | null = null;
-  #scrolling = 0;
-
   constructor() {
     super();
     this.from = [];
@@ -86,13 +99,22 @@ export class SwapMap extends LitElement {
     this.picked = -1;
     this.shown = -1;
     this.drag = null;
+    // Escape lets go of what's picked first (and only then, not picked,
+    // reaches the host: a panel closing on it, say).
+    this.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || (this.picked < 0 && this.shown < 0)) return;
+      e.stopPropagation();
+      this.picked = -1;
+      this.shown = -1;
+    });
   }
 
   override willUpdate(changed: Map<string, unknown>) {
-    // New lists: what was picked was about the old ones.
+    // New lists: what was picked, or is being dragged, was about the old.
     if (changed.has("from") || changed.has("to")) {
       this.picked = -1;
       this.shown = -1;
+      this.#endDrag();
     }
   }
 
@@ -176,91 +198,96 @@ export class SwapMap extends LitElement {
     `,
   ];
 
-  /** The map's height: the longer column's rows. */
-  get #height() {
-    return Math.max(this.from.length, this.to.length + 1) * ROW;
-  }
-
-  /** The middle of left row `k`, and of right row `t` (0: transparent),
-   *  each column spread over the map's height. */
-  #leftY(k: number) {
-    return ((k + 0.5) * this.#height) / this.from.length;
-  }
-  #rightY(t: number) {
-    return ((t + 0.5) * this.#height) / (this.to.length + 1);
-  }
-
   override render() {
-    const height = this.#height;
-    const colorOf = (t: number) => (t === 0 ? null : (this.to[t - 1] ?? null));
+    const layout = swapLayout(this.from.length, this.to.length + 1);
+    const { height } = layout;
     const place = (y: number, color: number | null) =>
       `top: ${y - SWATCH / 2}px;${color === null ? "" : ` background: ${cssColor(color)};`}`;
     // What's emphasized: a drag's or a pick's left color, or a right row's
     // lines. With any of those, the rest are faded.
-    const focus = this.drag?.index ?? this.picked;
-    const bright = (k: number) =>
-      focus >= 0 ? k === focus : this.shown >= 0 ? this.targets[k] === this.shown : true;
-    const dropOn = this.drag?.moved ? this.#dropTarget(this.drag.clientX, this.drag.clientY) : -1;
+    const drag = this.drag;
+    const focus = drag?.index ?? this.picked;
+    const dragging = drag?.moved ? drag.index : -1;
+    const dropOn = drag?.moved ? drag.drop : -1;
 
-    const line = (k: number, y1: number, x2: number, y2: number, color: number, faded: boolean) => {
+    const line = (y1: number, x2: number, y2: number, color: number, faded: boolean) => {
       // A curve, level at both ends: easier to follow than straight lines
       // when they cross.
       const d = `M0 ${y1} C50 ${y1} 50 ${y2} ${x2} ${y2}`;
-      return svg`<g class=${faded ? "faded" : ""} data-k=${k}>
+      return svg`<g class=${faded ? "faded" : ""}>
         <path class="casing" d=${d}></path>
         <path class="line" d=${d} style="stroke: ${cssColor(color)}"></path>
       </g>`;
     };
-    const lines = this.from.map((color, k) => {
-      if (this.drag?.moved && this.drag.index === k) return nothing; // drawn below
-      const t = this.targets[k] ?? 0;
-      return line(k, this.#leftY(k), 100, this.#rightY(t), color, !bright(k));
-    });
+    // The resting lines: redrawn only when what they show changes.
+    const lines = guard([this.from, this.to, this.targets, focus, this.shown, dragging], () =>
+      this.from.map((color, k) => {
+        if (k === dragging) return nothing; // drawn at the pointer, below
+        const t = this.targets[k] ?? 0;
+        const bright = focus >= 0 ? k === focus : this.shown < 0 || this.targets[k] === this.shown;
+        return line(layout.leftY(k), 100, layout.rightY(t), color, !bright);
+      }),
+    );
     // The line being dragged: from its color to the pointer.
-    const drag = this.drag;
-    const end = drag?.moved ? this.#toLines(drag.clientX, drag.clientY) : null;
     const dragLine =
-      drag && end
-        ? line(drag.index, this.#leftY(drag.index), end.x, end.y, this.from[drag.index] ?? 0, false)
+      drag?.end && drag.moved
+        ? line(layout.leftY(drag.index), drag.end.x, drag.end.y, this.from[drag.index] ?? 0, false)
         : nothing;
 
     return html`
       <div class="heads"><span>now</span><span>becomes</span></div>
       <div class="map" style="height: ${height}px">
-        <div class="column from" @touchend=${noTapZoom}>
-          ${this.from.map((color, k) => {
-            const target = colorOf(this.targets[k] ?? 0);
-            return html`<button
-              class="swatch ${k === focus ? "on" : ""}"
-              style=${place(this.#leftY(k), color)}
-              title="${cssColor(color)} → ${target === null ? "transparent" : cssColor(target)}"
-              @pointerdown=${(e: PointerEvent) => this.#down(e, k)}
-              @pointermove=${this.#move}
-              @pointerup=${this.#up}
-              @pointercancel=${this.#cancel}
-              @click=${(e: MouseEvent) => {
-                // Keyboard only (Enter, Space: `detail` 0): pointer taps are
-                // told from drags in #up.
-                if (e.detail === 0) this.#pick(k);
-              }}
-            ></button>`;
-          })}
+        <div
+          class="column from"
+          @touchend=${noTapZoom}
+          @touchmove=${(e: TouchEvent) => {
+            // A backstop for touch-action: none, which iPad's WebKit
+            // doesn't always honour in a scrolling box (see noTapZoom):
+            // a drag mustn't scroll the panel instead.
+            if (this.drag) e.preventDefault();
+          }}
+        >
+          ${guard([this.from, this.to, this.targets, focus], () =>
+            this.from.map((color, k) => {
+              const target = this.targets[k] ?? 0;
+              const becomes = target === 0 ? null : (this.to[target - 1] ?? null);
+              return html`<button
+                class="swatch ${k === focus ? "on" : ""}"
+                style=${place(layout.leftY(k), color)}
+                title="${cssColor(color)} → ${becomes === null ? "transparent" : cssColor(becomes)}"
+                aria-pressed=${k === focus}
+                @pointerdown=${(e: PointerEvent) => this.#down(e, k)}
+                @pointermove=${this.#move}
+                @pointerup=${this.#up}
+                @pointercancel=${this.#cancel}
+                @lostpointercapture=${this.#cancel}
+                @click=${(e: MouseEvent) => {
+                  // Keyboard only (Enter, Space: detail 0): pointer
+                  // taps are told from drags in #up.
+                  if (e.detail === 0) this.#pick(k);
+                }}
+              ></button>`;
+            }),
+          )}
         </div>
         <div class="lines">
-          <svg viewBox="0 0 100 ${height}" preserveAspectRatio="none">
+          <svg viewBox="0 0 100 ${height}" preserveAspectRatio="none" aria-hidden="true">
             ${lines}${dragLine}
           </svg>
         </div>
         <div class="column to">
-          ${[null, ...this.to].map((color, t) => {
-            const on = t === dropOn || t === this.shown;
-            return html`<button
-              class="swatch ${color === null ? "transparent" : ""} ${on ? "on" : ""}"
-              style=${place(this.#rightY(t), color)}
-              title=${color === null ? "transparent (erases)" : cssColor(color)}
-              @click=${() => this.#tapTarget(t)}
-            ></button>`;
-          })}
+          ${guard([this.to, dropOn, this.shown], () =>
+            [null, ...this.to].map((color, t) => {
+              const on = t === dropOn || t === this.shown;
+              return html`<button
+                class="swatch ${color === null ? "transparent" : ""} ${on ? "on" : ""}"
+                style=${place(layout.rightY(t), color)}
+                title=${color === null ? "transparent (erases)" : cssColor(color)}
+                aria-pressed=${t === this.shown}
+                @click=${() => this.#tapTarget(t)}
+              ></button>`;
+            }),
+          )}
         </div>
       </div>
     `;
@@ -274,19 +301,18 @@ export class SwapMap extends LitElement {
     return { x: ((clientX - box.left) / box.width) * 100, y: clientY - box.top };
   }
 
-  /** The right row a drag let go at (clientX, clientY) lands on: the
-   *  nearest, if it's past the middle; -1 if not. */
-  #dropTarget(clientX: number, clientY: number): number {
-    const { x, y } = this.#toLines(clientX, clientY);
-    if (x < 50) return -1;
-    const rows = this.to.length + 1;
-    const t = Math.floor((y / this.#height) * rows);
-    return Math.min(Math.max(t, 0), rows - 1);
+  /** The right row a point on screen would drop on: the nearest, if it's
+   *  past the middle; -1 if not. */
+  #dropTarget(end: { x: number; y: number }): number {
+    if (end.x < 50) return -1;
+    return swapLayout(this.from.length, this.to.length + 1).dropRow(end.y);
   }
 
   #down(e: PointerEvent, index: number) {
     if (e.button !== 0 || this.drag) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const scroller = scrollParent(this);
+    const padding = scroller ? getComputedStyle(scroller) : null;
     this.drag = {
       index,
       pointer: e.pointerId,
@@ -295,6 +321,12 @@ export class SwapMap extends LitElement {
       clientX: e.clientX,
       clientY: e.clientY,
       moved: false,
+      end: null,
+      drop: -1,
+      scroller,
+      bandTop: SCROLL_EDGE + (Number.parseFloat(padding?.scrollPaddingTop ?? "") || 0),
+      bandBottom: SCROLL_EDGE + (Number.parseFloat(padding?.scrollPaddingBottom ?? "") || 0),
+      frame: 0,
     };
   }
 
@@ -303,12 +335,18 @@ export class SwapMap extends LitElement {
     if (!drag || e.pointerId !== drag.pointer) return;
     const moved =
       drag.moved || Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > DRAG_START;
-    this.drag = { ...drag, clientX: e.clientX, clientY: e.clientY, moved };
-    if (moved && !this.#scrolling) {
-      this.#scroller = scrollParent(this);
-      if (this.#scroller) this.#scrolling = requestAnimationFrame(this.#scrollStep);
+    this.#follow({ ...drag, clientX: e.clientX, clientY: e.clientY, moved });
+    if (moved && !drag.moved && this.drag?.scroller) {
+      this.drag.frame = requestAnimationFrame(this.#scrollStep);
     }
   };
+
+  /** Take `drag` as the drag now, its line's end and drop worked out
+   *  (reading the layout here, not while drawing). */
+  #follow(drag: Drag) {
+    const end = drag.moved ? this.#toLines(drag.clientX, drag.clientY) : null;
+    this.drag = { ...drag, end, drop: end ? this.#dropTarget(end) : -1 };
+  }
 
   #up = (e: PointerEvent) => {
     const drag = this.drag;
@@ -318,39 +356,46 @@ export class SwapMap extends LitElement {
       this.#pick(drag.index); // a tap
       return;
     }
-    const target = this.#dropTarget(e.clientX, e.clientY);
+    const end = this.#toLines(e.clientX, e.clientY);
+    const target = this.#dropTarget(end);
     if (target >= 0) {
       this.picked = -1;
       emit(this, "swap-map", { index: drag.index, target });
     }
   };
 
+  /** A cancelled pointer, or its capture lost: the drag ends, changing
+   *  nothing. (After a pointerup the drag is already over: nothing to do.) */
   #cancel = (e: PointerEvent) => {
     if (this.drag && e.pointerId === this.drag.pointer) this.#endDrag();
   };
 
   #endDrag() {
+    if (this.drag) cancelAnimationFrame(this.drag.frame);
     this.drag = null;
-    cancelAnimationFrame(this.#scrolling);
-    this.#scrolling = 0;
-    this.#scroller = null;
   }
 
   /** While dragging near the scrolling box's top or bottom edge, scroll
-   *  it, each frame, faster nearer the edge (the pointer may be held still). */
+   *  it, each frame, faster nearer the edge (the pointer may be held still),
+   *  as the tile lists do (tiles.ts). */
   #scrollStep = () => {
-    const box = this.#scroller;
     const drag = this.drag;
-    if (!box || !drag) return;
+    const box = drag?.scroller;
+    if (!drag || !box) return;
     const frame = box.getBoundingClientRect();
-    const above = frame.top + SCROLL_EDGE - drag.clientY;
-    const below = drag.clientY - (frame.bottom - SCROLL_EDGE);
-    const step = above > 0 ? -above : below > 0 ? below : 0;
-    if (step !== 0) {
-      box.scrollTop += step / 3;
-      this.requestUpdate(); // the drag line's end follows the content
+    const into =
+      Math.max(frame.top + drag.bandTop - drag.clientY, 0) -
+      Math.max(drag.clientY - (frame.bottom - drag.bandBottom), 0);
+    if (into !== 0) {
+      const band = into > 0 ? drag.bandTop : drag.bandBottom;
+      const step = Math.min(Math.ceil((Math.abs(into) / band) * SCROLL_SPEED), SCROLL_SPEED);
+      const before = box.scrollTop;
+      box.scrollTop -= Math.sign(into) * step;
+      // Only if it moved (not at the end already): the content moved under
+      // the pointer, so the line's end and the drop follow.
+      if (box.scrollTop !== before) this.#follow(drag);
     }
-    this.#scrolling = requestAnimationFrame(this.#scrollStep);
+    if (this.drag) this.drag.frame = requestAnimationFrame(this.#scrollStep);
   };
 
   /** A tap on left color `k`: pick it (or, picked already, let it go). */

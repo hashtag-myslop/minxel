@@ -956,9 +956,12 @@ impl Document {
     ///
     /// Which slot each new color takes, so the palette (listed in slot
     /// order) shows them in `colors`' order:
-    /// - **an old slot, recolored in place**, where one maps to it: the
-    ///   lowest such slot after the one the color before took. This is
-    ///   tried from the first color on, until a color has none;
+    /// - **an old slot, recolored in place**, where one maps to it, or a
+    ///   spare one already holding it (unlisted, standing in for nothing:
+    ///   what an undone swap leaves behind, so trying a swap again after
+    ///   undoing it takes no more room): the lowest such slot after the
+    ///   one the color before took. This is tried from the first color on,
+    ///   until a color has none;
     /// - **a new slot**, added at the end, for that color and every one
     ///   after it (new slots come after every old one, so once one is
     ///   needed the rest must be new too, to keep the order).
@@ -1008,20 +1011,31 @@ impl Document {
             return invalid(format!("{listed} colors to map, {} given", mapping.len()));
         }
 
-        // Which old slot each new color can take (see above): `slot_of[j]`
-        // for the first `reused` colors.
+        // Which existing slot each new color can take (see above):
+        // `slot_of[j]`, for as many colors from the first as can.
         let mut slot_of: Vec<u8> = Vec::with_capacity(colors.len());
         let mut reused = [false; MAX_SLOTS];
-        for j in 0..colors.len() {
+        for (j, &color) in colors.iter().enumerate() {
             let after = slot_of.last().copied().unwrap_or(TRANSPARENT);
             let old = mapping
                 .iter()
                 .filter(|&&(old, target)| target == Some(j) && old > after)
                 .map(|&(old, _)| old)
                 .min();
-            let Some(old) = old else { break };
-            slot_of.push(old);
-            reused[usize::from(old)] = true;
+            // A spare slot holding exactly this color: listing it again
+            // changes no pixel (any using it already show the color).
+            let spare = (usize::from(after) + 1..self.palette.len())
+                .map(|i| i as u8) // (below MAX_SLOTS: fits)
+                .find(|&i| {
+                    self.palette
+                        .slot(i)
+                        .is_some_and(|s| !s.listed && s.replaced_by.is_none() && s.color == color)
+                });
+            let Some(slot) = old.into_iter().chain(spare).min() else {
+                break;
+            };
+            slot_of.push(slot);
+            reused[usize::from(slot)] = true;
         }
         // The rest take new slots: is there room? (Checked before any slot
         // is added, so a refused swap leaves the palette as it was.)
@@ -3454,6 +3468,18 @@ mod tests {
         let listed: Vec<(u8, Rgb)> = d.palette().listed().collect();
         assert_eq!(listed, [(1, gold), (3, sky)]);
         assert_eq!(d.color_at(0, 0), 1);
+        // Undone and tried again: the slots the first try added are spare,
+        // already in order, and taken again (no more room used).
+        let mut f = doc();
+        f.swap_palette(&[sky, gold, sky], &[(1, Some(2)), (2, Some(1))])
+            .unwrap();
+        let used = f.palette().len();
+        f.undo(Chain::Palette).unwrap();
+        f.swap_palette(&[sky, gold, sky], &[(1, Some(2)), (2, Some(1))])
+            .unwrap();
+        assert_eq!(f.palette().len(), used);
+        let listed: Vec<Rgb> = f.palette().listed().map(|(_, c)| c).collect();
+        assert_eq!(listed, [sky, gold, sky]);
         // The very same palette, in order: nothing changes, no step.
         let mut e = doc();
         e.swap_palette(&[INK, RED], &[(1, Some(0)), (2, Some(1))])

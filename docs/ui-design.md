@@ -209,8 +209,8 @@ reach. (Procreate has the same option as "right-hand interface".)
   version's pairs were hard to read), from the library: **match** nearest
   · in order; then the map (`<mx-swap-map>`): the drawing's colors down
   the left ("now"), the new palette down the right ("becomes",
-  transparent at its top), the shorter column spread to the longer's
-  height, and a curve from each old color to the one it becomes, in the
+  transparent at its top), the shorter column spread toward the longer's
+  height (rows at most three apart, so a lopsided swap keeps it in reach), and a curve from each old color to the one it becomes, in the
   old color, cased in slate. Several colors going to one are curves
   meeting at it. Drag from an old color to a new one (dropped anywhere on
   the right half: the nearest), or tap one then the other (which moves on

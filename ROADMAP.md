@@ -65,7 +65,8 @@ The order isn't decided: pick from here.
   - One palette undo step, no layer touched. The new colors become the
     palette, in their order; new colors nothing becomes are added too.
   - A new color takes over an old color's palette slot where it can (a
-    same-size swap "in order" takes none), otherwise a new slot. Removed
+    same-size swap "in order" takes none, nor does trying a swap again
+    after undoing it), otherwise a new slot. Removed
     colors keep their slots until slots can be reclaimed ("culling", not
     built), so many big swaps on one drawing can run out of room, with a
     message saying so; the panel stays open, the mapping kept.

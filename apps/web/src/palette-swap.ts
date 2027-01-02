@@ -146,13 +146,25 @@ export class PaletteSwapPanel {
     const s = this.#session;
     if (!s) return;
     const { doc } = this.#setup;
-    // The palette changed while the panel was open (an undo, say): the
-    // pairs were made for colors that may be gone or recolored. Start over
-    // from the palette as it is, rather than swap something else than was
-    // shown. (The engine refuses a mapping missing a listed color anyway;
-    // this catches a recolor too, and keeps the preview honest.)
+    // The palette changed while the panel was open (a keyboard undo, say):
+    // the map and the preview were made for colors that may be gone or
+    // recolored. Show the palette as it is and let the user look again,
+    // rather than swap something other than what was shown. (The engine
+    // refuses a mapping missing a listed color anyway; this catches a
+    // recolor too.) Changes made by hand are kept for colors still there
+    // as they were.
     if (doc.paletteVersion !== s.paletteVersion) {
+      const kept = new Map(s.old.map((c, k) => [`${c.index}:${c.color}`, s.targets[k] ?? 0]));
       this.open(s.palette);
+      const now = this.#session;
+      if (now) {
+        now.by = s.by;
+        now.old.forEach((c, k) => {
+          const target = kept.get(`${c.index}:${c.color}`);
+          if (target !== undefined) now.targets[k] = target;
+        });
+        this.#show();
+      }
       this.#setup.report("the palette changed: check the swap again");
       return;
     }
@@ -177,7 +189,6 @@ export class PaletteSwapPanel {
       button.setAttribute("aria-pressed", String(button.dataset.by === s.by));
     }
     el.map.targets = [...s.targets]; // (a new array: Lit redraws on a new value)
-    el.apply.disabled = s.old.length === 0;
     this.#setup.preview({
       listed: s.old.map((c) => c.index),
       colors: s.palette.colors,

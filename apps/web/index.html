@@ -406,6 +406,9 @@
     /* A long map scrolls the panel: cancel · swap stay in reach, at its
        foot. */
     .swap-actions { position: sticky; bottom: 0; margin: 0; padding: 8px; }
+    /* What that bar covers isn't in view: a drag there (mx-swap-map)
+       scrolls, as near the panel's edge. (8 + 30 + 8: the bar's height.) */
+    #swap-panel { scroll-padding-bottom: 46px; }
 
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
