@@ -73,7 +73,9 @@ use container::{Method, ZipReader, ZipWriter};
 /// - 6: layer groups (`group`, `parent` and `folded` in the manifest's
 ///   layers; flag bits 3-4 and a parent id in history's layer blobs; the
 ///   layers chain's SetParent entry, tag 5). Earlier files load with none.
-pub const FORMAT_VERSION: u32 = 6;
+/// - 7: palette entries hold one or more slot changes, a count first (a
+///   palette swap is one step). Earlier files' entries are one change each.
+pub const FORMAT_VERSION: u32 = 7;
 
 /// The `mimetype` entry's contents.
 pub const MIME_TYPE: &str = "application/x-minxel";

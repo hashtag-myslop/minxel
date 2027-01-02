@@ -222,6 +222,31 @@ export class MinxelDocument {
   }
 
   /**
+   * Swap the palette for `colors` (`0xRRGGBB`, 1 to 255 of them): they
+   * become the palette, in their order, and each color listed now shows
+   * as one of them: palette index `listed[k]` as `colors[targets[k] - 1]`,
+   * or erased for 0. `listed` must hold every listed color once (the
+   * indices of `palette()`), so a mapping made for an older palette is
+   * refused. `MinxelCore.suggestPaletteMapping` suggests targets.
+   *
+   * One palette undo step, and no layer is touched (old colors are
+   * recolored in place or removed with replacements: see the engine's
+   * `Document::swap_palette`). Throws if the mapping doesn't fit, or
+   * there aren't enough free palette slots.
+   */
+  swapPalette(
+    colors: readonly number[],
+    listed: readonly number[],
+    targets: readonly number[],
+  ): void {
+    this.#wasm.swapPalette(
+      Float64Array.from(colors),
+      Float64Array.from(listed),
+      Float64Array.from(targets),
+    );
+  }
+
+  /**
    * Where each palette index's pixels get their color: entry `i` is `i`
    * itself, or for a color removed with a replacement, the replacement's
    * index (0: transparent). 256 entries.

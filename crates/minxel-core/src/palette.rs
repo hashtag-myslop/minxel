@@ -208,7 +208,7 @@ impl Palette {
     }
 }
 
-/// A palette-chain history entry: "slot `index` contained `slot`".
+/// One slot's part of a palette edit: "slot `index` contained `slot`".
 /// Applying it swaps `slot` into the palette, keeping the replaced value for
 /// the way back. See the `history` module for how this becomes undo and redo.
 #[derive(Debug)]
@@ -217,9 +217,47 @@ pub(crate) struct SlotChange {
     pub slot: Slot,
 }
 
-impl Revert<Palette> for SlotChange {
+/// A palette-chain history entry: one or more slot changes, undone and
+/// redone as one step. Most edits change one slot (a color added, changed
+/// or removed); a palette swap changes many at once (owner, 2026-12-31: one
+/// undo step). The slots are all different (`new` checks), so applying the
+/// changes in any order gives the same palette: no order to keep straight
+/// between undo and redo.
+#[derive(Debug)]
+pub(crate) struct PaletteEdit {
+    changes: Vec<SlotChange>,
+}
+
+impl PaletteEdit {
+    /// An edit of these slot changes: at least one, each slot at most once
+    /// (`None` otherwise: a bug, or a damaged file).
+    pub(crate) fn new(changes: Vec<SlotChange>) -> Option<PaletteEdit> {
+        let mut seen = [false; MAX_SLOTS];
+        for c in &changes {
+            if std::mem::replace(&mut seen[c.index as usize], true) {
+                return None;
+            }
+        }
+        (!changes.is_empty()).then_some(PaletteEdit { changes })
+    }
+
+    /// An edit of one slot.
+    pub(crate) fn one(index: u8, slot: Slot) -> PaletteEdit {
+        PaletteEdit {
+            changes: vec![SlotChange { index, slot }],
+        }
+    }
+
+    pub(crate) fn changes(&self) -> &[SlotChange] {
+        &self.changes
+    }
+}
+
+impl Revert<Palette> for PaletteEdit {
     fn revert(&mut self, palette: &mut Palette) {
-        palette.swap_slot(self.index, &mut self.slot);
+        for change in &mut self.changes {
+            palette.swap_slot(change.index, &mut change.slot);
+        }
     }
 }
 
@@ -290,6 +328,27 @@ mod tests {
         assert_eq!(p.resolve(9), TRANSPARENT, "unknown index");
         let table = p.resolve_table();
         assert_eq!(&table[..6], &[0, 1, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn edits_change_distinct_slots_together() {
+        let (a, b) = (Rgb::new(1, 0, 0), Rgb::new(2, 0, 0));
+        let mut p = Palette::default();
+        p.push(Slot::new(a, true));
+        p.push(Slot::new(b, true));
+        let change = |index, color| SlotChange {
+            index,
+            slot: Slot::new(color, false),
+        };
+        // The same slot twice, or nothing: not an edit.
+        assert!(PaletteEdit::new(vec![change(1, a), change(1, b)]).is_none());
+        assert!(PaletteEdit::new(vec![]).is_none());
+        // Both slots unlisted, then both back, in one go each way.
+        let mut edit = PaletteEdit::new(vec![change(1, a), change(2, b)]).unwrap();
+        edit.revert(&mut p);
+        assert_eq!(p.listed().count(), 0);
+        edit.revert(&mut p);
+        assert_eq!(p.listed().count(), 2);
     }
 
     #[test]

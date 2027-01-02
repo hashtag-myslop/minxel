@@ -178,9 +178,11 @@ chain<E>      = varint n, E × n                (undo stack)
                 action first; for the redo stack, the most recently undone
                 action is last.
 
-palette entry = byte slot_index (1…), byte r, byte g, byte b, bool listed,
+palette entry = varint n (1 to 255), slot change × n   (each slot at most once)
+                (before version 7: exactly one slot change, no count)
+slot change   = byte slot_index (1…), byte r, byte g, byte b, bool listed,
                 bool replaced, then if replaced: byte replaced_by (0 = transparent)
-                (version 1 files: the entry ends after `listed`)
+                (version 1 files: the change ends after `listed`)
 
 layers entry  = byte tag, then by tag:
                   0  Insert:  varint position, layer blob
@@ -224,16 +226,16 @@ redo with a single copy of the data:
 
 Applying each kind of entry:
 
-| Entry     | Applying it                                                                      | Becomes                                 |
-| --------- | -------------------------------------------------------------------------------- | --------------------------------------- |
-| palette   | swap the stored slot (color, listed, replacement) with palette slot `slot_index` | the slot's previous value               |
-| tile      | swap each stored tile slot with the layer's tile at `tile_index`                 | the tiles' previous contents            |
-| Insert    | insert the stored layer at `position`                                            | Remove at `position`                    |
-| Remove    | remove the layer at `position`                                                   | Insert of that layer                    |
-| Move      | take the layer at `from`, put it at `to`                                         | Move with `from`/`to` swapped           |
-| Rename    | swap the stored name with the name of the layer at `position`                    | the layer's previous name               |
-| SetParent | swap the stored group id with the group of the layer at `position`               | the layer's previous group              |
-| Batch     | apply its entries in order, each to the list the one before left                 | each entry's opposite, in reverse order |
+| Entry     | Applying it                                                                       | Becomes                                 |
+| --------- | --------------------------------------------------------------------------------- | --------------------------------------- |
+| palette   | swap each stored slot (color, listed, replacement) with palette slot `slot_index` | the slots' previous values              |
+| tile      | swap each stored tile slot with the layer's tile at `tile_index`                  | the tiles' previous contents            |
+| Insert    | insert the stored layer at `position`                                             | Remove at `position`                    |
+| Remove    | remove the layer at `position`                                                    | Insert of that layer                    |
+| Move      | take the layer at `from`, put it at `to`                                          | Move with `from`/`to` swapped           |
+| Rename    | swap the stored name with the name of the layer at `position`                     | the layer's previous name               |
+| SetParent | swap the stored group id with the group of the layer at `position`                | the layer's previous group              |
+| Batch     | apply its entries in order, each to the list the one before left                  | each entry's opposite, in reverse order |
 
 A Batch is several layer changes taken as one step: splitting a layer by
 color inserts its pieces and removes it, all undone at once. Within a batch
@@ -277,7 +279,8 @@ A reader must refuse a file (not crash or half-load it) if any of these fail:
   or history (in its PNG, its chain, or a layer blob);
 - any pixel, anywhere (PNG, tile entry, layer blob), uses an index at or above
   `palette.length + 1`;
-- a palette entry's `slot_index` is 0 or out of range, or a replacement
+- a palette entry changes no slot, or one slot twice;
+- a slot change's `slot_index` is 0 or out of range, or a replacement
   (manifest or palette entry) names a slot at or above `palette.length + 1`;
   a tile index is out of range or out of order;
 - replaying a layers-chain stack from its last entry to its first (the
@@ -315,3 +318,4 @@ Readers ignore unknown fields.
 | 4       | batched layers entries (tag 4, Batch): one undo step for several layer changes                                                                |
 | 5       | reference layers and colorize roles: `reference` and `role` in the manifest's layers, a flags byte in layer blobs                             |
 | 6       | layer groups: `group`, `parent` and `folded` in the manifest's layers; flag bits 3-4 and a parent in layer blobs; the SetParent entry (tag 5) |
+| 7       | palette entries of several slot changes (a count first): a palette swap is one step                                                           |

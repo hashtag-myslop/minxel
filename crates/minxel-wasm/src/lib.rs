@@ -27,6 +27,7 @@
 
 use minxel_core::brush::{Brush, Sample};
 use minxel_core::palette_file;
+use minxel_core::palette_swap::{self, MapBy};
 use minxel_core::{
     Affine, Chain, ColorizeOptions, Document, Error, FillExtent, FillOptions, FillSource, LayerId,
     Lock, MAX_FILL_GAP, MAX_SPECK, Rgb, SelectMode,
@@ -240,6 +241,24 @@ impl WasmPaletteFile {
     }
 }
 
+/// Which of `new` each of `old` should become in a palette swap: for each
+/// old color, a position in `new` plus one (as `swapPalette`'s targets).
+/// `by` is `"nearest"` (by look) or `"position"` (first to first…). See
+/// `minxel_core::palette_swap`.
+#[wasm_bindgen(js_name = suggestPaletteMapping)]
+pub fn suggest_palette_mapping(old: &[f64], new: &[f64], by: &str) -> Result<Vec<u32>, JsError> {
+    let by = match by {
+        "nearest" => MapBy::Nearest,
+        "position" => MapBy::Position,
+        _ => return Err(JsError::new(&format!("unknown mapping {by:?}"))),
+    };
+    let (old, new) = (colors_from_js(old)?, colors_from_js(new)?);
+    Ok(palette_swap::suggest_mapping(&old, &new, by)
+        .into_iter()
+        .map(|j| j as u32 + 1)
+        .collect())
+}
+
 /// Read a palette file's bytes: `.hex`, `.gpl`, `.pal` or a PNG, told
 /// apart by their contents (see `minxel_core::palette_file`). Throws with
 /// a message for anything else, or a palette of more than 255 colors.
@@ -443,6 +462,35 @@ impl WasmDocument {
         self.inner
             .remove_color(int(index, "palette index")?)
             .map_err(js)
+    }
+
+    /// Swap the palette for `colors` (`0xRRGGBB`): listed color
+    /// `listed[k]` becomes `colors[targets[k] - 1]`, or transparent for 0
+    /// (positions from 1, as `suggestPaletteMapping` gives them). Every
+    /// listed color must be in `listed`, once. One palette undo step. See
+    /// `Document::swap_palette`.
+    #[wasm_bindgen(js_name = swapPalette)]
+    pub fn swap_palette(
+        &mut self,
+        colors: &[f64],
+        listed: &[f64],
+        targets: &[f64],
+    ) -> Result<(), JsError> {
+        if listed.len() != targets.len() {
+            return Err(JsError::new("swapPalette: one target per listed color"));
+        }
+        let colors = colors_from_js(colors)?;
+        // JS's "position + 1, 0 for transparent" becomes the core's
+        // `Option<position>` here, at the boundary.
+        let mapping = listed
+            .iter()
+            .zip(targets)
+            .map(|(&old, &t)| {
+                let target = int::<usize>(t, "swap target")?;
+                Ok((int(old, "palette index")?, target.checked_sub(1)))
+            })
+            .collect::<Result<Vec<(u8, Option<usize>)>, JsError>>()?;
+        self.inner.swap_palette(&colors, &mapping).map_err(js)
     }
 
     #[wasm_bindgen(js_name = removeColorReplacing)]

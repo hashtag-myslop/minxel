@@ -337,9 +337,11 @@ export function createInterface(host: InterfaceHost): Interface {
     fill: el<Panel>("fill-panel"),
     select: el<Panel>("select-panel"),
     colorize: el<Panel>("colorize-panel"),
-    // (main.ts opens it, through `host.openPaletteLibrary`: listed here
-    // so opening another panel closes it, as for the rest.)
+    // (main.ts opens these two, the library through
+    // `host.openPaletteLibrary`, the swap from the library: listed here so
+    // opening another panel closes them, as for the rest.)
     palettes: el<Panel>("palettes-panel"),
+    swap: el<Panel>("swap-panel"),
   };
   const group = new PanelGroup(Object.values(panels));
   const palette = el<Palette>("palette");

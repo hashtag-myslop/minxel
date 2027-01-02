@@ -224,7 +224,8 @@ fn layer_pngs_show_replaced_colors_as_minxel_does() {
 #[test]
 fn impossible_replacements_in_history_are_refused() {
     // A palette chain of one entry: undoing an add, i.e. "slot 3 is an
-    // unlisted gold". Bytes: [undo count 1][3 r g b listed=0][replaced? 0][redo 0]…
+    // unlisted gold". Bytes: [undo count 1][changes 1][3 r g b listed=0]
+    // [replaced? 0][redo 0]…
     let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
     d.add_color(GOLD).unwrap();
     let good = d.to_bytes().unwrap();
@@ -232,10 +233,13 @@ fn impossible_replacements_in_history_are_refused() {
     let with_target = |target: u8, listed: u8| {
         repack(&good, move |name, mut data| {
             if name == "history.bin" {
-                assert_eq!((data[0], data[1], data[5], data[6]), (1, 3, 0, 0));
-                data[5] = listed;
-                data[6] = 1;
-                data.insert(7, target);
+                assert_eq!(
+                    (data[0], data[1], data[2], data[6], data[7]),
+                    (1, 1, 3, 0, 0)
+                );
+                data[6] = listed;
+                data[7] = 1;
+                data.insert(8, target);
             }
             Some(data)
         })
@@ -250,18 +254,61 @@ fn impossible_replacements_in_history_are_refused() {
 }
 
 #[test]
+fn a_palette_swap_saves_as_one_entry() {
+    let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
+    d.begin_edit().unwrap();
+    d.set_pixel(0, 0, 2).unwrap();
+    d.end_edit().unwrap();
+    // (RED → GOLD, INK → INK: GOLD takes RED's slot in place; INK, after
+    // it, can't stay in slot 1, so takes a new one and slot 1 is replaced.)
+    d.swap_palette(&[GOLD, INK], &[(1, Some(1)), (2, Some(0))])
+        .unwrap();
+    let loaded = round_trip(&d);
+    assert_same(&d, &loaded);
+    // Its one undo step survives the trip.
+    let mut loaded = loaded;
+    loaded.undo(Chain::Palette).unwrap();
+    assert_eq!(loaded.palette().listed().count(), 2);
+    assert_eq!(loaded.color_at(0, 0), 2);
+    assert_eq!(loaded.palette().color(2), Some(RED));
+
+    // An entry of no changes, or one slot twice: refused.
+    let mut e = Document::new(8, 4, &[INK, RED]).unwrap();
+    e.set_color(2, GOLD).unwrap();
+    let good = e.to_bytes().unwrap();
+    let with_count = |count: u8| {
+        repack(&good, move |name, mut data| {
+            if name == "history.bin" {
+                assert_eq!((data[0], data[1]), (1, 1), "layout as expected");
+                data[1] = count;
+                if count == 2 {
+                    // The same change again.
+                    let change: Vec<u8> = data[2..8].to_vec();
+                    data.splice(8..8, change);
+                }
+            }
+            Some(data)
+        })
+    };
+    assert!(load_error(&with_count(0)).contains("palette entry"));
+    assert!(load_error(&with_count(2)).contains("palette entry"));
+}
+
+#[test]
 fn version_1_files_still_load() {
     // Version 1 palette entries end after `listed`; version 2 adds a
-    // replacement flag. Make a v2 file whose palette chain is a single
-    // entry, then strip that flag to get the v1 layout:
-    // [undo count 1][index r g b listed][flag 0][redo count 0]...
+    // replacement flag, and 7 a count of changes first. Make a file whose
+    // palette chain is a single entry, then strip the count and the flag
+    // to get the v1 layout:
+    // [undo count 1][changes 1][index r g b listed][flag 0][redo count 0]...
     let mut d = Document::new(8, 4, &[INK, RED]).unwrap();
     d.set_color(2, GOLD).unwrap();
     let v2 = d.to_bytes().unwrap();
     let v1 = repack(&v2, |name, mut data| {
         if name == "history.bin" {
-            assert_eq!((data[0], data[6]), (1, 0), "layout as expected");
-            data.remove(6);
+            assert_eq!((data[0], data[1], data[7]), (1, 1, 0), "layout as expected");
+            data.remove(7);
+            data.remove(1);
         }
         Some(data)
     });

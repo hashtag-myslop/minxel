@@ -8,10 +8,13 @@
 //! chain        = undo stack, redo stack     (each: count, then entries in push
 //!                                            order; the LAST entry is the one
 //!                                            undo/redo applies next)
-//! palette entry= slot index, r, g, b, listed, replacement
+//! palette entry= count (1 to 255), then that many slot changes, each slot
+//!                at most once (format version 7 on: before, one slot
+//!                change and no count)
+//! slot change  = slot index, r, g, b, listed, replacement
 //!                (single bytes; replacement = 0 for none, or 1 then the
 //!                 replacing index, 0 meaning transparent. Format version 2
-//!                 on: version 1 entries end after `listed`)
+//!                 on: version 1 changes end after `listed`)
 //! layers entry = tag byte, then:
 //!                  0 Insert: position, layer blob
 //!                  1 Remove: position
@@ -52,7 +55,7 @@ use crate::document::{Document, LayerOp, MAX_NAME_BYTES};
 use crate::error::Error;
 use crate::history::History;
 use crate::layer::{Layer, LayerId, Lock, Role, TileEdit};
-use crate::palette::{Rgb, Slot, SlotChange};
+use crate::palette::{MAX_SLOTS, PaletteEdit, Rgb, Slot, SlotChange};
 use crate::raster::{Raster, TILE_AREA, TILE_SIZE, Tile, TileSlot};
 
 /// What the decoder needs to bound and validate what it reads.
@@ -79,7 +82,7 @@ impl Bounds {
 
 /// The decoded chains, ready to be put into a `Document`.
 pub(crate) struct Chains {
-    pub palette: History<SlotChange>,
+    pub palette: History<PaletteEdit>,
     pub layers: History<LayerOp>,
     /// One per live layer, in the manifest's (bottom-first) order.
     pub layer_histories: Vec<History<TileEdit>>,
@@ -134,7 +137,7 @@ pub(crate) fn encode<W: Write>(doc: &Document, out: W, keep_history: bool) -> st
         &mut w,
         &doc.palette_history,
         keep_history,
-        write_slot_change,
+        write_palette_edit,
     );
     write_chain(&mut w, &doc.layers_history, keep_history, write_layer_op);
     w.len(doc.layers.len());
@@ -164,6 +167,14 @@ fn write_chain<W: Write, E>(
         for e in stack {
             entry(w, e);
         }
+    }
+}
+
+/// A palette entry: how many slot changes (version 7 on), then each.
+fn write_palette_edit<W: Write>(w: &mut Writer<W>, edit: &PaletteEdit) {
+    w.len(edit.changes().len());
+    for change in edit.changes() {
+        write_slot_change(w, change);
     }
 }
 
@@ -264,7 +275,7 @@ pub(crate) fn decode(
     budget: &mut Budget,
 ) -> Result<Chains, Error> {
     let mut r = Reader::new(bytes);
-    let palette = read_chain(&mut r, budget, |r, _| read_slot_change(r, bounds))?;
+    let palette = read_chain(&mut r, budget, |r, b| read_palette_edit(r, bounds, b))?;
     let layers = read_chain(&mut r, budget, |r, b| read_layer_op(r, bounds, b))?;
     let count = r.len(usize::MAX)?;
     if count != live_layers {
@@ -336,6 +347,28 @@ fn read_name(r: &mut Reader, budget: &mut Budget) -> Result<String, Error> {
     let name = r.str(MAX_NAME_BYTES)?;
     budget.charge(name.len(), "history")?;
     Ok(name)
+}
+
+/// A palette entry: one slot change before version 7; from 7, a count
+/// (1 to 255) and that many, each slot at most once.
+fn read_palette_edit(
+    r: &mut Reader,
+    bounds: &Bounds,
+    budget: &mut Budget,
+) -> Result<PaletteEdit, Error> {
+    let count = if bounds.version >= 7 {
+        r.len(MAX_SLOTS - 1)?
+    } else {
+        1
+    };
+    let mut changes = Vec::new();
+    for _ in 0..count {
+        let change = read_slot_change(r, bounds)?;
+        push_charged(&mut changes, change, budget)?;
+    }
+    PaletteEdit::new(changes).ok_or_else(|| {
+        Error::InvalidFile("history: a palette entry changes no slot, or one twice".into())
+    })
 }
 
 fn read_slot_change(r: &mut Reader, bounds: &Bounds) -> Result<SlotChange, Error> {

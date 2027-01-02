@@ -17,6 +17,7 @@ import init, {
   brushProblem,
   coreVersion,
   readPalette,
+  suggestPaletteMapping,
   tipOutline,
   WasmDocument,
   writePalette,
@@ -111,7 +112,21 @@ export interface MinxelCore {
   readPalette(bytes: Uint8Array): PaletteFile;
   /** A palette file's bytes, in `format`; `name` goes into a `.gpl`. */
   writePalette(colors: readonly number[], format: PaletteFormat, name: string): Uint8Array;
+  /**
+   * For a palette swap: which of `newColors` each of `oldColors` should
+   * become, as `swapPalette` targets (a position plus one). `"nearest"`
+   * matches by look (OKLab distance); `"position"` first to first, second
+   * to second, past the end by look. The same on every device.
+   */
+  suggestPaletteMapping(
+    oldColors: readonly number[],
+    newColors: readonly number[],
+    by: PaletteMapping,
+  ): number[];
 }
+
+/** How `suggestPaletteMapping` matches old colors to new. */
+export type PaletteMapping = "nearest" | "position";
 
 /**
  * The biggest palette file `readPalette` reads, in bytes (4 MiB). Check a
@@ -173,6 +188,10 @@ export function loadCore(source?: WasmSource): Promise<MinxelCore> {
         }
       },
       writePalette: (colors, format, name) => writePalette(Float64Array.from(colors), format, name),
+      suggestPaletteMapping: (oldColors, newColors, by) =>
+        Array.from(
+          suggestPaletteMapping(Float64Array.from(oldColors), Float64Array.from(newColors), by),
+        ),
     }),
   );
   return loading;

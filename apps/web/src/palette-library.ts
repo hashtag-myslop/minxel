@@ -16,18 +16,16 @@
  *   selected one its name to edit, export, and delete. Import and "save
  *   this palette" are in its title bar.
  *
- * The panel opens from two places (`open(mode)`):
- * - the palette panel (`"drawing"`): "save" keeps the drawing's palette;
- * - a new drawing's palette (`"new drawing"`): "save" keeps the one being
- *   edited there, and "use for the new drawing" hands the selected
- *   palette's colors back to it.
- *
- * Bringing a library palette into an open drawing (a palette swap,
- * remapping its colors) is the next roadmap item; until then the library
- * starts drawings and trades files.
+ * Whatever opens the panel says what it's for (`open(opener)`, a
+ * `LibraryOpener`): which palette "save" keeps, and what can be done with
+ * the selected palette there. So the panel knows nothing of its openers:
+ * - the palette panel: "save" keeps the drawing's palette, and "swap into
+ *   this drawing" starts a palette swap (palette-swap.ts);
+ * - a new drawing's palette: "save" keeps the one being edited there, and
+ *   "use for the new drawing" hands the selected palette's colors to it.
  */
 import { MAX_PALETTE_FILE_BYTES, type MinxelCore, type PaletteFormat } from "@minxel/core";
-import type { Menu, Panel, Tile, Tiles } from "@minxel/ui";
+import type { IconName, Menu, Panel, Tile, Tiles } from "@minxel/ui";
 import { cleanColors, MAX_COLORS } from "./palette-rules";
 
 /** The longest palette name kept (longer ones are cut). */
@@ -241,8 +239,27 @@ export class PaletteLibrary {
 
 // ----- the panel ---------------------------------------------------------------------
 
-/** Where the panel was opened from (see the module docs). */
-export type LibraryMode = "drawing" | "new drawing";
+/** What opened the panel, and what it's for there (see the module docs). */
+export interface LibraryOpener {
+  /** Which opener this is (`closeFor` compares it). */
+  readonly id: string;
+  /** The save button's label ("save this drawing's palette"…). */
+  readonly saveLabel: string;
+  /** The palette "save" keeps: the one in front of the user. */
+  current(): { name: string; colors: readonly number[] };
+  /** What can be done with the selected palette, first in its menu. */
+  readonly actions: readonly LibraryAction[];
+}
+
+/** Something to do with a library palette (`LibraryOpener.actions`). The
+ *  panel closes once it's run. */
+export interface LibraryAction {
+  /** Unique among the opener's actions, and not "export" (the panel's own). */
+  readonly id: string;
+  readonly label: string;
+  readonly icon: IconName;
+  run(palette: SavedPalette): void;
+}
 
 /** The page's elements the panel uses (index.html, `#palettes-panel`). */
 export interface PaletteLibraryElements {
@@ -263,10 +280,6 @@ export interface PaletteLibraryElements {
 export interface PaletteLibrarySetup {
   library: PaletteLibrary;
   core: MinxelCore;
-  /** The palette in front of the user, for "save" (see the module docs). */
-  current(mode: LibraryMode): { name: string; colors: readonly number[] };
-  /** Hand a palette's colors to the new drawing (mode "new drawing"). */
-  useForNewDrawing(colors: readonly number[]): void;
   /** Save bytes as a file (main.ts's `download`). */
   download(bytes: Uint8Array<ArrayBuffer>, name: string, type: string): void;
   /** Show what went wrong (as the drawings' import does: it stays). */
@@ -280,13 +293,13 @@ const FRAME = "#464656";
 const EXPORTS: Record<string, PaletteFormat> = { ".hex": "hex", ".gpl": "gpl", ".png": "png" };
 
 /**
- * The "palette library" panel (see the module docs). `open(mode)` shows it;
- * the app's panel group closes it like the others.
+ * The "palette library" panel (see the module docs). `open(opener)` shows
+ * it; the app's panel group closes it like the others.
  */
 export class PaletteLibraryPanel {
   readonly #el: PaletteLibraryElements;
   readonly #setup: PaletteLibrarySetup;
-  #mode: LibraryMode = "drawing";
+  #opener: LibraryOpener | null = null;
   /** The selected palette's id ("" for none). */
   #selected = "";
   /** The palette whose name the name field holds: the selected one, but
@@ -310,7 +323,8 @@ export class PaletteLibraryPanel {
       this.#show();
     });
     elements.save.addEventListener("click", () => {
-      const { name, colors } = setup.current(this.#mode);
+      if (!this.#opener) return;
+      const { name, colors } = this.#opener.current();
       this.#try(() => {
         this.#selected = library.add(name, colors).id;
       });
@@ -335,9 +349,10 @@ export class PaletteLibraryPanel {
       const { id, choice } = (e as CustomEvent<{ id: string; choice?: string }>).detail;
       const palette = library.get(this.#selected);
       if (!palette) return;
-      if (id === "use") {
-        setup.useForNewDrawing(palette.colors);
+      const action = this.#opener?.actions.find((a) => a.id === id);
+      if (action) {
         elements.panel.open = false;
+        action.run(palette);
       } else if (id === "export") {
         const format = EXPORTS[choice ?? ".hex"] ?? "hex";
         this.#try(() => {
@@ -378,20 +393,17 @@ export class PaletteLibraryPanel {
     });
   }
 
-  /** Close the panel if it's open for `mode` (its opener closed). */
-  closeFor(mode: LibraryMode): void {
-    if (this.#mode === mode) this.#el.panel.open = false;
+  /** Close the panel if `opener` (an id) opened it (its opener closed). */
+  closeFor(opener: string): void {
+    if (this.#opener?.id === opener) this.#el.panel.open = false;
   }
 
-  /** Show the panel, opened from `mode`'s place. */
-  open(mode: LibraryMode): void {
-    this.#mode = mode;
+  /** Show the panel, for what `opener` wants it for. */
+  open(opener: LibraryOpener): void {
+    this.#opener = opener;
     const { library } = this.#setup;
     if (!library.get(this.#selected)) this.#selected = library.palettes[0]?.id ?? "";
-    this.#el.save.setAttribute(
-      "label",
-      mode === "new drawing" ? "save the new drawing's palette" : "save this drawing's palette",
-    );
+    this.#el.save.setAttribute("label", opener.saveLabel);
     this.#show();
     this.#el.panel.open = true;
   }
@@ -427,9 +439,7 @@ export class PaletteLibraryPanel {
       this.#naming = this.#selected;
     }
     el.menu.items = [
-      ...(this.#mode === "new drawing"
-        ? [{ id: "use", label: "use for the new drawing", icon: "done" as const }]
-        : []),
+      ...(this.#opener?.actions ?? []).map(({ id, label, icon }) => ({ id, label, icon })),
       { id: "export", label: "export", icon: "download" as const, choices: Object.keys(EXPORTS) },
     ];
   }

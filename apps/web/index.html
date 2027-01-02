@@ -399,6 +399,17 @@
       color: var(--mx-text-strong);
     }
 
+    /* ----- a palette swap (src/palette-swap.ts) ----- */
+    .swap-row { display: flex; align-items: center; gap: 8px; padding: 8px 8px 0; }
+    .swap-label { font-family: var(--mx-font-small); font-size: 11px; font-weight: 600; color: var(--mx-slate); }
+    #swap-apply { background: var(--mx-slate); color: var(--mx-sky); }
+    /* A long map scrolls the panel: cancel · swap stay in reach, at its
+       foot. */
+    .swap-actions { position: sticky; bottom: 0; margin: 0; padding: 8px; }
+    /* What that bar covers isn't in view: a drag there (mx-swap-map)
+       scrolls, as near the panel's edge. (8 + 30 + 8: the bar's height.) */
+    #swap-panel { scroll-padding-bottom: 46px; }
+
     /* ----- status: small, top middle (owner, 2026-12-28; it was bottom
        left), in the top row's middle column (#top above) ----- */
     #status {
@@ -1039,6 +1050,27 @@
     <div id="palettes-selected">
       <label class="palettes-name">name<input id="palettes-name" enterkeyhint="done"></label>
       <mx-menu id="palettes-menu"></mx-menu>
+    </div>
+  </mx-panel>
+
+  <!-- A palette swap (src/palette-swap.ts): a library palette into this
+       drawing. How to match; the map (the drawing's colors, the new ones,
+       a line from each old color to what it becomes); cancel · swap. The
+       drawing shows the swap while this is open. -->
+  <mx-panel id="swap-panel" heading="palette swap">
+    <div class="swap-row">
+      <span class="swap-label">match</span>
+      <div id="swap-by" class="segments">
+        <button data-by="nearest" title="each color becomes the new color that looks closest">nearest</button>
+        <button data-by="position" title="first to first, second to second">in order</button>
+      </div>
+    </div>
+    <p class="panel-note">Drag from a color to what it should become, or tap one and then the
+      other. New colors nothing goes to are added too.</p>
+    <mx-swap-map id="swap-map"></mx-swap-map>
+    <div class="segments new-actions swap-actions">
+      <button id="swap-cancel">cancel</button>
+      <button id="swap-apply">swap</button>
     </div>
   </mx-panel>
 

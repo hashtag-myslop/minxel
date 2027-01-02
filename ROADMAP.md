@@ -43,19 +43,36 @@ The order isn't decided: pick from here.
 
 ### Palettes
 
-- **Palette library, import and export**: built (feat/palette-library),
-  being tested. The palette panel's palette button opens it; so does the
-  new drawing's palette.
+- **Palette library, import and export**: done (#34). The palette panel's
+  palette button opens it; so does the new drawing's palette.
   - Saved palettes live in this browser (newest first; the starting
     palette is there to begin with).
   - Import `.hex` (Lospec), `.gpl` (GIMP, Aseprite), `.pal` (JASC) or a
-    PNG (its colors in order); export `.hex`, `.gpl` or `.png`. More than
-    255 colors is refused with a message.
+    PNG (its colors in order); export `.hex`, `.gpl` or `.png`. A file of
+    more than 255 colors has its repeats dropped (your call, 2026-12-31:
+    files padded to 256 come in); still too many is refused.
   - A new drawing can start from any of them ("use for the new drawing").
-- **Palette swap** (next): bring a palette into an existing drawing and
-  remap its colors to the new one. Planned: one palette undo step, no
-  layer touched; an old → new mapping row to check and change before
-  applying; filled in by nearest color (default) or by position.
+- **Palette swap**: built (feat/palette-swap), being tested. In the
+  palette library, "swap into this drawing".
+  - The drawing's colors on the left, the new palette on the right, a line
+    from each old color to what it becomes (several can go to one). Drag
+    from an old color to a new one (or transparent, to erase it), or tap
+    one then the other. Matched to start with by look ("nearest") or "in
+    order". (Redrawn 2027-01-02: the first version's pairs were hard to
+    read.)
+  - The drawing shows the swap while you set it up; nothing changes until
+    "swap".
+  - One palette undo step, no layer touched. The new colors become the
+    palette, in their order; new colors nothing becomes are added too.
+  - A new color takes over an old color's palette slot where it can (a
+    same-size swap "in order" takes none, nor does trying a swap again
+    after undoing it), otherwise a new slot. Removed
+    colors keep their slots until slots can be reclaimed ("culling", not
+    built), so many big swaps on one drawing can run out of room, with a
+    message saying so; the panel stays open, the mapping kept.
+  - Removed colors that are still somewhere (a pen holding one, or pixels
+    brought back by a layer undo) aren't part of the swap and keep their
+    color.
 
 ### Canvas
 

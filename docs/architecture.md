@@ -50,7 +50,7 @@ A document has several independent history **chains**:
 | Chain         | Records                                                                                    | Count         |
 | ------------- | ------------------------------------------------------------------------------------------ | ------------- |
 | layer chain   | pixel edits to that layer                                                                  | one per layer |
-| palette chain | adding, recoloring and removing palette colors                                             | one           |
+| palette chain | adding, recoloring and removing palette colors; palette swaps                              | one           |
 | layers chain  | structural operations: add, delete, move, rename, duplicate, merge, group, split by color… | one           |
 
 - **Each chain is undone by its own controls (owner, 2026-12-28).** Undo and
@@ -136,6 +136,7 @@ A document has several independent history **chains**:
   never unlocks), but it's saved: in the manifest, and in a deleted
   layer's blob, so undoing a delete brings the lock back (format version
   3). The layer being drawn on can't change lock mid-stroke.
+
 - **When the active layer is removed** (deleted, or its add undone), the
   layer that was below it becomes active, or the new bottom layer if it was at
   the bottom. That reverses "add above the active layer" exactly.
@@ -779,7 +780,24 @@ freely (only the golden hashes need updating).
     new drawing's), imports and exports files, and starts new drawings.
     Not the engine's: what a library is (per browser, per account, per
     note-taking app) is each host's call.
-  - **Palette swap:** next.
+  - **Palette swap (built 2026-12-31):** `Document::swap_palette` makes
+    the new colors the palette, in their order. Each takes an old slot
+    that maps to it, recolored in place (or a spare slot already holding
+    it, as an undone swap leaves), where the palette's slot order
+    allows, or else a new slot. Every other old color is removed and
+    _replaced_ by the one it becomes (or by transparency), the same
+    mechanism as removing a used color. Pixels keep their indices, no
+    layer is touched, and it's one palette-chain entry, so one undo brings
+    every old color back. That needed palette entries of more than one
+    slot change (`PaletteEdit`; file format 7). The mapping names each
+    listed color by index, so one made for an older palette is refused.
+    Which new color each old one becomes is suggested by the engine
+    (`palette_swap::suggest_mapping`: OKLab distance, or position), so
+    every host suggests the same, and changed by the user before swapping;
+    the app previews the result through its `PreviewSource` until then
+    (`apps/web/src/palette-swap.ts`). Only listed colors are mapped: a
+    removed color with no replacement keeps its own. Swaps that need new
+    slots use them up until culling reclaims removed ones.
 - **Canvas (owner, 2026-12-29):** crop, uncrop (adding canvas around the
   drawing), and scaling the canvas.
 - **Select and transform tools (owner, 2026-12-28; built 2026-12-30).**
@@ -845,8 +863,9 @@ freely (only the golden hashes need updating).
     would otherwise trap the view at "fit".
 
   Implemented in phase 2 as `Renderer.snapToFitIfZoomedOut({ startScale,
-  focus })`, with `fitState()`, `fitScale()` and `wholeZoomBelow()` in the
+focus })`, with `fitState()`, `fitScale()` and `wholeZoomBelow()` in the
   viewport module.
+
 - **Two-finger tap = undo, three-finger tap = redo (owner).** A tap is a touch
   gesture under 350 ms in which no finger moves more than 15 px. A recognized
   tap restores the view, undoing the nudge the fingers gave it. Implemented in
